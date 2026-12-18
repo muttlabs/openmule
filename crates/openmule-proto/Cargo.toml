@@ -1,0 +1,18 @@
+[package]
+name = "openmule-proto"
+description = "eD2K wire format: hashes (MD4/ed2k, AICH), tags, packet framing, opcodes and ed2k links"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+md4.workspace = true
+sha1.workspace = true
+flate2.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
