@@ -1,0 +1,66 @@
+# Proposed modern features (for the owner to choose)
+
+Everything here is a **proposal**. None is committed until selected. Effort:
+S ≤ 1 week, M ≤ 1 month, L > 1 month (one developer).
+
+## Experience
+| # | Feature | Value | Effort |
+|---|---|---|---|
+| X1 | Clean, card/table hybrid UI with light/dark/system themes and accent colors | First impression; eMule's look is the #1 complaint | (part of M4) |
+| X2 | Command palette (⌘K / Ctrl+K): paste link, search, jump to view, toggle limits | Fast keyboard workflow | S |
+| X3 | Smart "Add" box: accepts ed2k links, magnet links with ed2k/aich hashes, `.emulecollection`, `.torrent` detection with a helpful message | One entry point | S |
+| X4 | Download detail drawer with part map, sources map (GeoIP), timeline and ETA confidence | Understand why a download is slow | M |
+| X5 | Native notifications + "done" actions (open, reveal, move to library) | Modern desktop behavior | S |
+| X6 | First-run wizard that tests ports, sets up UPnP/PCP, imports eMule/aMule data | Removes the LowID pain | M |
+| X7 | Accessibility: full keyboard nav, screen-reader labels, high-contrast theme | Inclusive | M |
+
+## Search
+| # | Feature | Value | Effort |
+|---|---|---|---|
+| S1 | Unified search across servers + Kad + local library with live-merged, de-duplicated results | No more choosing networks | M |
+| S2 | Result quality scoring: fake/spam detection (name variance per hash, size outliers, source counts, AICH presence, Kad notes) | Fewer fakes | M |
+| S3 | Saved searches / watch lists with notifications ("auto-search every N hours") | Set and forget | S |
+| S4 | Media-aware filters (resolution, codec, duration, bitrate) using metadata tags | Better finding | S |
+
+## Transfers & bandwidth
+| # | Feature | Value | Effort |
+|---|---|---|---|
+| T1 | Smart bandwidth: auto-detect line capacity, keep latency low (LEDBAT-like back-off when other apps need bandwidth) | "Just works" without tuning | M |
+| T2 | Schedules with profiles (night/day/work) and a "pause when on metered / battery" rule | Laptop friendly | S |
+| T3 | Sequential/streaming mode with built-in preview server (HTTP range) for any player | Watch while downloading | M |
+| T4 | Endgame + smart source selection (prefer fast, complete, obfuscation-capable, same-country peers) | Faster completion | M |
+| T5 | Automatic post-processing: verify, move by category rules, rename templates | Library hygiene | S |
+
+## Remote & integration
+| # | Feature | Value | Effort |
+|---|---|---|---|
+| R1 | Web/mobile remote (PWA) from the same UI — ADR 0004 | NAS/server users | (part of M4) |
+| R2 | Pairing via QR code + optional relay-free secure tunnel (e.g. WireGuard-style keys, or Tailscale guidance) | Remote access without port-forwarding headaches | M |
+| R3 | Documented REST API + SSE, webhooks, and a small CLI | Home-automation, scripts | S |
+| R4 | Docker image + Helm/compose examples, health/metrics endpoint (Prometheus) | Self-hosters | S |
+| R5 | aMule EC protocol compatibility shim (use amulegui / existing mobile apps) | Ecosystem reuse | M |
+
+## Privacy & safety
+| # | Feature | Value | Effort |
+|---|---|---|---|
+| P1 | Obfuscation on by default, "require obfuscation" option, encrypted remote API (TLS) | Privacy baseline | S |
+| P2 | Bind-to-VPN-interface with kill switch (stop traffic if the VPN goes down) | Very popular request | S |
+| P3 | Auto-updating IP filter lists from user-chosen URLs with signature/HTTPS-only fetching | Safety | S |
+| P4 | Sandboxed preview / no automatic execution of downloaded files; executable-type warnings | Malware protection | S |
+| P5 | Content-hash blocklists (known fakes/malware by ed2k hash), shareable | Fewer fakes | S |
+
+## Network evolution (coordinate with aMule)
+| # | Feature | Value | Effort |
+|---|---|---|---|
+| N1 | IPv6 sources and Kad (aMule 3.2 wire format) | Future-proof, fewer LowIDs | L |
+| N2 | NAT traversal: server-coordinated + Kad-buddy hole punching over uTP | LowID↔LowID transfers | L |
+| N3 | QUIC transport between capable peers | Congestion control, multiplexing | L |
+
+## Bridges & experiments
+| # | Feature | Value | Effort |
+|---|---|---|---|
+| B1 | Magnet link support (`xt=urn:ed2k:`, `urn:aich:`) and generation | Interop with modern link sites | S |
+| B2 | BitTorrent bridge: download torrents/magnets through an embedded engine (e.g. librqbit) in the same queue and UI | One app for both networks | L |
+| B3 | Cross-network source matching: when a file's SHA-1/BTIH/ed2k hashes are known (e.g. from magnet links with multiple `xt`), fetch from both networks and verify per network | Faster, more resilient downloads | L |
+| B4 | IPFS export/import of completed files (publish CID, fetch by CID) | Experimental bridging to content-addressed web | M |
+| B5 | Local network peer discovery (mDNS) for LAN transfers at full speed | Home/office use | M |
