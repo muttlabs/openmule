@@ -1,0 +1,21 @@
+[package]
+name = "openmule-tool"
+description = "Developer CLI: hash files into ed2k links and dump eMule/aMule data files"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "openmule-tool"
+path = "src/main.rs"
+
+[dependencies]
+openmule-proto.workspace = true
+openmule-kad.workspace = true
+openmule-storage.workspace = true
+
+[lints]
+workspace = true
