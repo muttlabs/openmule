@@ -1,0 +1,31 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "GPL-3.0-or-later"
+repository = "https://example.invalid/openmule" # TODO: set once hosting is decided
+authors = ["The openmule contributors"]
+
+[workspace.dependencies]
+openmule-proto = { path = "crates/openmule-proto" }
+openmule-kad = { path = "crates/openmule-kad" }
+openmule-storage = { path = "crates/openmule-storage" }
+md4 = "0.11"
+sha1 = "0.11"
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+thiserror = "2"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
