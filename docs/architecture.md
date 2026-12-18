@@ -44,6 +44,10 @@ shows how the pieces fit.
 - **Bandwidth**: global token buckets for up/down (literal caps, as in
   aMule 3.0's fix), per-slot fairness, UDP accounted separately; optional
   scheduler profiles.
+- **Task-level operations**: besides low-level commands, the engine offers the
+  simple operations from [ux.md](ux.md) ("add any link", "share folder",
+  "diagnose download", "fix reachability", "import eMule/aMule profile"), so
+  every frontend (GUI, web, CLI, MCP) gets the same simplicity.
 - **Events**: every state change produces a typed event; the API turns them
   into SSE messages and keeps a small replay buffer for reconnecting UIs.
 
