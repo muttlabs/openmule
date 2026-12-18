@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>openmule · Network</title>
+<link rel="stylesheet" href="app.css"><script src="shell.js" defer></script>
+<style>.hist{display:flex;align-items:flex-end;gap:3px;height:120px}.hist i{flex:1;background:var(--kad);border-radius:2px 2px 0 0;opacity:.85}</style></head>
+<body data-page="network">
+<main class="content">
+  <section class="pane">
+    <div class="pagehead"><div><h1>Network</h1><p>You are reachable on both networks. Ports 4662 TCP and 4672 UDP are open through UPnP.</p></div>
+      <div class="actions"><button class="btn">Test ports</button><button class="btn">Update server list</button></div></div>
+    <div style="display:grid;grid-template-columns:1.35fr 1fr;gap:16px;min-height:0">
+      <div class="grid" style="align-content:start">
+        <div class="panel" style="display:flex;gap:18px;align-items:center">
+          <span class="pill ed2k">eD2K connected</span>
+          <div><strong>Alpine Relay</strong><div class="muted" style="font-size:13px">High ID · obfuscated · 1.6 M users · 312 M files</div></div>
+          <button class="btn" style="margin-left:auto">Disconnect</button>
+        </div>
+        <div class="table">
+          <table>
+            <thead><tr><th>Server</th><th class="num">Users</th><th class="num">Files</th><th class="num">Ping</th><th>Status</th></tr></thead>
+            <tbody>
+              <tr class="sel"><td><div class="name"><div><div class="t">Alpine Relay</div><div class="sub">198.51.100.17:4661 · static</div></div></div></td><td class="num">1.6 M</td><td class="num">312 M</td><td class="num">38 ms</td><td><span class="status done">Connected</span></td></tr>
+              <tr><td><div class="name"><div><div class="t">Harbor Light</div><div class="sub">203.0.113.40:4725</div></div></div></td><td class="num">412 k</td><td class="num">88 M</td><td class="num">51 ms</td><td class="muted">Answering searches</td></tr>
+              <tr><td><div class="name"><div><div class="t">Old Mill</div><div class="sub">192.0.2.88:4242</div></div></div></td><td class="num">290 k</td><td class="num">61 M</td><td class="num">44 ms</td><td class="muted">Answering searches</td></tr>
+              <tr><td><div class="name"><div><div class="t">Unknown server (fake?)</div><div class="sub">198.51.100.230:7111</div></div></div></td><td class="num">3.9 M</td><td class="num">1.2 G</td><td class="num">–</td><td><span class="status q">Untrusted, not used</span></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <div class="grid" style="align-content:start">
+        <div class="panel">
+          <div style="display:flex;align-items:center;gap:10px;margin-bottom:14px"><span class="pill kad">Kad open</span><span class="muted" style="font-size:13px">2,318 contacts · 9 lookups running</span></div>
+          <h2>Contacts by distance from you</h2>
+          <div class="hist"><i style="height:48%"></i><i style="height:61%"></i><i style="height:69%"></i><i style="height:85%"></i><i style="height:94%"></i><i style="height:95%"></i><i style="height:96%"></i><i style="height:94%"></i><i style="height:87%"></i><i style="height:85%"></i><i style="height:76%"></i><i style="height:61%"></i><i style="height:45%"></i><i style="height:37%"></i><i style="height:33%"></i><i style="height:26%"></i><i style="height:17%"></i><i style="height:12%"></i><i style="height:7%"></i><i style="height:6%"></i><i style="height:6%"></i><i style="height:6%"></i><i style="height:6%"></i><i style="height:6%"></i><i style="height:6%"></i><i style="height:6%"></i><i style="height:6%"></i><i style="height:6%"></i><i style="height:6%"></i><i style="height:6%"></i><i style="height:6%"></i><i style="height:6%"></i></div>
+          <div style="display:flex;justify-content:space-between;font-size:12px" class="muted"><span>closest</span><span>farthest</span></div>
+        </div>
+        <div class="panel">
+          <h2>Reachability</h2>
+          <dl class="kv">
+            <dt>TCP firewall check</dt><dd>Open (4 of 4 peers reached you)</dd>
+            <dt>UDP firewall check</dt><dd>Open</dd>
+            <dt>Public address</dt><dd>203.0.113.x (agreed by 7 peers)</dd>
+            <dt>Buddy</dt><dd class="muted">Not needed</dd>
+            <dt>Obfuscation</dt><dd>On, preferred for all connections</dd>
+          </dl>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+</body></html>

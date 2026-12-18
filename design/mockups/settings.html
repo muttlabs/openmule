@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>openmule · Settings</title>
+<link rel="stylesheet" href="app.css"><script src="shell.js" defer></script>
+<style>
+.sett{display:grid;grid-template-columns:200px 1fr;gap:28px;min-height:0}
+.sett nav a{display:block;padding:8px 10px;border-radius:6px;color:var(--muted);text-decoration:none;font-weight:500}
+.sett nav a[aria-current]{background:var(--surface);color:var(--ink);box-shadow:inset 2px 0 0 var(--ed2k)}
+.row{display:flex;gap:16px;align-items:center;padding:14px 0;border-bottom:1px solid var(--line)}
+.row:last-child{border-bottom:0}.row .txt{flex:1}.row .txt small{display:block;color:var(--muted)}
+.field{border:1px solid var(--line);border-radius:6px;padding:6px 10px;background:var(--surface-2);min-width:110px;text-align:right}
+.slider{width:220px;height:6px;border-radius:3px;background:var(--part-none);position:relative}
+.slider i{position:absolute;inset:0 auto 0 0;background:var(--ed2k);border-radius:3px}
+.slider b{position:absolute;top:-6px;width:18px;height:18px;border-radius:50%;background:var(--surface);border:2px solid var(--ed2k)}
+</style></head>
+<body data-page="settings">
+<main class="content">
+  <section class="pane">
+    <div class="pagehead"><div><h1>Settings</h1><p>Changes apply immediately. Nothing needs a restart.</p></div></div>
+    <div class="sett">
+      <nav aria-label="Settings sections">
+        <a href="#" aria-current="page">Connection</a><a href="#">Bandwidth & schedule</a><a href="#">Folders & sharing</a><a href="#">Downloads</a><a href="#">Search</a><a href="#">Privacy & security</a><a href="#">Remote access</a><a href="#">Appearance</a><a href="#">Advanced</a>
+      </nav>
+      <div class="grid" style="align-content:start;max-width:760px">
+        <div class="panel">
+          <h2>Ports</h2>
+          <div class="row"><div class="txt">TCP port<small>Other clients connect to you here.</small></div><span class="field">4662</span><span class="pill ed2k">Open</span></div>
+          <div class="row"><div class="txt">UDP port<small>Used by Kad, re-asks and global searches.</small></div><span class="field">4672</span><span class="pill ed2k">Open</span></div>
+          <div class="row"><div class="txt">Open ports on the router automatically<small>UPnP and PCP. Mapped on your router a minute ago.</small></div><span class="toggle on"></span></div>
+          <div class="row"><div class="txt">Only use this network interface<small>Traffic stops if the interface goes down. Useful with a VPN.</small></div><span class="field" style="text-align:left">Any interface ▾</span></div>
+        </div>
+        <div class="panel">
+          <h2>Networks</h2>
+          <div class="row"><div class="txt">eD2K servers<small>Connect to the best server from your list on start.</small></div><span class="toggle on"></span></div>
+          <div class="row"><div class="txt">Kad<small>Serverless network. Finds more sources for rare files.</small></div><span class="toggle on"></span></div>
+          <div class="row"><div class="txt">Obfuscate traffic<small>Makes connections harder for providers to throttle. Connects to peers without it if they don't support it.</small></div><span class="toggle on"></span></div>
+        </div>
+        <div class="panel">
+          <h2>Limits</h2>
+          <div class="row"><div class="txt">Download limit<small>Detected line speed: 100 Mbit/s down, 20 Mbit/s up.</small></div><div class="slider"><i style="width:100%"></i><b style="left:calc(100% - 9px)"></b></div><span class="field">Unlimited</span></div>
+          <div class="row"><div class="txt">Upload limit<small>Keep about 20% free so browsing stays fast.</small></div><div class="slider"><i style="width:80%"></i><b style="left:calc(80% - 9px)"></b></div><span class="field">2.0 MB/s</span></div>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+</body></html>
