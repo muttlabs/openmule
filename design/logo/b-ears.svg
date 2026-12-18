@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="openmule logo option B: Ears">
+  <!-- Two long ears carry the transfer arrows (down = download, up = upload); the muzzle closes the face. -->
+  <rect width="128" height="128" rx="30" fill="#1B2230"/>
+  <path d="M28 72 C22 50 24 24 36 8 C48 24 52 50 48 72 Z" fill="#2CB5A8"/>
+  <path d="M100 72 C106 50 104 24 92 8 C80 24 76 50 80 72 Z" fill="#9A89F2"/>
+  <path d="M37 28 V58 M30 51 L37 59 L44 51" stroke="#1B2230" stroke-width="5" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M91 60 V30 M84 37 L91 29 L98 37" stroke="#1B2230" stroke-width="5" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M24 78 H104 C104 99 87 114 64 114 C41 114 24 99 24 78 Z" fill="#E5E9F1"/>
+  <ellipse cx="53" cy="94" rx="4" ry="5.5" fill="#1B2230"/>
+  <ellipse cx="75" cy="94" rx="4" ry="5.5" fill="#1B2230"/>
+</svg>

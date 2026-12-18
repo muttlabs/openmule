@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="openmule logo option D: Pack network">
+  <!-- Low-poly mule profile with long ears; the neck carries a small Kad-style node graph. -->
+  <rect width="128" height="128" rx="30" fill="#6B58D3"/>
+  <path d="M44 46 L30 4 L58 40 Z" fill="#D9D2FF"/>
+  <path d="M56 44 L52 6 L70 46 Z" fill="#C4B8FF"/>
+  <path d="M30 56 L44 42 L70 46 L58 72 Z" fill="#F2EFFF"/>
+  <path d="M70 46 L104 84 L82 80 L58 72 Z" fill="#E4DEFF"/>
+  <path d="M104 84 L100 100 L82 102 L82 80 Z" fill="#CFC6FF"/>
+  <path d="M58 72 L82 80 L82 102 L62 90 Z" fill="#D9D2FF"/>
+  <path d="M30 56 L58 72 L62 90 L50 122 L18 122 Z" fill="#F2EFFF"/>
+  <circle cx="62" cy="57" r="3.6" fill="#1B2230"/>
+  <circle cx="96" cy="92" r="2.6" fill="#6B58D3"/>
+  <path d="M32 68 L42 84 L32 100 M42 84 L52 98" fill="none" stroke="#6B58D3" stroke-width="2.4" stroke-linecap="round"/>
+  <g fill="#0E7C7B">
+    <circle cx="32" cy="68" r="4"/><circle cx="42" cy="84" r="4.6"/><circle cx="32" cy="100" r="4"/><circle cx="52" cy="98" r="4"/>
+  </g>
+</svg>
