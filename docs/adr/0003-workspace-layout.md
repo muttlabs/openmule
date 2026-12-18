@@ -9,7 +9,8 @@ crates/
   openmule-net       sockets, obfuscation, throttling, UPnP/PCP, proxies       (tokio)   [planned]
   openmule-core      engine: servers, downloads, uploads, shares, search,
                      credits, scheduler; owns state and persistence             (tokio)   [planned]
-  openmule-api       REST + SSE server, DTOs, auth                             (axum)    [planned]
+  openmule-api       REST + SSE server, DTOs, auth, health/metrics             (axum)    [planned]
+  openmule-mcp       MCP tools over the API command layer (HTTP + stdio)       (rmcp)    [planned]
   openmule-daemon    `openmuled` binary                                                  [planned]
   openmule-tool      developer CLI (hash, dump, link)
 apps/desktop         Tauri shell (excluded from default members)                         [planned]

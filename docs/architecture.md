@@ -28,7 +28,8 @@ shows how the pieces fit.
                 │  │ UPnP/PCP, proxies (tokio)                        │     │
                 │  └──────────────────────────────────────────────────┘     │
                 └──────────────────────────────────────────────────────────┘
-         openmuled = the same stack without the Tauri shell (headless, NAS/server)
+         openmuled = the same stack without the Tauri shell (headless: VPS, NAS, Docker).
+         It also serves the web UI and an MCP endpoint; the desktop app can attach to it remotely.
 ```
 
 ## Engine design
@@ -45,6 +46,15 @@ shows how the pieces fit.
   scheduler profiles.
 - **Events**: every state change produces a typed event; the API turns them
   into SSE messages and keeps a small replay buffer for reconnecting UIs.
+
+## Deployment modes
+
+| Mode | Engine runs in | Controlled by |
+|---|---|---|
+| Desktop | the desktop app (embedded `openmuled` core) | its own window; optionally the web UI, API and MCP too |
+| Headless server | `openmuled` (binary, systemd service or Docker image) | web UI, REST API, MCP, `openmule-cli`, or the desktop app connected remotely |
+
+Both modes run the same engine and API code (ADR 0005, ADR 0008).
 
 ## Data & directories
 
