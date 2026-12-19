@@ -14,6 +14,7 @@
   import Settings from "./views/Settings.svelte";
   import Wizard from "./lib/Wizard.svelte";
   import ContextMenu from "./lib/ContextMenu.svelte";
+  import Confirm from "./lib/Confirm.svelte";
   import { menuAt } from "./lib/menu.svelte";
   import { lang, t } from "./lib/i18n";
   import { get } from "./lib/api";
@@ -213,6 +214,7 @@
 {#if setup}<Wizard done={() => (setup = false)} />{/if}
 
 <ContextMenu />
+<Confirm />
 <svelte:window oncontextmenu={(e) => {
   // The webview's own menu (Back, Reload…) makes no sense in an app; keep it only where it helps: text fields and selected text.
   const el = e.target as HTMLElement;

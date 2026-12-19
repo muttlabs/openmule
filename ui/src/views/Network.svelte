@@ -6,6 +6,7 @@
   import ColumnHead from "../lib/ColumnHead.svelte";
   import { byNum, byText, Columns } from "../lib/columns.svelte";
   import { openMenu } from "../lib/menu.svelte";
+  import { confirmIt } from "../lib/ask.svelte";
   import { copy } from "../lib/format";
   import { fail, toast } from "../lib/state.svelte";
 
@@ -41,7 +42,10 @@
   ], { id: "users", dir: -1 });
   const rows = $derived(cols.sorted(servers));
   const connect = (sv: Server) => act(() => post("/servers/connect", { address: sv.address }), t("Connecting to {name}", { name: sv.name || sv.address }));
-  const remove = (sv: Server) => act(() => del(`/servers/${encodeURIComponent(sv.address)}`), t("Server removed"));
+  const remove = async (sv: Server) => {
+    if (await confirmIt({ title: t("Remove the server “{name}”?", { name: sv.name || sv.address }), body: t("You can add it again later with its address."), ok: t("Remove") }))
+      act(() => del(`/servers/${encodeURIComponent(sv.address)}`), t("Server removed"));
+  };
   const rowMenu = (e: MouseEvent, sv: Server) => openMenu(e, [
     sv.connected ? { label: t("Disconnect"), icon: "close", run: () => act(() => post("/servers/disconnect"), t("Disconnected")) }
       : { label: t("Connect"), icon: "network", run: () => connect(sv) },

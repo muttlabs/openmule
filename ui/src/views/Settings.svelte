@@ -4,6 +4,7 @@
   import { act, fail, toast } from "../lib/state.svelte";
   import Switch from "../lib/Switch.svelte";
   import Wizard from "../lib/Wizard.svelte";
+  import { confirmIt } from "../lib/ask.svelte";
   import FolderButton from "../lib/FolderButton.svelte";
   import { lang, languages, setLanguage, t } from "../lib/i18n";
   import type { Config } from "../lib/types";
@@ -42,7 +43,17 @@
     const r = await act(() => post<{ name: string; token: string }>("/tokens", { name: tokenName, scope: tokenScope }));
     if (r) { fresh = r; tokenName = ""; loadTokens(); }
   }
-  const revoke = (tok: Token) => act(() => del(`/tokens/${encodeURIComponent(tok.name)}`), t("Revoked {name}", { name: tok.name })).then(loadTokens);
+  const revoke = async (tok: Token) => {
+    if (!(await confirmIt({ title: t("Revoke the token “{name}”?", { name: tok.name }), body: t("Apps using it lose access right away."), ok: t("Revoke") }))) return;
+    await act(() => del(`/tokens/${encodeURIComponent(tok.name)}`), t("Revoked {name}", { name: tok.name }));
+    loadTokens();
+  };
+  const unsaved = t("Nothing changes until you save.");
+  const removeAt = async (list: { name: string }[], i: number, what: "category" | "profile") => {
+    const name = list[i].name || t("(no name)");
+    if (await confirmIt({ title: t(what === "category" ? "Remove the category “{name}”?" : "Remove the profile “{name}”?", { name }), body: unsaved, ok: t("Remove") }))
+      list.splice(i, 1);
+  };
   const SCOPES = { read: t("Look only"), control: t("Use (download, search…)"), admin: t("Everything") };
 
   const dirty = $derived(cfg != null && (JSON.stringify({ ...cfg, shared_dirs: lines(shared) }) !== saved));
@@ -140,7 +151,7 @@
                 <input class="input" style="flex:1" placeholder={t("Name")} aria-label={t("Category name")} bind:value={c.name} />
                 <input class="input" style="flex:2" placeholder={t("Folder (empty = Incoming)")} aria-label={t("Category folder")} bind:value={c.incoming_dir} />
                 <FolderButton onpick={(p) => (c.incoming_dir = p)} />
-                <button type="button" class="btn ghost danger" onclick={() => cfg!.categories.splice(i, 1)}>{t("Remove")}</button>
+                <button type="button" class="btn ghost danger" onclick={() => removeAt(cfg!.categories, i, "category")}>{t("Remove")}</button>
               </div>
             {/each}
             <div><button type="button" class="btn" onclick={() => cfg!.categories.push({ name: "", incoming_dir: "" })}>{t("Add category")}</button></div>
@@ -167,7 +178,7 @@
             <div class="row" style="gap:8px">
               <button type="button" class="chip" onclick={() => applyProfile(p)}>{p.name}</button>
               <small style="flex:1">↓ {p.max_download_kbps || "∞"} · ↑ {p.max_upload_kbps || "∞"} KB/s · {t("{n} slots", { n: p.upload_slots })} · {t("{n} connections", { n: p.max_connections })}</small>
-              <button type="button" class="btn ghost danger" onclick={() => cfg!.profiles.splice(i, 1)}>{t("Remove")}</button>
+              <button type="button" class="btn ghost danger" onclick={() => removeAt(cfg!.profiles, i, "profile")}>{t("Remove")}</button>
             </div>
           {/each}
           <div class="row" style="gap:8px">
@@ -221,7 +232,7 @@
 
         <div class="row savebar">
           <button class="btn primary" type="submit" disabled={!dirty}>{t("Save changes")}</button>
-          {#if dirty}<button class="btn ghost" type="button" onclick={load}>{t("Discard")}</button>{/if}
+          {#if dirty}<button class="btn ghost" type="button" onclick={async () => { if (await confirmIt({ title: t("Discard your changes?"), body: t("Settings go back to how they were last saved."), ok: t("Discard"), no: t("Keep editing") })) load(); }}>{t("Discard")}</button>{/if}
         </div>
       </form>
     {/if}

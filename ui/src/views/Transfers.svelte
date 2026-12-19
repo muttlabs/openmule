@@ -11,6 +11,7 @@
   import ColumnHead from "../lib/ColumnHead.svelte";
   import { byNum, byText, Columns } from "../lib/columns.svelte";
   import { openMenu, type MenuItem } from "../lib/menu.svelte";
+  import { confirmIt } from "../lib/ask.svelte";
   import { local, openPath, reveal } from "../lib/desktop";
   import type { Config, Download, Priority as Prio, Upload } from "../lib/types";
 
@@ -104,7 +105,9 @@
 
   async function cancel(d: Download) {
     const done = d.status === "complete";
-    if (!done && !confirm(t("Cancel “{name}” and delete what was downloaded?", { name: d.name }))) return;
+    if (!(await confirmIt(done
+      ? { title: t("Remove “{name}” from the list?", { name: d.name }), body: t("The file stays where it is."), ok: t("Remove from list") }
+      : { title: t("Cancel “{name}”?", { name: d.name }), body: t("What was downloaded so far will be deleted."), ok: t("Cancel download"), no: t("Keep downloading") }))) return;
     await act(() => del(`/downloads/${d.hash}`), t(done ? "Removed {name} from the list" : "Cancelled {name}", { name: d.name }));
     if (selected === d.hash) { selected = null; detail = null; }
   }
@@ -148,7 +151,7 @@
   // ↑/↓ move the selection, P pauses or resumes it, Delete cancels it, Esc closes the details.
   onMount(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.target as HTMLElement).closest("input, textarea, select") || e.metaKey || e.ctrlKey || e.altKey || uploadsView) return;
+      if ((e.target as HTMLElement).closest("input, textarea, select, dialog") || e.metaKey || e.ctrlKey || e.altKey || uploadsView) return;
       const i = rows.findIndex((d) => d.hash === selected);
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         e.preventDefault();
@@ -210,7 +213,7 @@
           <button class="btn small" onclick={() => act(() => post("/downloads/resume-all"), t("All downloads resumed"))}>{t("Resume all")}</button>
         {/if}
         {#if app.filter === "completed" && list.length}
-          <button class="btn small" onclick={() => act(() => post<{ removed: number }>("/downloads/clear-completed"), (r) => t("Cleared {n}", { n: r.removed }))}>{t("Clear completed")}</button>
+          <button class="btn small" onclick={async () => { if (await confirmIt({ title: t("Remove finished downloads from the list?"), body: t("The files stay where they are."), ok: t("Clear completed") })) act(() => post<{ removed: number }>("/downloads/clear-completed"), (r) => t("Cleared {n}", { n: r.removed })); }}>{t("Clear completed")}</button>
         {/if}
         <label class="filter">
           <Icon name="search" /><span class="sr-only">{t("Filter downloads")}</span>
