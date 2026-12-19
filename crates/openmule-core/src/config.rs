@@ -50,6 +50,27 @@ pub struct Config {
     pub bind_address: String,
     /// Download categories, each optionally with its own finished-files folder.
     pub categories: Vec<Category>,
+    /// Extra API tokens with limited rights, e.g. read-only for a dashboard.
+    pub api_tokens: Vec<ApiToken>,
+}
+
+/// What an API token may do; each level includes the ones before it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Scope {
+    /// Look only (GET requests and live events).
+    Read,
+    /// Also download, search, pause, connect… but not change settings or tokens.
+    Control,
+    /// Everything, like `api_token`.
+    Admin,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ApiToken {
+    pub name: String,
+    pub token: String,
+    pub scope: Scope,
 }
 
 /// A download category; `incoming_dir` empty = the normal incoming folder.
@@ -102,6 +123,7 @@ impl Default for Config {
             proxy: String::new(),
             bind_address: String::new(),
             categories: Vec::new(),
+            api_tokens: Vec::new(),
         }
     }
 }

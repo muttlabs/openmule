@@ -17,6 +17,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures_util::stream::{self, Stream};
+use openmule_core::config::{ApiToken, Scope};
 use openmule_core::{Config, Engine, Network};
 use openmule_proto::Md4Hash;
 use openmule_proto::msg::SearchQuery;
@@ -54,12 +55,10 @@ fn hash(s: &str) -> Result<Md4Hash, ApiError> {
 #[derive(Clone)]
 struct App {
     e: Engine,
-    token: String,
 }
 
 pub fn router(e: Engine, web_dir: PathBuf) -> Router {
-    let token = e.cfg().api_token.clone();
-    let app = App { e, token };
+    let app = App { e };
     let api = Router::new()
         .route("/status", get(status))
         .route(
@@ -110,6 +109,8 @@ pub fn router(e: Engine, web_dir: PathBuf) -> Router {
             get(|State(a): State<App>| async move { ok(a.e.uploads()) }),
         )
         .route("/config", get(get_config).put(put_config))
+        .route("/tokens", get(list_tokens).post(create_token))
+        .route("/tokens/{name}", axum::routing::delete(delete_token))
         .route("/events", get(events));
     let web = ServeDir::new(&web_dir).fallback(ServeFile::new(web_dir.join("index.html")));
     Router::new()
@@ -176,37 +177,69 @@ fn getrandom_fill(b: &mut [u8]) {
     }
 }
 
+/// The rights a request carries: the main token (or loopback when there is
+/// none) is admin; scoped tokens carry their own scope.
+fn granted(cfg: &Config, presented: Option<&str>, loopback: bool) -> Option<Scope> {
+    match presented {
+        Some(t)
+            if !cfg.api_token.is_empty() && constant_eq(t.as_bytes(), cfg.api_token.as_bytes()) =>
+        {
+            Some(Scope::Admin)
+        }
+        Some(t) => cfg
+            .api_tokens
+            .iter()
+            .find(|s| constant_eq(t.as_bytes(), s.token.as_bytes()))
+            .map(|s| s.scope)
+            .or((cfg.api_token.is_empty() && loopback).then_some(Scope::Admin)),
+        None => (cfg.api_token.is_empty() && loopback).then_some(Scope::Admin),
+    }
+}
+
+/// The scope a request needs: settings and tokens are admin, other changes control.
+fn needed(method: &axum::http::Method, path: &str) -> Scope {
+    let admin = path.starts_with("/api/v1/tokens")
+        || (path.starts_with("/api/v1/config") && method != axum::http::Method::GET);
+    if admin {
+        Scope::Admin
+    } else if method == axum::http::Method::GET || method == axum::http::Method::HEAD {
+        Scope::Read
+    } else {
+        Scope::Control
+    }
+}
+
 async fn auth(State(a): State<App>, req: Request, next: Next) -> Response {
-    let peer = req
+    let loopback = req
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
-        .map(|c| c.0);
-    let allowed = if a.token.is_empty() {
-        peer.is_none_or(|p| p.ip().is_loopback())
-    } else {
-        let bearer = req
-            .headers()
-            .get(header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.strip_prefix("Bearer "))
-            .map(str::to_owned);
-        let query = req.uri().query().and_then(|q| {
-            q.split('&')
-                .find_map(|kv| kv.strip_prefix("token="))
-                .map(str::to_owned)
-        });
-        bearer
-            .or(query)
-            .is_some_and(|t| constant_eq(t.as_bytes(), a.token.as_bytes()))
-    };
-    if allowed {
-        next.run(req).await
-    } else {
-        ApiError(
+        .is_none_or(|c| c.0.ip().is_loopback());
+    let bearer = req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .map(str::to_owned);
+    let query = req.uri().query().and_then(|q| {
+        q.split('&')
+            .find_map(|kv| kv.strip_prefix("token="))
+            .map(str::to_owned)
+    });
+    let presented = bearer.or(query);
+    let has = granted(&a.e.cfg(), presented.as_deref(), loopback);
+    let want = needed(req.method(), req.uri().path());
+    match has {
+        Some(s) if s >= want => next.run(req).await,
+        Some(_) => ApiError(
+            StatusCode::FORBIDDEN,
+            "this API token is not allowed to do that".into(),
+        )
+        .into_response(),
+        None => ApiError(
             StatusCode::UNAUTHORIZED,
             "missing or wrong API token".into(),
         )
-        .into_response()
+        .into_response(),
     }
 }
 
@@ -551,6 +584,7 @@ async fn rescan(State(a): State<App>) -> ApiResult {
 async fn get_config(State(a): State<App>) -> ApiResult {
     let mut c = a.e.cfg().clone();
     c.api_token = String::new(); // never echo secrets
+    c.api_tokens.clear(); // listed (without values) at /tokens
     ok(c)
 }
 
@@ -558,8 +592,62 @@ async fn put_config(State(a): State<App>, Json(mut c): Json<Config>) -> ApiResul
     if c.api_token.is_empty() {
         c.api_token = a.e.cfg().api_token.clone();
     }
+    // Tokens are managed at /tokens only.
+    c.api_tokens = a.e.cfg().api_tokens.clone();
     let restart = a.e.update_config(c).map_err(|e| bad(e.to_string()))?;
     ok(json!({ "restart_required": restart }))
+}
+
+async fn list_tokens(State(a): State<App>) -> ApiResult {
+    let v: Vec<_> = a
+        .e
+        .cfg()
+        .api_tokens
+        .iter()
+        .map(|t| json!({ "name": t.name, "scope": t.scope, "hint": t.token.chars().take(4).collect::<String>() }))
+        .collect();
+    ok(v)
+}
+
+#[derive(Deserialize)]
+struct TokenBody {
+    name: String,
+    scope: Scope,
+}
+
+/// Creates a scoped token; its value is shown only in this answer.
+async fn create_token(State(a): State<App>, Json(b): Json<TokenBody>) -> ApiResult {
+    let name = b.name.trim().to_owned();
+    if name.is_empty() {
+        return Err(bad("the token needs a name"));
+    }
+    let mut raw = [0u8; 24];
+    getrandom_fill(&mut raw);
+    let token: String = raw.iter().map(|x| format!("{x:02x}")).collect();
+    {
+        let mut c = a.e.cfg();
+        if c.api_tokens.iter().any(|t| t.name == name) {
+            return Err(bad("a token with that name exists"));
+        }
+        c.api_tokens.push(ApiToken {
+            name: name.clone(),
+            token: token.clone(),
+            scope: b.scope,
+        });
+        c.save().map_err(|e| bad(e.to_string()))?;
+    }
+    ok(json!({ "name": name, "scope": b.scope, "token": token }))
+}
+
+async fn delete_token(State(a): State<App>, Path(name): Path<String>) -> ApiResult {
+    let mut c = a.e.cfg();
+    let n = c.api_tokens.len();
+    c.api_tokens.retain(|t| t.name != name);
+    if c.api_tokens.len() == n {
+        return Err(not_found());
+    }
+    c.save().map_err(|e| bad(e.to_string()))?;
+    ok(json!({ "ok": true }))
 }
 
 async fn events(State(a): State<App>) -> Sse<impl Stream<Item = Result<SseEvent, Infallible>>> {
@@ -593,5 +681,39 @@ async fn mcp(State(a): State<App>, Json(msg): Json<Value>) -> Response {
     match reply {
         Some(v) => Json(v).into_response(),
         None => StatusCode::ACCEPTED.into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::Method;
+
+    #[test]
+    fn scopes_gate_requests() {
+        let mut c = Config {
+            api_token: "main".into(),
+            ..Config::default()
+        };
+        c.api_tokens.push(ApiToken {
+            name: "dash".into(),
+            token: "ro".into(),
+            scope: Scope::Read,
+        });
+        assert_eq!(granted(&c, Some("main"), false), Some(Scope::Admin));
+        assert_eq!(granted(&c, Some("ro"), false), Some(Scope::Read));
+        assert_eq!(granted(&c, Some("nope"), true), None);
+        assert_eq!(granted(&c, None, true), None);
+        assert_eq!(needed(&Method::GET, "/api/v1/downloads"), Scope::Read);
+        assert_eq!(needed(&Method::POST, "/api/v1/links"), Scope::Control);
+        assert_eq!(needed(&Method::POST, "/mcp"), Scope::Control);
+        assert_eq!(needed(&Method::GET, "/api/v1/config"), Scope::Read);
+        assert_eq!(needed(&Method::PUT, "/api/v1/config"), Scope::Admin);
+        assert_eq!(needed(&Method::GET, "/api/v1/tokens"), Scope::Admin);
+        // Without a main token, loopback is admin and scoped tokens still work.
+        c.api_token.clear();
+        assert_eq!(granted(&c, None, true), Some(Scope::Admin));
+        assert_eq!(granted(&c, None, false), None);
+        assert_eq!(granted(&c, Some("ro"), false), Some(Scope::Read));
     }
 }

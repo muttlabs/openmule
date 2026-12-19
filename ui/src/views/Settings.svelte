@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { get, put } from "../lib/api";
+  import { del, get, post, put } from "../lib/api";
+  import { copy } from "../lib/format";
   import { act, fail, toast } from "../lib/state.svelte";
   import Switch from "../lib/Switch.svelte";
   import type { Config } from "../lib/types";
@@ -16,6 +17,21 @@
     } catch (e) { fail(e); }
   }
   load();
+
+  // Scoped API tokens: e.g. read-only for a dashboard, control for a phone app.
+  type Token = { name: string; scope: "read" | "control" | "admin"; hint: string };
+  let tokens = $state<Token[]>([]);
+  let tokenName = $state("");
+  let tokenScope = $state<Token["scope"]>("read");
+  let fresh = $state<{ name: string; token: string } | null>(null);
+  const loadTokens = () => get<Token[]>("/tokens").then((t) => (tokens = t), () => {});
+  loadTokens();
+  async function createToken() {
+    const r = await act(() => post<{ name: string; token: string }>("/tokens", { name: tokenName, scope: tokenScope }));
+    if (r) { fresh = r; tokenName = ""; loadTokens(); }
+  }
+  const revoke = (t: Token) => act(() => del(`/tokens/${encodeURIComponent(t.name)}`), `Revoked ${t.name}`).then(loadTokens);
+  const SCOPES = { read: "Look only", control: "Use (download, search…)", admin: "Everything" };
 
   const dirty = $derived(cfg != null && (JSON.stringify({ ...cfg, shared_dirs: lines(shared) }) !== saved));
 
@@ -115,6 +131,25 @@
             <label class="field"><span>Kad bootstrap (nodes.dat) URL</span><input class="input" bind:value={cfg.nodes_dat_url} /></label>
             <label class="field"><span>Remote access address</span><input class="input" bind:value={cfg.api_bind} /><small>127.0.0.1 keeps it local. Other addresses require the access token. Needs a restart.</small></label>
             <label class="field"><span>Data folder</span><input class="input" value={cfg.data_dir} readonly /></label>
+          </div>
+          <div class="grid" style="gap:8px;margin-top:14px">
+            <span style="font-weight:600">Access tokens</span>
+            <small class="muted">Give apps and dashboards their own token with only the rights they need. Revoke one at any time.</small>
+            {#each tokens as t (t.name)}
+              <div class="row" style="gap:8px"><span style="flex:1">{t.name} <span class="muted">· {SCOPES[t.scope]} · {t.hint}…</span></span>
+                <button type="button" class="btn ghost danger" onclick={() => revoke(t)}>Revoke</button></div>
+            {/each}
+            <div class="row" style="gap:8px">
+              <input class="input" style="flex:1" placeholder="Name, e.g. Phone" aria-label="Token name" bind:value={tokenName} />
+              <select class="input" style="width:auto" aria-label="Token rights" bind:value={tokenScope}>
+                {#each Object.entries(SCOPES) as [v, l] (v)}<option value={v}>{l}</option>{/each}
+              </select>
+              <button type="button" class="btn" disabled={!tokenName.trim()} onclick={createToken}>Create</button>
+            </div>
+            {#if fresh}
+              <div class="row" style="gap:8px"><small style="flex:1">Token for <b>{fresh.name}</b> (shown once): <code style="word-break:break-all">{fresh.token}</code></small>
+                <button type="button" class="btn ghost" onclick={() => copy(fresh!.token).then(() => toast("Token copied"), fail)}>Copy</button></div>
+            {/if}
           </div>
         </details>
 
