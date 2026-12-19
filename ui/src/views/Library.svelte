@@ -111,6 +111,7 @@
                   {:else if c.id === "folder"}<span class="muted" title={f.path}>{dirOf(f.path)}</span>{/if}
                 </td>
               {/each}
+              {#if cols.filler}<td class="filler"></td>{/if}
             </tr>
           {/each}
         </tbody>

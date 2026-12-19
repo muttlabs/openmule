@@ -199,6 +199,7 @@
                     {/if}
                   </td>
                 {/each}
+                {#if cols.filler}<td class="filler"></td>{/if}
               </tr>
             {/each}
           </tbody>

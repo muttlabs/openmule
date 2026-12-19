@@ -51,7 +51,8 @@
       {#if c.sort}
         <button class="th-sort" onclick={() => cols.sortBy(c.id)}>{t(c.label)}{#if dir}<span class="arrow" aria-hidden="true">{dir > 0 ? "▲" : "▼"}</span>{/if}</button>
       {:else}<span class="th-label">{c.label ? t(c.label) : ""}</span>{/if}
-      {#if w}<span class="grip" aria-hidden="true" onpointerdown={(e) => grab(e, c.id)}></span>{/if}
+      <span class="grip" aria-hidden="true" title={t("Drag to resize, double-click to reset")} onpointerdown={(e) => grab(e, c.id)} ondblclick={() => cols.unsize(c.id)}></span>
     </th>
   {/each}
+  {#if cols.filler}<th class="filler" aria-hidden="true"></th>{/if}
 </tr></thead>

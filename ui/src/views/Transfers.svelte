@@ -237,6 +237,7 @@
             {#each rows as d (d.hash)}
               <tr class:sel={selected === d.hash} onclick={() => open(d)} ondblclick={() => toggle(d)} oncontextmenu={(e) => rowMenu(e, d)} aria-selected={selected === d.hash}>
                 {#each cols.visible as c (c.id)}<td class={cols.cls(c)}>{@render cell(c.id, d)}</td>{/each}
+                {#if cols.filler}<td class="filler"></td>{/if}
               </tr>
             {/each}
           </tbody>
@@ -267,6 +268,7 @@
                     {:else if c.id === "rank"}{u.rank}{/if}
                   </td>
                 {/each}
+                {#if uc.filler}<td class="filler"></td>{/if}
               </tr>
             {/each}
           </tbody>

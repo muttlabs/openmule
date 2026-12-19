@@ -2,7 +2,7 @@
 export interface Col<T> {
   id: string;
   label: string;
-  /** Pixels; leave out for the one column that takes the space left (the name). */
+  /** Pixels; leave out for the column that takes the space left (the name) until the user sizes it. */
   width?: number;
   num?: boolean;
   /** Dropped on narrow windows. */
@@ -37,7 +37,9 @@ export class Columns<T> {
   get visible(): Col<T>[] {
     return this.s.order.filter((id) => !this.s.hidden.includes(id)).map((id) => this.defs.find((d) => d.id === id)!);
   }
-  width(c: Col<T>): number | undefined { return c.width && (this.s.widths[c.id] ?? c.width); }
+  width(c: Col<T>): number | undefined { return this.s.widths[c.id] ?? c.width; }
+  /** Every column has a width (the name was resized): an empty last column takes the space left. */
+  get filler(): boolean { return this.visible.every((c) => this.width(c)); }
   /** Below this the table scrolls sideways instead of squeezing the name. */
   get minWidth(): number { return this.visible.reduce((n, c) => n + (this.width(c) ?? 240), 0); }
   shown(id: string): boolean { return !this.s.hidden.includes(id); }
@@ -55,6 +57,8 @@ export class Columns<T> {
     this.save();
   }
   resize(id: string, w: number) { this.s.widths[id] = Math.round(w); }
+  /** Back to the default width (for the name: the space left). */
+  unsize(id: string) { delete this.s.widths[id]; this.save(); }
   toggle(id: string) {
     this.s.hidden = this.shown(id) ? [...this.s.hidden, id] : this.s.hidden.filter((x) => x !== id);
     this.save();

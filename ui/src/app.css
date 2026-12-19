@@ -462,7 +462,7 @@ table.list th.drop { box-shadow: inset 2px 0 0 var(--ed2k); }
 .seg .count { margin-left: 6px; padding: 0 6px; border-radius: 9px; font-size: 11px; font-variant-numeric: tabular-nums;
   background: color-mix(in srgb, var(--ink) 9%, transparent); color: var(--muted); }
 .seg button[aria-selected="true"] .count { background: var(--ed2k-soft); color: var(--ed2k); }
-@media (max-width: 860px) { table.list { min-width: 0 !important; } table.list th.col-status { width: 40% !important; } }
+@media (max-width: 860px) { table.list { min-width: 0 !important; } table.list th { width: auto !important; } table.list th.col-status { width: 40% !important; } table.list .filler { display: none; } }
 
 /* ---------- confirmation dialog ---------- */
 dialog.confirm { border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--ink); padding: 20px 22px 18px;
@@ -526,3 +526,4 @@ dialog.confirm .btn.danger { background: var(--bad); border-color: var(--bad); c
   .srow > .input.num-in { flex: 1; }
   .srow .cat-name { flex: 1 1 calc(100% - 46px); }
 }
+table.list th.filler { width: auto; }

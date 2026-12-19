@@ -132,9 +132,10 @@
                 {/if}
               </td>
             {/each}
+            {#if cols.filler}<td class="filler"></td>{/if}
           </tr>
         {:else}
-          <tr><td colspan={cols.visible.length} class="empty">{t("No servers yet. openmule downloads a trusted list on first start.")}</td></tr>
+          <tr><td colspan={cols.visible.length + (cols.filler ? 1 : 0)} class="empty">{t("No servers yet. openmule downloads a trusted list on first start.")}</td></tr>
         {/each}
       </tbody>
     </table></div>
