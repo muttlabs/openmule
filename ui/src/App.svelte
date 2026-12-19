@@ -134,7 +134,7 @@
         <div class="right">
           {#if cfg?.profiles.length}
             <label class="sr-only" for="profile">{t("Connection profile")}</label>
-            <select id="profile" class="input" style="width:auto" title={t("Connection profile")} value={profile}
+            <select id="profile" class="input hide-sm" style="width:auto" title={t("Connection profile")} value={profile}
               onchange={(e) => useProfile(e.currentTarget.value)}>
               {#if !profile}<option value="" disabled>{t("Custom limits")}</option>{/if}
               {#each cfg.profiles as p (p.name)}<option value={p.name}>{p.name}</option>{/each}

@@ -158,7 +158,7 @@
             <label class="field"><span>Upload slots</span><input class="input" type="number" min="1" bind:value={cfg.upload_slots} /></label>
             <label class="field"><span>Max connections</span><input class="input" type="number" min="10" bind:value={cfg.max_connections} /></label>
           </div>
-          <h3>Profiles</h3>
+          <h3 style="margin:8px 0 0">Profiles</h3>
           <small>Save these limits under a name, then switch from the top bar (for example “Night” or “Gaming”).</small>
           {#each cfg.profiles as p, i (p.name)}
             <div class="row" style="gap:8px">
