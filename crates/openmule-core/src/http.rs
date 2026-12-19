@@ -11,6 +11,26 @@ use tokio::time::timeout;
 const MAX_BODY: usize = 64 << 20;
 
 pub async fn get(url: &str) -> io::Result<Vec<u8>> {
+    request("GET", url, &[], &[]).await
+}
+
+/// POSTs a JSON body (used by `openmuled mcp` to reach a running daemon).
+pub async fn post_json(url: &str, token: &str, body: &[u8]) -> io::Result<Vec<u8>> {
+    let auth = format!("Bearer {token}");
+    let mut h = vec![("Content-Type", "application/json")];
+    if !token.is_empty() {
+        h.push(("Authorization", &auth));
+    }
+    request("POST", url, &h, body).await
+}
+
+/// One request; returns the body of a 200 response (empty for 202).
+pub async fn request(
+    method: &str,
+    url: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+) -> io::Result<Vec<u8>> {
     let mut url = url.to_owned();
     for _ in 0..4 {
         let rest = url
@@ -25,10 +45,18 @@ pub async fn get(url: &str) -> io::Result<Vec<u8>> {
             format!("{host}:80")
         };
         let mut s = timeout(Duration::from_secs(15), TcpStream::connect(&addr)).await??;
-        let req = format!(
-            "GET {path} HTTP/1.0\r\nHost: {host}\r\nUser-Agent: openmule\r\nAccept: */*\r\n\r\n"
+        let mut req = format!(
+            "{method} {path} HTTP/1.0\r\nHost: {host}\r\nUser-Agent: openmule\r\nAccept: */*\r\n"
         );
+        for (k, v) in headers {
+            req.push_str(&format!("{k}: {v}\r\n"));
+        }
+        if method == "POST" {
+            req.push_str(&format!("Content-Length: {}\r\n", body.len()));
+        }
+        req.push_str("\r\n");
         s.write_all(req.as_bytes()).await?;
+        s.write_all(body).await?;
         let mut buf = Vec::new();
         timeout(
             Duration::from_secs(60),
@@ -60,6 +88,9 @@ pub async fn get(url: &str) -> io::Result<Vec<u8>> {
                 loc.to_owned()
             };
             continue;
+        }
+        if status == 202 {
+            return Ok(Vec::new());
         }
         if status != 200 {
             return Err(io::Error::other(format!("HTTP {status} for {url}")));

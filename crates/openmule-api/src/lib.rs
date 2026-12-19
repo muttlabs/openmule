@@ -1,0 +1,428 @@
+//! HTTP API: REST under `/api/v1`, server-sent events at `/api/v1/events`,
+//! MCP (streamable HTTP) at `/mcp`, health at `/healthz`, and the web UI at `/`.
+//!
+//! Auth: `Authorization: Bearer <token>` (or `?token=` for `EventSource`).
+//! Without a configured token the API only accepts loopback clients.
+
+use std::convert::Infallible;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use axum::extract::{ConnectInfo, Path, Request, State};
+use axum::http::{StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use futures_util::stream::{self, Stream};
+use openmule_core::{Config, Engine, Network};
+use openmule_proto::Md4Hash;
+use openmule_proto::msg::SearchQuery;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tower_http::cors::CorsLayer;
+use tower_http::services::{ServeDir, ServeFile};
+
+type ApiResult = Result<Response, ApiError>;
+
+pub struct ApiError(StatusCode, String);
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (self.0, Json(json!({ "error": self.1 }))).into_response()
+    }
+}
+
+fn bad(msg: impl Into<String>) -> ApiError {
+    ApiError(StatusCode::BAD_REQUEST, msg.into())
+}
+
+fn not_found() -> ApiError {
+    ApiError(StatusCode::NOT_FOUND, "not found".into())
+}
+
+fn ok(v: impl serde::Serialize) -> ApiResult {
+    Ok(Json(v).into_response())
+}
+
+fn hash(s: &str) -> Result<Md4Hash, ApiError> {
+    s.parse().map_err(|_| bad("invalid hash"))
+}
+
+#[derive(Clone)]
+struct App {
+    e: Engine,
+    token: String,
+}
+
+pub fn router(e: Engine, web_dir: PathBuf) -> Router {
+    let token = e.cfg().api_token.clone();
+    let app = App { e, token };
+    let api = Router::new()
+        .route("/status", get(status))
+        .route(
+            "/logs",
+            get(|State(a): State<App>| async move { ok(a.e.logs()) }),
+        )
+        .route("/links", post(add_link))
+        .route("/servers", get(servers).post(add_server))
+        .route("/servers/connect", post(connect))
+        .route("/servers/disconnect", post(disconnect))
+        .route("/servers/{addr}", axum::routing::delete(remove_server))
+        .route("/searches", get(searches).post(start_search))
+        .route("/searches/{id}", get(search).delete(remove_search))
+        .route("/searches/{id}/more", post(search_more))
+        .route("/downloads", get(downloads).post(add_download))
+        .route("/downloads/clear-completed", post(clear_completed))
+        .route("/downloads/{hash}", get(download).delete(cancel))
+        .route("/downloads/{hash}/{action}", post(download_action))
+        .route(
+            "/library",
+            get(|State(a): State<App>| async move { ok(a.e.library()) }),
+        )
+        .route("/library/rescan", post(rescan))
+        .route(
+            "/uploads",
+            get(|State(a): State<App>| async move { ok(a.e.uploads()) }),
+        )
+        .route("/config", get(get_config).put(put_config))
+        .route("/events", get(events));
+    let web = ServeDir::new(&web_dir).fallback(ServeFile::new(web_dir.join("index.html")));
+    Router::new()
+        .nest("/api/v1", api)
+        .route(
+            "/mcp",
+            post(mcp).get(|| async { StatusCode::METHOD_NOT_ALLOWED }),
+        )
+        .layer(middleware::from_fn_with_state(app.clone(), auth))
+        .route("/healthz", get(|| async { "ok" }))
+        .fallback_service(web)
+        // Token auth (not cookies), so any origin may call the API: the desktop
+        // app and remote web UIs need this.
+        .layer(CorsLayer::permissive())
+        .with_state(app)
+}
+
+/// Serves until the engine shuts down.
+pub async fn serve(e: Engine) -> std::io::Result<()> {
+    let (bind, web_dir) = {
+        let c = e.cfg();
+        (c.api_bind.clone(), c.web_dir.clone())
+    };
+    let listener = tokio::net::TcpListener::bind(&bind).await?;
+    e.log(
+        "info",
+        format!("API listening on http://{}", listener.local_addr()?),
+    );
+    let mut shutdown = e.shutdown.subscribe();
+    axum::serve(
+        listener,
+        router(e, web_dir).into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(async move {
+        let _ = shutdown.changed().await;
+    })
+    .await
+}
+
+/// Generates a token when the API is reachable from other machines.
+pub fn ensure_token(cfg: &mut Config) -> Option<String> {
+    let loopback = cfg
+        .api_bind
+        .parse::<SocketAddr>()
+        .is_ok_and(|a| a.ip().is_loopback())
+        || cfg.api_bind.starts_with("localhost:");
+    if cfg.api_token.is_empty() && !loopback {
+        let mut b = [0u8; 24];
+        getrandom_fill(&mut b);
+        cfg.api_token = b.iter().map(|x| format!("{x:02x}")).collect();
+        return Some(cfg.api_token.clone());
+    }
+    None
+}
+
+fn getrandom_fill(b: &mut [u8]) {
+    // Reuse the engine's OS-backed generator.
+    for chunk in b.chunks_mut(4) {
+        let r = openmule_core::util::random_u32().to_le_bytes();
+        chunk.copy_from_slice(&r[..chunk.len()]);
+    }
+}
+
+async fn auth(State(a): State<App>, req: Request, next: Next) -> Response {
+    let peer = req
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|c| c.0);
+    let allowed = if a.token.is_empty() {
+        peer.is_none_or(|p| p.ip().is_loopback())
+    } else {
+        let bearer = req
+            .headers()
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .map(str::to_owned);
+        let query = req.uri().query().and_then(|q| {
+            q.split('&')
+                .find_map(|kv| kv.strip_prefix("token="))
+                .map(str::to_owned)
+        });
+        bearer
+            .or(query)
+            .is_some_and(|t| constant_eq(t.as_bytes(), a.token.as_bytes()))
+    };
+    if allowed {
+        next.run(req).await
+    } else {
+        ApiError(
+            StatusCode::UNAUTHORIZED,
+            "missing or wrong API token".into(),
+        )
+        .into_response()
+    }
+}
+
+fn constant_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+// ---------------------------------------------------------------- handlers
+
+async fn status(State(a): State<App>) -> ApiResult {
+    let mut v = serde_json::to_value(a.e.status()).unwrap_or_default();
+    v["hashing"] = json!(a.e.hashing());
+    ok(v)
+}
+
+#[derive(Deserialize)]
+struct LinkBody {
+    link: String,
+}
+
+async fn add_link(State(a): State<App>, Json(b): Json<LinkBody>) -> ApiResult {
+    let msg = a.e.add_link(&b.link).await.map_err(bad)?;
+    ok(json!({ "message": msg }))
+}
+
+async fn servers(State(a): State<App>) -> ApiResult {
+    ok(a.e.servers())
+}
+
+#[derive(Deserialize)]
+struct ServerBody {
+    address: Option<String>,
+    name: Option<String>,
+    /// A server.met URL to import.
+    url: Option<String>,
+}
+
+async fn add_server(State(a): State<App>, Json(b): Json<ServerBody>) -> ApiResult {
+    if let Some(url) = b.url {
+        let n = a.e.import_server_met(&url).await.map_err(bad)?;
+        return ok(json!({ "added": n }));
+    }
+    let addr: std::net::SocketAddrV4 = b
+        .address
+        .as_deref()
+        .unwrap_or("")
+        .parse()
+        .map_err(|_| bad("address must be ip:port"))?;
+    let added = a.e.add_server(*addr.ip(), addr.port(), b.name.as_deref());
+    a.e.save_servers();
+    ok(json!({ "added": u32::from(added) }))
+}
+
+async fn remove_server(State(a): State<App>, Path(addr): Path<String>) -> ApiResult {
+    let addr = addr.parse().map_err(|_| bad("address must be ip:port"))?;
+    if !a.e.remove_server(addr) {
+        return Err(not_found());
+    }
+    a.e.save_servers();
+    ok(json!({ "ok": true }))
+}
+
+#[derive(Deserialize, Default)]
+struct ConnectBody {
+    address: Option<String>,
+}
+
+async fn connect(State(a): State<App>, body: Option<Json<ConnectBody>>) -> ApiResult {
+    let addr = body
+        .and_then(|b| b.0.address)
+        .map(|s| s.parse().map_err(|_| bad("address must be ip:port")))
+        .transpose()?;
+    a.e.connect_server(addr);
+    ok(json!({ "ok": true }))
+}
+
+async fn disconnect(State(a): State<App>) -> ApiResult {
+    a.e.disconnect_server();
+    ok(json!({ "ok": true }))
+}
+
+#[derive(Deserialize)]
+struct SearchBody {
+    text: String,
+    #[serde(rename = "type")]
+    file_type: Option<String>,
+    min_size: Option<u64>,
+    max_size: Option<u64>,
+    extension: Option<String>,
+    min_sources: Option<u32>,
+    #[serde(default)]
+    network: Network,
+}
+
+async fn start_search(State(a): State<App>, Json(b): Json<SearchBody>) -> ApiResult {
+    let q = SearchQuery {
+        text: b.text,
+        file_type: b.file_type.filter(|s| !s.is_empty()),
+        min_size: b.min_size,
+        max_size: b.max_size,
+        extension: b.extension.filter(|s| !s.is_empty()),
+        min_sources: b.min_sources,
+    };
+    let id = a.e.start_search(q, b.network).map_err(bad)?;
+    ok(json!({ "id": id }))
+}
+
+async fn searches(State(a): State<App>) -> ApiResult {
+    let v: Vec<Value> =
+        a.e.searches()
+            .into_iter()
+            .map(|(id, text, n)| json!({ "id": id, "text": text, "results": n }))
+            .collect();
+    ok(v)
+}
+
+async fn search(State(a): State<App>, Path(id): Path<u32>) -> ApiResult {
+    ok(a.e.search(id).ok_or_else(not_found)?)
+}
+
+async fn remove_search(State(a): State<App>, Path(id): Path<u32>) -> ApiResult {
+    if a.e.remove_search(id) {
+        ok(json!({ "ok": true }))
+    } else {
+        Err(not_found())
+    }
+}
+
+async fn search_more(State(a): State<App>, Path(id): Path<u32>) -> ApiResult {
+    a.e.search_more(id);
+    ok(json!({ "ok": true }))
+}
+
+async fn downloads(State(a): State<App>) -> ApiResult {
+    ok(a.e.downloads())
+}
+
+#[derive(Deserialize)]
+struct DownloadBody {
+    link: Option<String>,
+    search_id: Option<u32>,
+    hash: Option<String>,
+}
+
+async fn add_download(State(a): State<App>, Json(b): Json<DownloadBody>) -> ApiResult {
+    if let Some(link) = b.link {
+        let msg = a.e.add_link(&link).await.map_err(bad)?;
+        return ok(json!({ "message": msg }));
+    }
+    let (Some(sid), Some(h)) = (b.search_id, b.hash) else {
+        return Err(bad("give a link, or search_id and hash"));
+    };
+    let h = a.e.download_result(sid, hash(&h)?).map_err(bad)?;
+    ok(json!({ "hash": h.to_string() }))
+}
+
+async fn download(State(a): State<App>, Path(h): Path<String>) -> ApiResult {
+    let (d, sources) = a.e.download(&hash(&h)?).ok_or_else(not_found)?;
+    let mut v = serde_json::to_value(d).unwrap_or_default();
+    v["source_list"] = serde_json::to_value(sources).unwrap_or_default();
+    ok(v)
+}
+
+async fn cancel(State(a): State<App>, Path(h): Path<String>) -> ApiResult {
+    if a.e.cancel(&hash(&h)?) {
+        ok(json!({ "ok": true }))
+    } else {
+        Err(not_found())
+    }
+}
+
+async fn download_action(
+    State(a): State<App>,
+    Path((h, action)): Path<(String, String)>,
+) -> ApiResult {
+    let h = hash(&h)?;
+    let done = match action.as_str() {
+        "pause" => a.e.pause(&h),
+        "resume" => a.e.resume(&h),
+        _ => return Err(bad("action must be pause or resume")),
+    };
+    if done {
+        ok(json!({ "ok": true }))
+    } else {
+        Err(bad("not possible in the current state"))
+    }
+}
+
+async fn clear_completed(State(a): State<App>) -> ApiResult {
+    ok(json!({ "removed": a.e.clear_completed() }))
+}
+
+async fn rescan(State(a): State<App>) -> ApiResult {
+    tokio::spawn(a.e.clone().rescan());
+    ok(json!({ "ok": true }))
+}
+
+async fn get_config(State(a): State<App>) -> ApiResult {
+    let mut c = a.e.cfg().clone();
+    c.api_token = String::new(); // never echo secrets
+    ok(c)
+}
+
+async fn put_config(State(a): State<App>, Json(mut c): Json<Config>) -> ApiResult {
+    if c.api_token.is_empty() {
+        c.api_token = a.e.cfg().api_token.clone();
+    }
+    let restart = a.e.update_config(c).map_err(|e| bad(e.to_string()))?;
+    ok(json!({ "restart_required": restart }))
+}
+
+async fn events(State(a): State<App>) -> Sse<impl Stream<Item = Result<SseEvent, Infallible>>> {
+    let rx = a.e.subscribe();
+    let s = stream::unfold(rx, |mut rx| async move {
+        loop {
+            match rx.recv().await {
+                Ok(ev) => {
+                    let data = serde_json::to_string(&ev).unwrap_or_default();
+                    return Some((Ok(SseEvent::default().data(data)), rx));
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(_) => return None,
+            }
+        }
+    });
+    Sse::new(s).keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
+}
+
+async fn mcp(State(a): State<App>, Json(msg): Json<Value>) -> Response {
+    // Batches are allowed by JSON-RPC; MCP clients send single messages.
+    let reply = if let Value::Array(items) = msg {
+        let mut out = Vec::new();
+        for m in items {
+            out.extend(openmule_mcp::handle(&a.e, m).await);
+        }
+        (!out.is_empty()).then_some(Value::Array(out))
+    } else {
+        openmule_mcp::handle(&a.e, msg).await
+    };
+    match reply {
+        Some(v) => Json(v).into_response(),
+        None => StatusCode::ACCEPTED.into_response(),
+    }
+}

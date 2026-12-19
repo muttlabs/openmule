@@ -92,7 +92,14 @@ impl Config {
     /// Reads `path` (if present) and applies `OPENMULE_*` overrides.
     /// Paths that were not set explicitly follow `data_dir`.
     pub fn load(path: Option<&Path>) -> Result<Self, String> {
-        let env: Vec<(String, String)> = std::env::vars().collect();
+        Self::load_with(path, Vec::new())
+    }
+
+    /// Like [`Config::load`], with extra `OPENMULE_*` pairs that win over the environment
+    /// (used for command-line flags).
+    pub fn load_with(path: Option<&Path>, extra: Vec<(String, String)>) -> Result<Self, String> {
+        let mut env: Vec<(String, String)> = std::env::vars().collect();
+        env.extend(extra);
         let data_dir = env
             .iter()
             .find(|(k, _)| k == "OPENMULE_DATA_DIR")
@@ -148,6 +155,10 @@ impl Config {
             }
         }
         table.try_into().map_err(|e: toml::de::Error| e.to_string())
+    }
+
+    pub fn to_toml(&self) -> String {
+        toml::to_string_pretty(self).unwrap_or_default()
     }
 
     pub fn save(&self) -> std::io::Result<()> {

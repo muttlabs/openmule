@@ -278,9 +278,7 @@ async fn session(
                     Ok(ServerMsg::FoundSources { hash, sources }) => {
                         let n = sources.iter().filter(|s| e.add_source(&hash, s.client_id, s.port, Some(addr))).count();
                         pending_sources.retain(|h| *h != hash);
-                        if n > 0 {
-                            tracing::debug!("server gave {n} new sources for {hash}");
-                        }
+                        tracing::debug!("server: {} sources for {hash} ({n} new)", sources.len());
                     }
                     Ok(ServerMsg::CallbackRequested { ip, port }) => {
                         let blocked = e.state().ip_filter.lookup(ip).is_some();
@@ -290,6 +288,7 @@ async fn session(
                     }
                     Ok(ServerMsg::CallbackFailed) => tracing::debug!("server callback failed"),
                     Ok(ServerMsg::IdChange { id: new, .. }) if new != id => return Exit::Lost,
+                    Ok(ServerMsg::Unknown(op)) => tracing::debug!("server: unhandled opcode {op:#x}"),
                     Ok(m) => handle_misc(e, addr, m),
                     Err(err) => tracing::debug!("bad server packet {:#x}: {err}", p.opcode),
                 }

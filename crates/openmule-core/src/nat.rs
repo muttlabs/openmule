@@ -1,5 +1,218 @@
-//! Router port mapping (UPnP IGD).
+//! Router port mapping with UPnP IGD (SSDP discovery + SOAP `AddPortMapping`),
+//! so users behind a home router get a High ID without manual forwarding.
 
-use crate::Engine;
+use std::net::{Ipv4Addr, SocketAddr};
+use std::time::Duration;
 
-pub async fn map_ports(_e: Engine) {}
+use tokio::net::UdpSocket;
+use tokio::time::timeout;
+
+use crate::{Engine, http};
+
+const SERVICES: [&str; 3] = [
+    "urn:schemas-upnp-org:service:WANIPConnection:2",
+    "urn:schemas-upnp-org:service:WANIPConnection:1",
+    "urn:schemas-upnp-org:service:WANPPPConnection:1",
+];
+/// Mappings are renewed well before this lease (seconds) expires.
+const LEASE: u32 = 3600;
+
+pub struct Gateway {
+    pub control_url: String,
+    pub service: &'static str,
+    pub local_ip: Ipv4Addr,
+}
+
+pub async fn map_ports(e: Engine) {
+    let mut shutdown = e.shutdown.subscribe();
+    let (tcp, udp) = (e.tcp_port, e.udp_port);
+    let mut gw: Option<Gateway> = None;
+    loop {
+        if gw.is_none() {
+            gw = discover().await;
+        }
+        let ok = match &gw {
+            Some(g) => {
+                let t = add_mapping(g, "TCP", tcp).await;
+                let u = add_mapping(g, "UDP", udp).await;
+                match (&t, &u) {
+                    (Ok(()), Ok(())) => true,
+                    _ => {
+                        let err = t.err().or(u.err()).unwrap_or_default();
+                        e.log(
+                            "warn",
+                            format!("UPnP: the router refused the port mapping: {err}"),
+                        );
+                        false
+                    }
+                }
+            }
+            None => false,
+        };
+        let first = e.state().port_mapped.is_none();
+        e.state().port_mapped = Some(ok);
+        if first {
+            match (&gw, ok) {
+                (Some(g), true) => {
+                    let ext = external_ip(g)
+                        .await
+                        .map(|ip| format!(", public IP {ip}"))
+                        .unwrap_or_default();
+                    e.log(
+                        "info",
+                        format!("UPnP: mapped TCP {tcp} and UDP {udp} on the router{ext}"),
+                    );
+                    // A server login done before the mapping still has a Low ID: log in again.
+                    if e.state().server.as_ref().is_some_and(|s| !s.high_id) {
+                        e.connect_server(
+                            e.state()
+                                .server
+                                .as_ref()
+                                .and_then(|s| s.address.parse().ok()),
+                        );
+                    }
+                }
+                (None, _) => e.log(
+                    "info",
+                    "UPnP: no router with UPnP found; forward the ports manually for a High ID"
+                        .into(),
+                ),
+                _ => {}
+            }
+        }
+        if !ok {
+            gw = None;
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_secs(if ok { u64::from(LEASE) / 2 } else { 600 })) => {}
+            _ = shutdown.changed() => {
+                if let Some(g) = &gw {
+                    let _ = soap(g, "DeletePortMapping", &delete_args("TCP", tcp)).await;
+                    let _ = soap(g, "DeletePortMapping", &delete_args("UDP", udp)).await;
+                }
+                return;
+            }
+        }
+    }
+}
+
+pub async fn discover() -> Option<Gateway> {
+    let sock = UdpSocket::bind("0.0.0.0:0").await.ok()?;
+    for st in [
+        "urn:schemas-upnp-org:device:InternetGatewayDevice:1",
+        "urn:schemas-upnp-org:device:InternetGatewayDevice:2",
+    ] {
+        let req = format!(
+            "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\nST: {st}\r\n\r\n"
+        );
+        let _ = sock.send_to(req.as_bytes(), "239.255.255.250:1900").await;
+    }
+    let mut buf = [0u8; 2048];
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    while let Ok(Ok((n, from))) = timeout(
+        deadline - tokio::time::Instant::now(),
+        sock.recv_from(&mut buf),
+    )
+    .await
+    {
+        let text = String::from_utf8_lossy(&buf[..n]);
+        let Some(location) = header(&text, "location") else {
+            continue;
+        };
+        let SocketAddr::V4(from) = from else { continue };
+        if let Some(g) = describe(&location, *from.ip()).await {
+            return Some(g);
+        }
+    }
+    None
+}
+
+fn header(text: &str, name: &str) -> Option<String> {
+    text.lines().find_map(|l| {
+        let (k, v) = l.split_once(':')?;
+        k.trim()
+            .eq_ignore_ascii_case(name)
+            .then(|| v.trim().to_owned())
+    })
+}
+
+/// Reads the device description and finds the WAN connection service.
+async fn describe(location: &str, router: Ipv4Addr) -> Option<Gateway> {
+    let xml = String::from_utf8_lossy(&http::get(location).await.ok()?).into_owned();
+    let base = location.split('/').take(3).collect::<Vec<_>>().join("/");
+    for service in SERVICES {
+        let Some(i) = xml.find(&format!("<serviceType>{service}</serviceType>")) else {
+            continue;
+        };
+        let rest = &xml[i..];
+        let end = rest.find("</service>").unwrap_or(rest.len());
+        let ctl = between(&rest[..end], "<controlURL>", "</controlURL>")?;
+        let control_url = if ctl.starts_with("http://") {
+            ctl.to_owned()
+        } else {
+            format!("{base}{}{ctl}", if ctl.starts_with('/') { "" } else { "/" })
+        };
+        return Some(Gateway {
+            control_url,
+            service,
+            local_ip: local_ip_towards(router).await?,
+        });
+    }
+    None
+}
+
+fn between<'a>(s: &'a str, a: &str, b: &str) -> Option<&'a str> {
+    let i = s.find(a)? + a.len();
+    let j = s[i..].find(b)? + i;
+    Some(s[i..j].trim())
+}
+
+/// The address of the interface that routes to `router`.
+async fn local_ip_towards(router: Ipv4Addr) -> Option<Ipv4Addr> {
+    let s = UdpSocket::bind("0.0.0.0:0").await.ok()?;
+    s.connect((router, 1900)).await.ok()?;
+    match s.local_addr().ok()? {
+        SocketAddr::V4(a) => Some(*a.ip()),
+        _ => None,
+    }
+}
+
+fn delete_args(proto: &str, port: u16) -> String {
+    format!(
+        "<NewRemoteHost></NewRemoteHost><NewExternalPort>{port}</NewExternalPort><NewProtocol>{proto}</NewProtocol>"
+    )
+}
+
+async fn add_mapping(g: &Gateway, proto: &str, port: u16) -> Result<(), String> {
+    let args = format!(
+        "<NewRemoteHost></NewRemoteHost><NewExternalPort>{port}</NewExternalPort><NewProtocol>{proto}</NewProtocol>\
+         <NewInternalPort>{port}</NewInternalPort><NewInternalClient>{}</NewInternalClient><NewEnabled>1</NewEnabled>\
+         <NewPortMappingDescription>openmule</NewPortMappingDescription><NewLeaseDuration>{LEASE}</NewLeaseDuration>",
+        g.local_ip
+    );
+    soap(g, "AddPortMapping", &args).await.map(|_| ())
+}
+
+pub async fn external_ip(g: &Gateway) -> Option<Ipv4Addr> {
+    let body = soap(g, "GetExternalIPAddress", "").await.ok()?;
+    between(&body, "<NewExternalIPAddress>", "</NewExternalIPAddress>")?
+        .parse()
+        .ok()
+}
+
+async fn soap(g: &Gateway, action: &str, args: &str) -> Result<String, String> {
+    let body = format!(
+        "<?xml version=\"1.0\"?>\r\n<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" \
+         s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body><u:{action} xmlns:u=\"{svc}\">{args}</u:{action}></s:Body></s:Envelope>",
+        svc = g.service
+    );
+    let soap_action = format!("\"{}#{action}\"", g.service);
+    let headers = [
+        ("Content-Type", "text/xml; charset=\"utf-8\""),
+        ("SOAPAction", soap_action.as_str()),
+    ];
+    http::request("POST", &g.control_url, &headers, body.as_bytes())
+        .await
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .map_err(|e| e.to_string())
+}

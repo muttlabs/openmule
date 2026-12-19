@@ -1,0 +1,25 @@
+[package]
+name = "openmule-daemon"
+description = "openmuled: the headless openmule service (API, web UI, MCP)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "openmuled"
+path = "src/main.rs"
+
+[dependencies]
+openmule-core.workspace = true
+openmule-api.workspace = true
+openmule-mcp.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["io-std"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

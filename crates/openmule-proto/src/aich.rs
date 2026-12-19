@@ -176,7 +176,7 @@ mod tests {
         } else {
             EMBLOCKSIZE
         };
-        let blocks = size / base + u64::from(size % base != 0);
+        let blocks = size.div_ceil(base);
         let left = ((blocks + u64::from(is_left)) / 2 * base) as usize;
         sha1_pair(&oracle(&data[..left], true), &oracle(&data[left..], false))
     }
