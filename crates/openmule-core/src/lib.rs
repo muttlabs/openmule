@@ -1,0 +1,1562 @@
+//! The openmule engine: owns all state and runs the network tasks.
+//!
+//! Front-ends (the REST/SSE API, MCP, the desktop app) call the task-level
+//! methods on [`Engine`] and subscribe to [`Event`]s; they never touch sockets.
+
+pub mod config;
+pub mod conn;
+pub mod download;
+pub mod http;
+pub mod kad;
+pub mod library;
+pub mod limiter;
+pub mod nat;
+pub mod peer;
+pub mod server;
+pub mod upload;
+pub mod util;
+
+use std::collections::{HashMap, VecDeque};
+use std::net::{Ipv4Addr, SocketAddrV4};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use openmule_proto::link::Ed2kLink;
+use openmule_proto::msg::{self, FileEntry, HelloInfo, SearchQuery};
+use openmule_proto::opcodes::ft;
+use openmule_proto::{MAX_FILE_SIZE, Md4Hash};
+use openmule_storage::credits::Credit;
+use openmule_storage::ipfilter::IpFilter;
+use openmule_storage::known_met::KnownFile;
+use openmule_storage::server_met::{self, ServerEntry};
+use serde::Serialize;
+use tokio::net::TcpListener;
+use tokio::sync::{broadcast, mpsc, watch};
+
+pub use config::Config;
+use download::{Download, Source, SourceState, Status};
+use library::SharedFile;
+use limiter::Limiter;
+use upload::{UploadQueue, UploadView};
+use util::ser_hash;
+
+pub const VERSION: (u32, u32, u32) = (0, 1, 0);
+
+/// Something front-ends may want to react to.
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Event {
+    Log {
+        level: &'static str,
+        message: String,
+    },
+    Server {
+        connected: bool,
+        name: String,
+        high_id: bool,
+    },
+    Kad {
+        connected: bool,
+        contacts: usize,
+        firewalled: bool,
+    },
+    Search {
+        id: u32,
+        results: usize,
+        running: bool,
+    },
+    DownloadAdded {
+        #[serde(serialize_with = "ser_hash")]
+        hash: Md4Hash,
+        name: String,
+    },
+    DownloadCompleted {
+        #[serde(serialize_with = "ser_hash")]
+        hash: Md4Hash,
+        name: String,
+    },
+    DownloadRemoved {
+        #[serde(serialize_with = "ser_hash")]
+        hash: Md4Hash,
+    },
+    Library {
+        files: usize,
+    },
+    Stats {
+        download_rate: u64,
+        upload_rate: u64,
+    },
+    Message {
+        from: String,
+        text: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Network {
+    Server,
+    Kad,
+    #[default]
+    All,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SearchResult {
+    #[serde(serialize_with = "ser_hash")]
+    pub hash: Md4Hash,
+    pub name: String,
+    pub size: u64,
+    pub sources: u64,
+    pub complete_sources: u64,
+    pub file_type: String,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+    pub title: Option<String>,
+    pub length: Option<u64>,
+    pub bitrate: Option<u64>,
+    pub codec: Option<String>,
+    /// Already downloading or shared.
+    pub known: bool,
+}
+
+impl SearchResult {
+    fn from_entry(e: &FileEntry) -> Option<Self> {
+        let size = e.size()?;
+        let name = e.name()?.to_owned();
+        if size == 0 || size > MAX_FILE_SIZE || name.is_empty() {
+            return None;
+        }
+        Some(Self {
+            hash: e.hash,
+            file_type: e
+                .tag_str(ft::FILETYPE)
+                .map(str::to_owned)
+                .unwrap_or_else(|| msg::file_type(&name).to_owned()),
+            name,
+            size,
+            sources: e.sources(),
+            complete_sources: e.complete_sources(),
+            artist: e.tag_str(ft::MEDIA_ARTIST).map(str::to_owned),
+            album: e.tag_str(ft::MEDIA_ALBUM).map(str::to_owned),
+            title: e.tag_str(ft::MEDIA_TITLE).map(str::to_owned),
+            length: e.tag_u64(ft::MEDIA_LENGTH),
+            bitrate: e.tag_u64(ft::MEDIA_BITRATE),
+            codec: e.tag_str(ft::MEDIA_CODEC).map(str::to_owned),
+            known: false,
+        })
+    }
+}
+
+pub struct Search {
+    pub query: SearchQuery,
+    pub network: Network,
+    pub results: Vec<SearchResult>,
+    pub running: bool,
+    pub more: bool,
+    pub started: Instant,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SearchView {
+    pub id: u32,
+    pub text: String,
+    pub running: bool,
+    pub more: bool,
+    pub results: Vec<SearchResult>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ServerInfo {
+    pub entry: ServerEntry,
+    pub failures: u32,
+    pub users: u32,
+    pub files: u32,
+}
+
+impl ServerInfo {
+    pub fn addr(&self) -> SocketAddrV4 {
+        SocketAddrV4::new(self.entry.ip, self.entry.port)
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ServerView {
+    pub address: String,
+    pub name: String,
+    pub description: String,
+    pub users: u32,
+    pub files: u32,
+    pub failures: u32,
+    pub connected: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ConnectedServer {
+    pub address: String,
+    pub name: String,
+    pub client_id: u32,
+    pub high_id: bool,
+    pub flags: u32,
+    pub users: u32,
+    pub files: u32,
+}
+
+/// A live peer connection, as seen by the engine.
+pub struct SessionInfo {
+    pub addr: SocketAddrV4,
+    pub user_hash: Option<Md4Hash>,
+    pub nick: String,
+    pub software: String,
+    pub tx: mpsc::UnboundedSender<peer::Cmd>,
+    pub outgoing: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LogEntry {
+    pub time: u32,
+    pub level: &'static str,
+    pub message: String,
+}
+
+/// A user-facing problem plus what to do about it.
+#[derive(Debug, Clone, Serialize)]
+pub struct Issue {
+    pub code: &'static str,
+    pub message: String,
+    pub fix: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct StatusView {
+    pub version: String,
+    pub nick: String,
+    #[serde(serialize_with = "ser_hash")]
+    pub user_hash: Md4Hash,
+    pub tcp_port: u16,
+    pub udp_port: u16,
+    pub server: Option<ConnectedServer>,
+    pub server_connecting: bool,
+    pub kad: kad::KadStatus,
+    pub download_rate: u64,
+    pub upload_rate: u64,
+    pub downloaded_total: u64,
+    pub uploaded_total: u64,
+    pub shared_files: usize,
+    pub downloads: usize,
+    pub connections: usize,
+    pub issues: Vec<Issue>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SourceView {
+    pub address: String,
+    pub state: SourceState,
+    pub software: String,
+    pub queue_rank: u16,
+    pub available_parts: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DownloadView {
+    #[serde(serialize_with = "ser_hash")]
+    pub hash: Md4Hash,
+    pub name: String,
+    pub size: u64,
+    pub completed: u64,
+    pub progress: f64,
+    pub status: Status,
+    pub rate: u64,
+    pub eta_secs: Option<u64>,
+    pub sources: usize,
+    pub active_sources: usize,
+    pub queued_sources: usize,
+    /// One char per part: '#' complete, '-' partial, ' ' missing.
+    pub parts: String,
+    pub corrupted_parts: u32,
+    pub error: Option<String>,
+    pub link: String,
+    /// Plain-language reason the download is not progressing, if any.
+    pub hint: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SharedView {
+    #[serde(flatten)]
+    pub file: SharedFile,
+    pub link: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct UploadsView {
+    pub active: Vec<UploadView>,
+    pub waiting: Vec<UploadView>,
+}
+
+#[derive(Default)]
+pub struct Totals {
+    pub uploaded: u64,
+    pub downloaded: u64,
+    pub up_window: u64,
+    pub down_window: u64,
+    pub up_rate: u64,
+    pub down_rate: u64,
+}
+
+pub struct State {
+    pub servers: Vec<ServerInfo>,
+    pub server: Option<ConnectedServer>,
+    pub server_connecting: bool,
+    pub shared: HashMap<Md4Hash, SharedFile>,
+    pub hashing: usize,
+    pub known: Vec<KnownFile>,
+    pub downloads: HashMap<Md4Hash, Download>,
+    pub searches: HashMap<u32, Search>,
+    pub next_search: u32,
+    pub uploads: UploadQueue,
+    pub credits: HashMap<Md4Hash, Credit>,
+    pub sessions: HashMap<u64, SessionInfo>,
+    /// Low-ID sources we asked the server to make call us: id -> file.
+    pub callbacks: HashMap<u32, (Md4Hash, Instant)>,
+    pub totals: Totals,
+    pub ip_filter: IpFilter,
+    pub log: VecDeque<LogEntry>,
+    pub kad: kad::KadStatus,
+    pub port_mapped: Option<bool>,
+}
+
+impl State {
+    pub fn ratio(&self, user: &Md4Hash) -> f32 {
+        self.credits.get(user).map_or(1.0, Credit::score_ratio)
+    }
+
+    pub fn credit(&mut self, user: Md4Hash) -> &mut Credit {
+        self.credits.entry(user).or_insert_with(|| Credit {
+            user_hash: user,
+            uploaded: 0,
+            downloaded: 0,
+            last_seen: util::unix_now(),
+            public_key: Vec::new(),
+        })
+    }
+
+    pub fn our_id(&self) -> u32 {
+        self.server.as_ref().map_or(0, |s| s.client_id)
+    }
+}
+
+pub struct Inner {
+    pub cfg: Mutex<Config>,
+    pub user_hash: Md4Hash,
+    pub st: Mutex<State>,
+    pub events: broadcast::Sender<Event>,
+    pub server_tx: mpsc::UnboundedSender<server::Cmd>,
+    pub kad_tx: mpsc::UnboundedSender<kad::Cmd>,
+    pub up_limit: Limiter,
+    pub down_limit: Limiter,
+    pub shutdown: watch::Sender<bool>,
+    pub tcp_port: u16,
+    pub udp_port: u16,
+    next_sid: AtomicU64,
+}
+
+/// Cheap to clone handle to the running engine.
+#[derive(Clone)]
+pub struct Engine(pub Arc<Inner>);
+
+impl std::ops::Deref for Engine {
+    type Target = Inner;
+    fn deref(&self) -> &Inner {
+        &self.0
+    }
+}
+
+fn load_or_create_user_hash(dir: &std::path::Path) -> Md4Hash {
+    let p = dir.join("userhash.dat");
+    if let Ok(b) = std::fs::read(&p)
+        && let Ok(a) = <[u8; 16]>::try_from(b.as_slice())
+    {
+        return Md4Hash(a);
+    }
+    // eMule marks its hashes: byte 5 = 14 and byte 14 = 111.
+    let mut h: [u8; 16] = util::random_bytes();
+    h[5] = 14;
+    h[14] = 111;
+    let _ = std::fs::write(&p, h);
+    Md4Hash(h)
+}
+
+impl Engine {
+    /// Loads persisted state, binds the ports and starts all background tasks.
+    pub async fn start(cfg: Config) -> std::io::Result<Engine> {
+        for d in [&cfg.data_dir, &cfg.temp_dir, &cfg.incoming_dir] {
+            std::fs::create_dir_all(d)?;
+        }
+        let user_hash = load_or_create_user_hash(&cfg.data_dir);
+        let listener = TcpListener::bind(("0.0.0.0", cfg.tcp_port)).await?;
+        let tcp_port = listener.local_addr()?.port();
+        let udp = tokio::net::UdpSocket::bind(("0.0.0.0", cfg.udp_port)).await?;
+        let udp_port = udp.local_addr()?.port();
+
+        let servers = std::fs::read(cfg.data_dir.join("server.met"))
+            .ok()
+            .and_then(|d| server_met::parse(&d).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|entry| ServerInfo {
+                entry,
+                failures: 0,
+                users: 0,
+                files: 0,
+            })
+            .collect();
+        let known = std::fs::read(cfg.data_dir.join("known.met"))
+            .ok()
+            .and_then(|d| openmule_storage::known_met::parse(&d).ok())
+            .unwrap_or_default();
+        let credits = std::fs::read(cfg.data_dir.join("clients.met"))
+            .ok()
+            .and_then(|d| openmule_storage::credits::parse(&d).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|c| (c.user_hash, c))
+            .collect();
+        let ip_filter = std::fs::read_to_string(cfg.data_dir.join("ipfilter.dat"))
+            .map(|t| IpFilter::parse(&t, openmule_storage::ipfilter::DEFAULT_LEVEL).0)
+            .unwrap_or_default();
+        let mut downloads = HashMap::new();
+        if let Ok(rd) = std::fs::read_dir(&cfg.temp_dir) {
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.to_string_lossy().ends_with(".part.met") {
+                    match Download::load(&p) {
+                        Ok(d) => {
+                            downloads.insert(d.hash, d);
+                        }
+                        Err(err) => tracing::warn!("skipping {}: {err}", p.display()),
+                    }
+                }
+            }
+        }
+
+        let (events, _) = broadcast::channel(1024);
+        let (server_tx, server_rx) = mpsc::unbounded_channel();
+        let (kad_tx, kad_rx) = mpsc::unbounded_channel();
+        let (shutdown, _) = watch::channel(false);
+        let e = Engine(Arc::new(Inner {
+            up_limit: Limiter::new(u64::from(cfg.max_upload_kbps) * 1024),
+            down_limit: Limiter::new(u64::from(cfg.max_download_kbps) * 1024),
+            cfg: Mutex::new(cfg),
+            user_hash,
+            st: Mutex::new(State {
+                servers,
+                server: None,
+                server_connecting: false,
+                shared: HashMap::new(),
+                hashing: 0,
+                known,
+                downloads,
+                searches: HashMap::new(),
+                next_search: 1,
+                uploads: UploadQueue::default(),
+                credits,
+                sessions: HashMap::new(),
+                callbacks: HashMap::new(),
+                totals: Totals::default(),
+                ip_filter,
+                log: VecDeque::new(),
+                kad: kad::KadStatus::default(),
+                port_mapped: None,
+            }),
+            events,
+            server_tx,
+            kad_tx,
+            shutdown,
+            tcp_port,
+            udp_port,
+            next_sid: AtomicU64::new(1),
+        }));
+        e.log(
+            "info",
+            format!(
+                "openmule {} listening on TCP {tcp_port}, UDP {udp_port}",
+                version_string()
+            ),
+        );
+
+        tokio::spawn(peer::listen(e.clone(), listener));
+        tokio::spawn(server::run(e.clone(), server_rx));
+        tokio::spawn(kad::run(e.clone(), udp, kad_rx));
+        tokio::spawn(e.clone().tick_loop());
+        tokio::spawn(e.clone().rescan());
+        if e.cfg().upnp {
+            tokio::spawn(nat::map_ports(e.clone()));
+        }
+        Ok(e)
+    }
+
+    pub fn cfg(&self) -> MutexGuard<'_, Config> {
+        self.0.cfg.lock().expect("config lock")
+    }
+
+    pub fn state(&self) -> MutexGuard<'_, State> {
+        self.0.st.lock().expect("state lock")
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<Event> {
+        self.events.subscribe()
+    }
+
+    pub fn emit(&self, ev: Event) {
+        let _ = self.events.send(ev);
+    }
+
+    pub fn log(&self, level: &'static str, message: String) {
+        match level {
+            "warn" => tracing::warn!("{message}"),
+            "error" => tracing::error!("{message}"),
+            _ => tracing::info!("{message}"),
+        }
+        {
+            let mut st = self.state();
+            if st.log.len() >= 500 {
+                st.log.pop_front();
+            }
+            st.log.push_back(LogEntry {
+                time: util::unix_now(),
+                level,
+                message: message.clone(),
+            });
+        }
+        self.emit(Event::Log { level, message });
+    }
+
+    pub(crate) fn new_sid(&self) -> u64 {
+        self.next_sid.fetch_add(1, Ordering::Relaxed)
+    }
+
+    pub fn is_shutting_down(&self) -> bool {
+        *self.shutdown.borrow()
+    }
+
+    /// What we tell peers and servers about ourselves.
+    pub fn hello_info(&self) -> HelloInfo {
+        let (nick, server, id) = {
+            let st = self.state();
+            let server = st
+                .server
+                .as_ref()
+                .and_then(|s| s.address.parse::<SocketAddrV4>().ok())
+                .map_or((Ipv4Addr::UNSPECIFIED, 0), |a| (*a.ip(), a.port()));
+            (self.cfg().nick.clone(), server, st.our_id())
+        };
+        HelloInfo {
+            user_hash: self.user_hash,
+            client_id: id,
+            tcp_port: self.tcp_port,
+            udp_port: 0,
+            kad_udp_port: if self.cfg().kad { self.udp_port } else { 0 },
+            nick,
+            server,
+            version: VERSION,
+        }
+    }
+
+    // ------------------------------------------------------------ status
+
+    pub fn status(&self) -> StatusView {
+        let cfg = self.cfg().clone();
+        let st = self.state();
+        let mut issues = Vec::new();
+        if st.server.as_ref().is_some_and(|s| !s.high_id) {
+            issues.push(Issue {
+                code: "low_id",
+                message: "Other users cannot connect to you (Low ID), so you get fewer sources and slower downloads.".into(),
+                fix: format!(
+                    "Forward TCP port {} and UDP port {} on your router to this machine, or enable UPnP on the router.",
+                    self.tcp_port, self.udp_port
+                ),
+            });
+        }
+        if st.server.is_none() && !st.server_connecting && !st.kad.connected {
+            issues.push(Issue {
+                code: "offline",
+                message: "Not connected to any network.".into(),
+                fix: if st.servers.is_empty() {
+                    "Add a server (ed2k://|server|… link) or wait for the server list to download."
+                        .into()
+                } else {
+                    "Press Connect, or check your Internet connection and firewall.".into()
+                },
+            });
+        }
+        if cfg.kad && st.kad.connected && st.kad.firewalled {
+            issues.push(Issue {
+                code: "kad_firewalled",
+                message: "Kad works, but other nodes cannot reach you directly.".into(),
+                fix: format!("Forward UDP port {} on your router.", self.udp_port),
+            });
+        }
+        if let Some(free) = free_space(&cfg.temp_dir)
+            && free < 1 << 30
+        {
+            issues.push(Issue {
+                code: "disk_low",
+                message: format!("Only {} MiB free for downloads.", free >> 20),
+                fix: "Free disk space or move the temp folder to a larger disk.".into(),
+            });
+        }
+        StatusView {
+            version: version_string(),
+            nick: cfg.nick.clone(),
+            user_hash: self.user_hash,
+            tcp_port: self.tcp_port,
+            udp_port: self.udp_port,
+            server: st.server.clone(),
+            server_connecting: st.server_connecting,
+            kad: st.kad.clone(),
+            download_rate: st.totals.down_rate,
+            upload_rate: st.totals.up_rate,
+            downloaded_total: st.totals.downloaded,
+            uploaded_total: st.totals.uploaded,
+            shared_files: st.shared.len(),
+            downloads: st.downloads.len(),
+            connections: st.sessions.len(),
+            issues,
+        }
+    }
+
+    pub fn logs(&self) -> Vec<LogEntry> {
+        self.state().log.iter().cloned().collect()
+    }
+
+    // ------------------------------------------------------------ servers
+
+    pub fn servers(&self) -> Vec<ServerView> {
+        let st = self.state();
+        let cur = st.server.as_ref().map(|s| s.address.clone());
+        st.servers
+            .iter()
+            .map(|s| ServerView {
+                address: s.addr().to_string(),
+                name: s.entry.name().unwrap_or_default().to_owned(),
+                description: s.entry.description().unwrap_or_default().to_owned(),
+                users: s.users,
+                files: s.files,
+                failures: s.failures,
+                connected: cur.as_deref() == Some(&s.addr().to_string()),
+            })
+            .collect()
+    }
+
+    pub fn add_server(&self, ip: Ipv4Addr, port: u16, name: Option<&str>) -> bool {
+        let mut st = self.state();
+        if st
+            .servers
+            .iter()
+            .any(|s| s.entry.ip == ip && s.entry.port == port)
+        {
+            return false;
+        }
+        let tags = name
+            .map(|n| {
+                vec![openmule_proto::tag::Tag::id(
+                    openmule_proto::opcodes::st::SERVERNAME,
+                    openmule_proto::tag::TagValue::Str(n.into()),
+                )]
+            })
+            .unwrap_or_default();
+        st.servers.push(ServerInfo {
+            entry: ServerEntry { ip, port, tags },
+            failures: 0,
+            users: 0,
+            files: 0,
+        });
+        true
+    }
+
+    pub fn remove_server(&self, addr: SocketAddrV4) -> bool {
+        let mut st = self.state();
+        let n = st.servers.len();
+        st.servers.retain(|s| s.addr() != addr);
+        n != st.servers.len()
+    }
+
+    /// Connects to `addr`, or to the best known server.
+    pub fn connect_server(&self, addr: Option<SocketAddrV4>) {
+        let _ = self.server_tx.send(server::Cmd::Connect(addr));
+    }
+
+    pub fn disconnect_server(&self) {
+        let _ = self.server_tx.send(server::Cmd::Disconnect);
+    }
+
+    /// Replaces/merges the server list from a `server.met` URL.
+    pub async fn import_server_met(&self, url: &str) -> Result<usize, String> {
+        let data = http::get(url).await.map_err(|e| e.to_string())?;
+        let list = server_met::parse(&data).map_err(|e| e.to_string())?;
+        let n = list
+            .iter()
+            .filter(|s| self.add_server(s.ip, s.port, s.name()))
+            .count();
+        self.log("info", format!("Imported {n} new servers from {url}"));
+        self.save_servers();
+        Ok(n)
+    }
+
+    pub fn save_servers(&self) {
+        let list: Vec<ServerEntry> = self
+            .state()
+            .servers
+            .iter()
+            .map(|s| s.entry.clone())
+            .collect();
+        if let Ok(data) = server_met::serialize(&list) {
+            let _ = util::write_atomic(&self.cfg().data_dir.join("server.met"), &data);
+        }
+    }
+
+    // ------------------------------------------------------------ search
+
+    /// Starts a search; results arrive asynchronously (poll [`Engine::search`]).
+    pub fn start_search(&self, query: SearchQuery, network: Network) -> Result<u32, String> {
+        if query.text.trim().is_empty() {
+            return Err("type something to search for".into());
+        }
+        let (id, server_ok, kad_ok) = {
+            let mut st = self.state();
+            let id = st.next_search;
+            st.next_search += 1;
+            let server_ok = st.server.is_some() && network != Network::Kad;
+            let kad_ok = st.kad.connected && network != Network::Server;
+            if !server_ok && !kad_ok {
+                return Err("not connected: connect to a server or wait for Kad".into());
+            }
+            st.searches.insert(
+                id,
+                Search {
+                    query: query.clone(),
+                    network,
+                    results: Vec::new(),
+                    running: true,
+                    more: false,
+                    started: Instant::now(),
+                },
+            );
+            (id, server_ok, kad_ok)
+        };
+        if server_ok {
+            let _ = self.server_tx.send(server::Cmd::Search(id, query.clone()));
+        }
+        if kad_ok {
+            let _ = self.kad_tx.send(kad::Cmd::Search(id, query));
+        }
+        Ok(id)
+    }
+
+    pub fn search(&self, id: u32) -> Option<SearchView> {
+        let st = self.state();
+        let s = st.searches.get(&id)?;
+        let mut results = s.results.clone();
+        for r in &mut results {
+            r.known = st.downloads.contains_key(&r.hash) || st.shared.contains_key(&r.hash);
+        }
+        results.sort_by_key(|r| std::cmp::Reverse(r.sources));
+        Some(SearchView {
+            id,
+            text: s.query.text.clone(),
+            running: s.running,
+            more: s.more,
+            results,
+        })
+    }
+
+    pub fn searches(&self) -> Vec<(u32, String, usize)> {
+        let st = self.state();
+        let mut v: Vec<_> = st
+            .searches
+            .iter()
+            .map(|(id, s)| (*id, s.query.text.clone(), s.results.len()))
+            .collect();
+        v.sort_by_key(|x| x.0);
+        v
+    }
+
+    pub fn remove_search(&self, id: u32) -> bool {
+        self.state().searches.remove(&id).is_some()
+    }
+
+    /// Asks the server for more results of the current search.
+    pub fn search_more(&self, id: u32) {
+        let _ = self.server_tx.send(server::Cmd::More(id));
+    }
+
+    /// Merges results (deduplicated by hash, summing sources).
+    pub(crate) fn add_results(
+        &self,
+        id: u32,
+        entries: impl IntoIterator<Item = SearchResult>,
+        done: bool,
+    ) {
+        let n = {
+            let mut st = self.state();
+            let Some(s) = st.searches.get_mut(&id) else {
+                return;
+            };
+            for r in entries {
+                if !matches_query(&s.query, &r) {
+                    continue;
+                }
+                match s.results.iter_mut().find(|x| x.hash == r.hash) {
+                    Some(x) => {
+                        x.sources = x.sources.max(r.sources);
+                        x.complete_sources = x.complete_sources.max(r.complete_sources);
+                    }
+                    None => s.results.push(r),
+                }
+            }
+            if done {
+                s.running = false;
+            }
+            s.results.len()
+        };
+        self.emit(Event::Search {
+            id,
+            results: n,
+            running: !done,
+        });
+    }
+
+    // ------------------------------------------------------------ downloads
+
+    /// Handles any ed2k link: file (download), server (add + connect), serverlist (import).
+    pub async fn add_link(&self, link: &str) -> Result<String, String> {
+        let l: Ed2kLink = link
+            .trim()
+            .parse()
+            .map_err(|e: openmule_proto::Error| format!("not a valid ed2k link: {e}"))?;
+        match l {
+            Ed2kLink::File(f) => {
+                let hash = self.add_download(f.hash, &f.name, f.size)?;
+                if !f.part_hashes.is_empty()
+                    && let Some(d) = self.state().downloads.get_mut(&hash)
+                {
+                    d.set_hashset(f.part_hashes.clone());
+                }
+                for (host, port) in &f.sources {
+                    if let Ok(ip) = host.parse::<Ipv4Addr>() {
+                        self.add_source(&hash, msg::ip_to_id(ip), *port, None);
+                    }
+                }
+                Ok(format!("Downloading {}", f.name))
+            }
+            Ed2kLink::Server { host, port } => {
+                let ip: Ipv4Addr = match host.parse() {
+                    Ok(ip) => ip,
+                    Err(_) => resolve(&host, port)
+                        .await
+                        .ok_or("cannot resolve server host")?,
+                };
+                self.add_server(ip, port, None);
+                self.save_servers();
+                Ok(format!("Added server {ip}:{port}"))
+            }
+            Ed2kLink::ServerList { url } => self
+                .import_server_met(&url)
+                .await
+                .map(|n| format!("Imported {n} servers")),
+            Ed2kLink::NodesList { url } => {
+                let data = http::get(&url).await.map_err(|e| e.to_string())?;
+                let _ = self.kad_tx.send(kad::Cmd::Bootstrap(data));
+                Ok("Kad bootstrap list loaded".into())
+            }
+        }
+    }
+
+    pub fn add_download(&self, hash: Md4Hash, name: &str, size: u64) -> Result<Md4Hash, String> {
+        if size == 0 || size > MAX_FILE_SIZE {
+            return Err("invalid file size".into());
+        }
+        let name = download::sanitize_name(name);
+        let temp = self.cfg().temp_dir.clone();
+        {
+            let st = self.state();
+            if st.downloads.contains_key(&hash) {
+                return Err("already downloading this file".into());
+            }
+            if st.shared.contains_key(&hash) {
+                return Err("you already have this file".into());
+            }
+        }
+        let d = Download::create(&temp, hash, &name, size).map_err(|e| e.to_string())?;
+        self.state().downloads.insert(hash, d);
+        self.emit(Event::DownloadAdded {
+            hash,
+            name: name.clone(),
+        });
+        self.log("info", format!("New download: {name}"));
+        let _ = self
+            .server_tx
+            .send(server::Cmd::GetSources(vec![(hash, size)]));
+        let _ = self.kad_tx.send(kad::Cmd::FindSources(hash, size));
+        Ok(hash)
+    }
+
+    /// Downloads a search result.
+    pub fn download_result(&self, search: u32, hash: Md4Hash) -> Result<Md4Hash, String> {
+        let r = {
+            let st = self.state();
+            st.searches
+                .get(&search)
+                .and_then(|s| s.results.iter().find(|r| r.hash == hash))
+                .cloned()
+        }
+        .ok_or("no such search result")?;
+        self.add_download(r.hash, &r.name, r.size)
+    }
+
+    pub(crate) fn add_source(
+        &self,
+        file: &Md4Hash,
+        client_id: u32,
+        port: u16,
+        server: Option<SocketAddrV4>,
+    ) -> bool {
+        if client_id == 0 || port == 0 {
+            return false;
+        }
+        let mut st = self.state();
+        let our = st.our_id();
+        if client_id == our && port == self.tcp_port {
+            return false;
+        }
+        if !msg::is_low_id(client_id) && st.ip_filter.lookup(msg::id_to_ip(client_id)).is_some() {
+            return false;
+        }
+        let Some(d) = st.downloads.get_mut(file) else {
+            return false;
+        };
+        if d.sources.len() >= 500 || d.sources.contains_key(&(client_id, port)) {
+            return false;
+        }
+        let mut s = Source::new(client_id, port);
+        s.server = server;
+        d.sources.insert((client_id, port), s);
+        true
+    }
+
+    pub fn downloads(&self) -> Vec<DownloadView> {
+        let st = self.state();
+        let mut v: Vec<_> = st.downloads.values().map(download_view).collect();
+        v.sort_by_key(|a| a.name.to_lowercase());
+        v
+    }
+
+    pub fn download(&self, hash: &Md4Hash) -> Option<(DownloadView, Vec<SourceView>)> {
+        let st = self.state();
+        let d = st.downloads.get(hash)?;
+        let sources = d
+            .sources
+            .values()
+            .map(|s| SourceView {
+                address: if msg::is_low_id(s.client_id) {
+                    format!("low ID {}:{}", s.client_id, s.port)
+                } else {
+                    SocketAddrV4::new(msg::id_to_ip(s.client_id), s.port).to_string()
+                },
+                state: s.state,
+                software: s.software.clone(),
+                queue_rank: s.queue_rank,
+                available_parts: s.parts.as_ref().map(|p| p.iter().filter(|x| **x).count()),
+            })
+            .collect();
+        Some((download_view(d), sources))
+    }
+
+    pub fn pause(&self, hash: &Md4Hash) -> bool {
+        self.set_status(hash, Status::Paused)
+    }
+
+    pub fn resume(&self, hash: &Md4Hash) -> bool {
+        self.set_status(hash, Status::Downloading)
+    }
+
+    fn set_status(&self, hash: &Md4Hash, s: Status) -> bool {
+        let mut st = self.state();
+        let Some(d) = st.downloads.get_mut(hash) else {
+            return false;
+        };
+        if !matches!(
+            d.status,
+            Status::Downloading | Status::Paused | Status::Error
+        ) {
+            return false;
+        }
+        d.status = s;
+        d.error = None;
+        let _ = d.save();
+        true
+    }
+
+    /// Cancels a download and deletes its temporary files.
+    pub fn cancel(&self, hash: &Md4Hash) -> bool {
+        let Some(d) = self.state().downloads.remove(hash) else {
+            return false;
+        };
+        let _ = std::fs::remove_file(&d.data_path);
+        let _ = std::fs::remove_file(&d.met_path);
+        self.emit(Event::DownloadRemoved { hash: *hash });
+        self.log("info", format!("Cancelled {}", d.name));
+        true
+    }
+
+    /// Removes finished entries from the list (the files stay in Incoming).
+    pub fn clear_completed(&self) -> usize {
+        let mut st = self.state();
+        let n = st.downloads.len();
+        st.downloads.retain(|_, d| d.status != Status::Complete);
+        n - st.downloads.len()
+    }
+
+    // ------------------------------------------------------------ library & uploads
+
+    pub fn library(&self) -> Vec<SharedView> {
+        let st = self.state();
+        let mut v: Vec<_> = st
+            .shared
+            .values()
+            .map(|f| SharedView {
+                link: Ed2kLink::File(openmule_proto::link::FileLink {
+                    name: f.name.clone(),
+                    size: f.size,
+                    hash: f.hash,
+                    aich: None,
+                    part_hashes: Vec::new(),
+                    sources: Vec::new(),
+                })
+                .to_string(),
+                file: f.clone(),
+            })
+            .collect();
+        v.sort_by_key(|a| a.file.name.to_lowercase());
+        v
+    }
+
+    pub fn hashing(&self) -> usize {
+        self.state().hashing
+    }
+
+    /// Rescans shared folders, hashing new files in the background.
+    pub async fn rescan(self) {
+        let (mut dirs, temp) = {
+            let c = self.cfg();
+            (c.shared_dirs.clone(), c.temp_dir.clone())
+        };
+        dirs.push(self.cfg().incoming_dir.clone());
+        let files = tokio::task::spawn_blocking({
+            let dirs = dirs.clone();
+            move || library::list_files(&dirs, &temp)
+        })
+        .await
+        .unwrap_or_default();
+        let paths: std::collections::HashSet<PathBuf> = files.iter().cloned().collect();
+        self.state().shared.retain(|_, f| paths.contains(&f.path));
+        let todo: Vec<PathBuf> = {
+            let st = self.state();
+            let have: std::collections::HashSet<&PathBuf> =
+                st.shared.values().map(|f| &f.path).collect();
+            files.into_iter().filter(|p| !have.contains(p)).collect()
+        };
+        self.state().hashing = todo.len();
+        for p in todo {
+            let mut known = std::mem::take(&mut self.state().known);
+            let (res, known) = tokio::task::spawn_blocking(move || {
+                let r = library::share(&p, &mut known);
+                (r.map_err(|e| format!("{}: {e}", p.display())), known)
+            })
+            .await
+            .expect("hash task");
+            let mut st = self.state();
+            st.known = known;
+            st.hashing = st.hashing.saturating_sub(1);
+            match res {
+                Ok(f) if f.size > 0 => {
+                    st.shared.insert(f.hash, f);
+                }
+                Ok(_) => {}
+                Err(e) => tracing::warn!("cannot share {e}"),
+            }
+        }
+        self.save_known();
+        let n = self.state().shared.len();
+        self.emit(Event::Library { files: n });
+        let _ = self.server_tx.send(server::Cmd::Offer);
+        let _ = self.kad_tx.send(kad::Cmd::Publish);
+    }
+
+    pub fn save_known(&self) {
+        let known = self.state().known.clone();
+        if let Ok(data) = openmule_storage::known_met::serialize(&known) {
+            let _ = util::write_atomic(&self.cfg().data_dir.join("known.met"), &data);
+        }
+    }
+
+    pub fn uploads(&self) -> UploadsView {
+        let st = self.state();
+        let name = |h: &Md4Hash| {
+            st.shared
+                .get(h)
+                .map(|f| f.name.clone())
+                .or_else(|| st.downloads.get(h).map(|d| d.name.clone()))
+                .unwrap_or_default()
+        };
+        let ratio = |u: &Md4Hash| st.ratio(u);
+        let order = st.uploads.order(&ratio);
+        UploadsView {
+            active: st
+                .uploads
+                .active
+                .iter()
+                .map(|s| UploadView {
+                    nick: s.nick.clone(),
+                    software: s.software.clone(),
+                    address: s.addr.to_string(),
+                    file: s.file,
+                    file_name: name(&s.file),
+                    transferred: s.sent,
+                    waiting_secs: s.started.elapsed().as_secs(),
+                    rank: 0,
+                })
+                .collect(),
+            waiting: order
+                .iter()
+                .enumerate()
+                .map(|(rank, &i)| {
+                    let w = &st.uploads.waiting[i];
+                    UploadView {
+                        nick: w.nick.clone(),
+                        software: w.software.clone(),
+                        address: w.addr.to_string(),
+                        file: w.file,
+                        file_name: name(&w.file),
+                        transferred: 0,
+                        waiting_secs: w.since.elapsed().as_secs(),
+                        rank: rank + 1,
+                    }
+                })
+                .collect(),
+        }
+    }
+
+    // ------------------------------------------------------------ settings
+
+    /// Applies new settings; most take effect immediately, ports after a restart.
+    pub fn update_config(&self, new: Config) -> std::io::Result<bool> {
+        let restart = {
+            let mut c = self.cfg();
+            let restart = new.tcp_port != c.tcp_port
+                || new.udp_port != c.udp_port
+                || new.api_bind != c.api_bind;
+            *c = new;
+            self.up_limit.set_rate(u64::from(c.max_upload_kbps) * 1024);
+            self.down_limit
+                .set_rate(u64::from(c.max_download_kbps) * 1024);
+            c.save()?;
+            restart
+        };
+        tokio::spawn(self.clone().rescan());
+        Ok(restart)
+    }
+
+    // ------------------------------------------------------------ lifecycle
+
+    pub fn save_all(&self) {
+        let mut st = self.state();
+        for d in st.downloads.values_mut() {
+            if d.dirty
+                && let Err(e) = d.save()
+            {
+                tracing::warn!("saving {}: {e}", d.name);
+            }
+        }
+        let credits: Vec<Credit> = st.credits.values().cloned().collect();
+        drop(st);
+        if let Ok(data) = openmule_storage::credits::serialize(&credits) {
+            let _ = util::write_atomic(&self.cfg().data_dir.join("clients.met"), &data);
+        }
+        self.save_servers();
+    }
+
+    /// Persists everything and stops the network tasks.
+    pub async fn shutdown(&self) {
+        let _ = self.shutdown.send(true);
+        let _ = self.kad_tx.send(kad::Cmd::Save);
+        self.save_all();
+        self.save_known();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        self.log("info", "Shut down cleanly".into());
+    }
+
+    // ------------------------------------------------------------ scheduler
+
+    async fn tick_loop(self) {
+        let mut tick = tokio::time::interval(Duration::from_secs(1));
+        let mut shutdown = self.shutdown.subscribe();
+        let mut n: u64 = 0;
+        if self.cfg().auto_connect {
+            tokio::spawn(self.clone().bootstrap());
+        }
+        loop {
+            tokio::select! {
+                _ = tick.tick() => {}
+                _ = shutdown.changed() => return,
+            }
+            n += 1;
+            self.update_rates();
+            self.connect_sources();
+            self.grant_slots();
+            if n.is_multiple_of(30) {
+                self.save_all();
+            }
+            if n.is_multiple_of(60) {
+                self.ask_sources();
+            }
+        }
+    }
+
+    /// First start: fetch a server list and connect.
+    async fn bootstrap(self) {
+        let (empty, url) = (
+            self.state().servers.is_empty(),
+            self.cfg().server_met_url.clone(),
+        );
+        if empty
+            && !url.is_empty()
+            && let Err(e) = self.import_server_met(&url).await
+        {
+            self.log("warn", format!("Could not download the server list: {e}"));
+        }
+        self.connect_server(None);
+    }
+
+    fn update_rates(&self) {
+        let (down, up) = {
+            let mut st = self.state();
+            let t = &mut st.totals;
+            // Exponential smoothing over ~5 s.
+            t.down_rate = (t.down_rate * 4 + t.down_window) / 5;
+            t.up_rate = (t.up_rate * 4 + t.up_window) / 5;
+            t.down_window = 0;
+            t.up_window = 0;
+            let (down, up) = (t.down_rate, t.up_rate);
+            for d in st.downloads.values_mut() {
+                d.rate = (d.rate * 4 + d.rate_bytes) / 5;
+                d.rate_bytes = 0;
+            }
+            (down, up)
+        };
+        self.emit(Event::Stats {
+            download_rate: down,
+            upload_rate: up,
+        });
+    }
+
+    /// Server source requests every 20 minutes per file (eMule's interval).
+    fn ask_sources(&self) {
+        let mut st = self.state();
+        let now = Instant::now();
+        let due: Vec<(Md4Hash, u64)> = st
+            .downloads
+            .values_mut()
+            .filter(|d| d.status == Status::Downloading)
+            .filter(|d| {
+                d.last_source_ask
+                    .is_none_or(|t| now.duration_since(t) > Duration::from_secs(20 * 60))
+            })
+            .map(|d| {
+                d.last_source_ask = Some(now);
+                (d.hash, d.size)
+            })
+            .collect();
+        drop(st);
+        if !due.is_empty() {
+            for (h, s) in &due {
+                let _ = self.kad_tx.send(kad::Cmd::FindSources(*h, *s));
+            }
+            let _ = self.server_tx.send(server::Cmd::GetSources(due));
+        }
+    }
+
+    fn connect_sources(&self) {
+        let max = self.cfg().max_connections;
+        let obfuscation = self.cfg().obfuscation;
+        let mut st = self.state();
+        let now = Instant::now();
+        let our_id = st.our_id();
+        let we_high = our_id != 0 && !msg::is_low_id(our_id);
+        let server_addr = st
+            .server
+            .as_ref()
+            .and_then(|s| s.address.parse::<SocketAddrV4>().ok());
+        st.callbacks
+            .retain(|_, (_, t)| now.duration_since(*t) < Duration::from_secs(60));
+        let mut budget = max.saturating_sub(st.sessions.len());
+        let connected: std::collections::HashSet<SocketAddrV4> =
+            st.sessions.values().map(|s| s.addr).collect();
+        let mut connect = Vec::new();
+        let mut callbacks = Vec::new();
+        for d in st.downloads.values_mut() {
+            if d.status != Status::Downloading {
+                continue;
+            }
+            for s in d.sources.values_mut() {
+                if budget == 0 {
+                    break;
+                }
+                if !matches!(
+                    s.state,
+                    SourceState::Idle
+                        | SourceState::Failed
+                        | SourceState::Queued
+                        | SourceState::NoNeededParts
+                ) || s.next_try > now
+                {
+                    continue;
+                }
+                if msg::is_low_id(s.client_id) {
+                    if we_high && s.server.is_some() && s.server == server_addr {
+                        callbacks.push((s.client_id, d.hash));
+                        s.state = SourceState::Connecting;
+                        s.next_try = now + Duration::from_secs(60);
+                        budget -= 1;
+                    }
+                    continue;
+                }
+                let addr = SocketAddrV4::new(msg::id_to_ip(s.client_id), s.port);
+                if connected.contains(&addr) {
+                    continue;
+                }
+                s.state = SourceState::Connecting;
+                let crypt = (obfuscation && s.obfuscation)
+                    .then_some(s.user_hash)
+                    .flatten();
+                connect.push((addr, d.hash, crypt));
+                budget -= 1;
+            }
+        }
+        for (id, h) in &callbacks {
+            st.callbacks.insert(*id, (*h, now));
+        }
+        drop(st);
+        for (id, _) in callbacks {
+            let _ = self.server_tx.send(server::Cmd::Callback(id));
+        }
+        for (addr, file, crypt) in connect {
+            tokio::spawn(peer::connect(self.clone(), addr, Some(file), crypt));
+        }
+    }
+
+    fn grant_slots(&self) {
+        let slots = self.cfg().upload_slots;
+        let mut st = self.state();
+        let ratios: HashMap<Md4Hash, f32> = st
+            .uploads
+            .waiting
+            .iter()
+            .map(|w| (w.user_hash, st.ratio(&w.user_hash)))
+            .collect();
+        let granted = st
+            .uploads
+            .grant(slots, &|u| ratios.get(u).copied().unwrap_or(1.0));
+        for sid in granted {
+            if let Some(s) = st.sessions.get(&sid) {
+                let _ = s.tx.send(peer::Cmd::Grant);
+            }
+        }
+    }
+
+    /// Records a session-level source state change.
+    pub(crate) fn set_source(
+        &self,
+        file: &Md4Hash,
+        addr: SocketAddrV4,
+        client_id: u32,
+        f: impl FnOnce(&mut Source),
+    ) {
+        let mut st = self.state();
+        let Some(d) = st.downloads.get_mut(file) else {
+            return;
+        };
+        let key = d.sources.keys().copied().find(|&(id, port)| {
+            (id == client_id && port == addr.port())
+                || (id == msg::ip_to_id(*addr.ip()) && port == addr.port())
+        });
+        let key = key.unwrap_or_else(|| {
+            let k = (client_id, addr.port());
+            d.sources.insert(k, Source::new(client_id, addr.port()));
+            k
+        });
+        if let Some(s) = d.sources.get_mut(&key) {
+            f(s);
+        }
+    }
+
+    /// Moves a verified download to the incoming folder and shares it.
+    pub(crate) fn complete(&self, hash: &Md4Hash) {
+        let Some((data, name, size, parts)) = ({
+            let mut st = self.state();
+            st.downloads.get_mut(hash).map(|d| {
+                d.status = Status::Completing;
+                (
+                    d.data_path.clone(),
+                    d.name.clone(),
+                    d.size,
+                    d.part_hashes.clone(),
+                )
+            })
+        }) else {
+            return;
+        };
+        let incoming = self.cfg().incoming_dir.clone();
+        let dest = download::unique_path(&incoming, &name);
+        let moved = std::fs::rename(&data, &dest)
+            .or_else(|_| std::fs::copy(&data, &dest).and_then(|_| std::fs::remove_file(&data)));
+        let mut st = self.state();
+        let Some(d) = st.downloads.get_mut(hash) else {
+            return;
+        };
+        match moved {
+            Ok(()) => {
+                let _ = std::fs::remove_file(&d.met_path);
+                d.status = Status::Complete;
+                d.dirty = false;
+                d.sources.clear();
+                let file = SharedFile {
+                    hash: *hash,
+                    path: dest.clone(),
+                    name: dest
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or(name.clone()),
+                    size,
+                    part_hashes: parts,
+                    uploaded: 0,
+                    requests: 0,
+                    accepted: 0,
+                };
+                st.shared.insert(*hash, file);
+                drop(st);
+                self.log("info", format!("Download complete: {name}"));
+                self.emit(Event::DownloadCompleted { hash: *hash, name });
+                let _ = self.server_tx.send(server::Cmd::Offer);
+                tokio::spawn(self.clone().rescan());
+            }
+            Err(e) => {
+                d.status = Status::Error;
+                d.error = Some(format!("cannot move to {}: {e}", incoming.display()));
+                drop(st);
+                self.log("error", format!("Completing {name} failed: {e}"));
+            }
+        }
+    }
+}
+
+fn download_view(d: &Download) -> DownloadView {
+    let completed = d.size - d.gaps.missing();
+    let parts: String = (0..d.part_count())
+        .map(|i| {
+            let r = d.part_range(i);
+            let missing: u64 = d.gaps.within(r.clone()).map(|g| g.end - g.start).sum();
+            if missing == 0 {
+                '#'
+            } else if missing < r.end - r.start {
+                '-'
+            } else {
+                ' '
+            }
+        })
+        .collect();
+    let active = d
+        .sources
+        .values()
+        .filter(|s| s.state == SourceState::Downloading)
+        .count();
+    let queued = d
+        .sources
+        .values()
+        .filter(|s| s.state == SourceState::Queued)
+        .count();
+    let hint = match d.status {
+        Status::Downloading if d.sources.is_empty() => {
+            Some("Looking for sources: nobody sharing this file has been found yet. It can take a while for rare files.".into())
+        }
+        Status::Downloading if active == 0 && queued > 0 => {
+            Some(format!("Waiting in line at {queued} source(s); downloads start when a slot frees up."))
+        }
+        Status::Downloading if active == 0 => Some("Connecting to sources…".into()),
+        _ => None,
+    };
+    DownloadView {
+        hash: d.hash,
+        name: d.name.clone(),
+        size: d.size,
+        completed,
+        progress: if d.size > 0 {
+            completed as f64 / d.size as f64
+        } else {
+            0.0
+        },
+        status: d.status,
+        rate: d.rate,
+        eta_secs: (d.rate > 0).then(|| d.gaps.missing() / d.rate),
+        sources: d.sources.len(),
+        active_sources: active,
+        queued_sources: queued,
+        parts,
+        corrupted_parts: d.corrupted_parts,
+        error: d.error.clone(),
+        link: Ed2kLink::File(openmule_proto::link::FileLink {
+            name: d.name.clone(),
+            size: d.size,
+            hash: d.hash,
+            aich: None,
+            part_hashes: Vec::new(),
+            sources: Vec::new(),
+        })
+        .to_string(),
+        hint,
+    }
+}
+
+/// Server-side filters are advisory; apply the size/type limits locally too.
+fn matches_query(q: &SearchQuery, r: &SearchResult) -> bool {
+    q.min_size.is_none_or(|m| r.size >= m)
+        && q.max_size.is_none_or(|m| r.size <= m)
+        && q.file_type
+            .as_deref()
+            .is_none_or(|t| t.is_empty() || r.file_type.eq_ignore_ascii_case(t))
+}
+
+pub fn version_string() -> String {
+    let (a, b, c) = VERSION;
+    format!("{a}.{b}.{c}")
+}
+
+pub(crate) async fn resolve(host: &str, port: u16) -> Option<Ipv4Addr> {
+    tokio::net::lookup_host((host, port))
+        .await
+        .ok()?
+        .find_map(|a| match a {
+            std::net::SocketAddr::V4(v4) => Some(*v4.ip()),
+            _ => None,
+        })
+}
+
+/// Free bytes on the file system holding `path` (best effort, Unix `df`-free).
+fn free_space(_path: &std::path::Path) -> Option<u64> {
+    // shortcut: no portable free-space API in std; wire up statvfs/GetDiskFreeSpaceEx when
+    // we accept a small platform crate.
+    None
+}

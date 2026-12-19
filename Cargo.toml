@@ -5,7 +5,7 @@ members = ["crates/*"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.88"
 license = "GPL-3.0-or-later"
 repository = "https://example.invalid/openmule" # TODO: set once hosting is decided
 authors = ["The openmule contributors"]
@@ -19,12 +19,22 @@ md-5 = "0.11"
 sha1 = "0.11"
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 thiserror = "2"
+openmule-core = { path = "crates/openmule-core" }
+tokio = { version = "1.47", features = ["rt-multi-thread", "net", "io-util", "sync", "time", "macros", "fs", "signal"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "ansi", "json"] }
+getrandom = "0.3"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
+# Byte-range lists (gaps, blocks) often hold one range on purpose.
+single_range_in_vec_init = "allow"
 
 [profile.release]
 lto = "thin"

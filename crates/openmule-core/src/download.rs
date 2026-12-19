@@ -1,0 +1,419 @@
+//! An unfinished download: `NNN.part` (data) + `NNN.part.met` (metadata),
+//! the same layout eMule and aMule use, so temp folders can be migrated.
+
+use std::collections::HashMap;
+use std::fs::{File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::net::SocketAddrV4;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use openmule_proto::hash::{hash_from_parts, part_hash_count};
+use openmule_proto::opcodes::ft;
+use openmule_proto::tag::{Tag, TagValue};
+use openmule_proto::{EMBLOCKSIZE, Md4Hash, PARTSIZE};
+use openmule_storage::part_met::{self, PartMet};
+use serde::Serialize;
+
+use crate::util::{Gaps, unix_now, write_atomic};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceState {
+    /// Not contacted yet / waiting for the next attempt.
+    Idle,
+    Connecting,
+    /// Asked for the file, waiting for the answer.
+    Asking,
+    /// In the remote upload queue.
+    Queued,
+    Downloading,
+    /// Has no part we still need.
+    NoNeededParts,
+    /// Unreachable or refused; retried later.
+    Failed,
+}
+
+#[derive(Debug, Clone)]
+pub struct Source {
+    pub client_id: u32,
+    pub port: u16,
+    /// Server the low-ID source is connected to (callback goes through it).
+    pub server: Option<SocketAddrV4>,
+    pub user_hash: Option<Md4Hash>,
+    pub obfuscation: bool,
+    pub state: SourceState,
+    pub next_try: Instant,
+    pub queue_rank: u16,
+    pub software: String,
+    /// Parts the source has (`None` = complete file).
+    pub parts: Option<Vec<bool>>,
+    pub failures: u32,
+}
+
+impl Source {
+    pub fn new(client_id: u32, port: u16) -> Self {
+        Self {
+            client_id,
+            port,
+            server: None,
+            user_hash: None,
+            obfuscation: false,
+            state: SourceState::Idle,
+            next_try: Instant::now(),
+            queue_rank: 0,
+            software: String::new(),
+            parts: None,
+            failures: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    Downloading,
+    Paused,
+    /// Verifying / moving to the incoming folder.
+    Completing,
+    Complete,
+    Error,
+}
+
+pub struct Download {
+    pub hash: Md4Hash,
+    pub name: String,
+    pub size: u64,
+    pub part_hashes: Vec<Md4Hash>,
+    pub gaps: Gaps,
+    /// Byte ranges another session is fetching right now.
+    pub reserved: Vec<Range<u64>>,
+    pub status: Status,
+    pub met_path: PathBuf,
+    pub data_path: PathBuf,
+    /// Keyed by (client id, port).
+    pub sources: HashMap<(u32, u16), Source>,
+    pub corrupted_parts: u32,
+    pub dirty: bool,
+    pub added: u32,
+    pub error: Option<String>,
+    /// Bytes received since the engine last computed the rate.
+    pub rate_bytes: u64,
+    pub rate: u64,
+    pub last_source_ask: Option<Instant>,
+}
+
+impl Download {
+    pub fn part_count(&self) -> u64 {
+        self.size.div_ceil(PARTSIZE).max(1)
+    }
+
+    pub fn part_range(&self, i: u64) -> Range<u64> {
+        i * PARTSIZE..((i + 1) * PARTSIZE).min(self.size)
+    }
+
+    /// Whether a part hash set is needed and still missing.
+    pub fn needs_hashset(&self) -> bool {
+        part_hash_count(self.size) > 0 && self.part_hashes.is_empty()
+    }
+
+    pub fn set_hashset(&mut self, parts: Vec<Md4Hash>) -> bool {
+        if parts.len() as u64 != part_hash_count(self.size) || hash_from_parts(&parts) != self.hash
+        {
+            return false;
+        }
+        self.part_hashes = parts;
+        self.dirty = true;
+        true
+    }
+
+    /// Complete parts, for `OP_FILESTATUS`.
+    pub fn part_status(&self) -> Vec<bool> {
+        (0..self.part_count())
+            .map(|i| !self.gaps.intersects(&self.part_range(i)))
+            .collect()
+    }
+
+    /// Picks up to `n` blocks the source has, that are missing and not being
+    /// fetched by another session. Parts already started come first so they
+    /// can be verified and shared sooner.
+    pub fn pick_blocks(&mut self, avail: Option<&[bool]>, n: usize) -> Vec<Range<u64>> {
+        let mut parts: Vec<u64> = (0..self.part_count())
+            .filter(|&i| avail.is_none_or(|a| a.get(i as usize).copied().unwrap_or(false)))
+            .filter(|&i| self.gaps.intersects(&self.part_range(i)))
+            .collect();
+        parts.sort_by_key(|&i| {
+            let r = self.part_range(i);
+            let missing: u64 = self.gaps.within(r.clone()).map(|g| g.end - g.start).sum();
+            (missing == r.end - r.start, i)
+        });
+        let mut out = Vec::new();
+        for i in parts {
+            let gaps: Vec<_> = self.gaps.within(self.part_range(i)).collect();
+            for g in gaps {
+                let mut start = g.start;
+                while start < g.end && out.len() < n {
+                    if let Some(r) = self
+                        .reserved
+                        .iter()
+                        .find(|r| r.start <= start && start < r.end)
+                    {
+                        start = r.end;
+                        continue;
+                    }
+                    let next_res = self
+                        .reserved
+                        .iter()
+                        .filter(|r| r.start > start)
+                        .map(|r| r.start)
+                        .min();
+                    let end = (start + EMBLOCKSIZE)
+                        .min(g.end)
+                        .min(next_res.unwrap_or(u64::MAX));
+                    out.push(start..end);
+                    self.reserved.push(start..end);
+                    start = end;
+                }
+                if out.len() == n {
+                    return out;
+                }
+            }
+        }
+        out
+    }
+
+    pub fn unreserve(&mut self, r: &Range<u64>) {
+        self.reserved.retain(|x| x != r);
+    }
+
+    /// Writes received data; returns the parts that just became complete.
+    pub fn write(&mut self, start: u64, data: &[u8]) -> std::io::Result<Vec<u64>> {
+        let end = start + data.len() as u64;
+        if end > self.size {
+            return Err(std::io::Error::other("block beyond end of file"));
+        }
+        if !self.gaps.intersects(&(start..end)) {
+            return Ok(Vec::new());
+        }
+        let mut f = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&self.data_path)?;
+        f.seek(SeekFrom::Start(start))?;
+        f.write_all(data)?;
+        let first = start / PARTSIZE;
+        let last = (end - 1) / PARTSIZE;
+        let before: Vec<bool> = (first..=last)
+            .map(|i| self.gaps.intersects(&self.part_range(i)))
+            .collect();
+        self.gaps.fill(start..end);
+        self.dirty = true;
+        Ok((first..=last)
+            .zip(before)
+            .filter(|&(i, was_missing)| was_missing && !self.gaps.intersects(&self.part_range(i)))
+            .map(|(i, _)| i)
+            .collect())
+    }
+
+    /// Checks a finished part against the hash set; a corrupt part is
+    /// marked missing again. Returns whether it is good.
+    pub fn verify_part(&mut self, i: u64) -> std::io::Result<bool> {
+        let r = self.part_range(i);
+        let expected = if self.part_hashes.is_empty() {
+            self.hash
+        } else {
+            self.part_hashes[i as usize]
+        };
+        let mut f = File::open(&self.data_path)?;
+        f.seek(SeekFrom::Start(r.start))?;
+        let mut buf = vec![0; (r.end - r.start) as usize];
+        f.read_exact(&mut buf)?;
+        if Md4Hash::digest(&buf) == expected {
+            return Ok(true);
+        }
+        self.gaps.add(r);
+        self.corrupted_parts += 1;
+        self.dirty = true;
+        Ok(false)
+    }
+
+    pub fn met(&self) -> PartMet {
+        let tags = vec![
+            Tag::id(ft::FILENAME, TagValue::Str(self.name.clone())),
+            Tag::id(
+                ft::FILESIZE,
+                if self.size > u64::from(u32::MAX) {
+                    TagValue::U64(self.size)
+                } else {
+                    TagValue::U32(self.size as u32)
+                },
+            ),
+            Tag::id(ft::PARTFILENAME, TagValue::Str(file_name(&self.data_path))),
+            Tag::id(
+                ft::STATUS,
+                TagValue::U32(u32::from(self.status == Status::Paused)),
+            ),
+        ];
+        PartMet {
+            version: if self.size > u64::from(u32::MAX) {
+                part_met::VERSION_LARGEFILE
+            } else {
+                part_met::VERSION
+            },
+            mtime: unix_now(),
+            hash: self.hash,
+            part_hashes: self.part_hashes.clone(),
+            tags,
+            gaps: self.gaps.0.clone(),
+        }
+    }
+
+    pub fn save(&mut self) -> std::io::Result<()> {
+        let data = part_met::serialize(&self.met()).map_err(std::io::Error::other)?;
+        write_atomic(&self.met_path, &data)?;
+        self.dirty = false;
+        Ok(())
+    }
+
+    /// Creates `NNN.part(.met)` in `temp` for a new download.
+    pub fn create(temp: &Path, hash: Md4Hash, name: &str, size: u64) -> std::io::Result<Self> {
+        std::fs::create_dir_all(temp)?;
+        let n = (1..)
+            .find(|n| !temp.join(format!("{n:03}.part.met")).exists())
+            .expect("free slot");
+        let data_path = temp.join(format!("{n:03}.part"));
+        File::create(&data_path)?;
+        let mut d = Self::from_parts(
+            hash,
+            name.to_owned(),
+            size,
+            Vec::new(),
+            Gaps::full(size),
+            data_path,
+        );
+        d.added = unix_now();
+        d.save()?;
+        Ok(d)
+    }
+
+    pub fn load(met_path: &Path) -> Result<Self, String> {
+        let data = std::fs::read(met_path).map_err(|e| e.to_string())?;
+        let met = part_met::parse(&data).map_err(|e| e.to_string())?;
+        let size = met.size().ok_or("part.met without size")?;
+        let name = met.name().unwrap_or("unnamed").to_owned();
+        let data_path = met_path.with_extension(""); // NNN.part.met -> NNN.part
+        let paused = met
+            .tags
+            .iter()
+            .any(|t| t.id_of() == Some(ft::STATUS) && t.as_u64() == Some(1));
+        let mut d = Self::from_parts(
+            met.hash,
+            name,
+            size,
+            met.part_hashes,
+            Gaps(met.gaps),
+            data_path,
+        );
+        if paused {
+            d.status = Status::Paused;
+        }
+        Ok(d)
+    }
+
+    fn from_parts(
+        hash: Md4Hash,
+        name: String,
+        size: u64,
+        part_hashes: Vec<Md4Hash>,
+        gaps: Gaps,
+        data_path: PathBuf,
+    ) -> Self {
+        Self {
+            hash,
+            name,
+            size,
+            part_hashes,
+            gaps,
+            reserved: Vec::new(),
+            status: Status::Downloading,
+            met_path: data_path.with_extension("part.met"),
+            data_path,
+            sources: HashMap::new(),
+            corrupted_parts: 0,
+            dirty: false,
+            added: 0,
+            error: None,
+            rate_bytes: 0,
+            rate: 0,
+            last_source_ask: None,
+        }
+    }
+}
+
+fn file_name(p: &Path) -> String {
+    p.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// Strips path separators and control characters a remote name could carry.
+pub fn sanitize_name(name: &str) -> String {
+    let s: String = name
+        .chars()
+        .map(|c| {
+            if c.is_control() || "/\\:*?\"<>|".contains(c) {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let s = s.trim().trim_start_matches('.').to_owned();
+    if s.is_empty() { "unnamed".into() } else { s }
+}
+
+/// `dir/name`, or `dir/name (n).ext` if it already exists.
+pub fn unique_path(dir: &Path, name: &str) -> PathBuf {
+    let p = dir.join(name);
+    if !p.exists() {
+        return p;
+    }
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() => (s, format!(".{e}")),
+        _ => (name, String::new()),
+    };
+    (1..)
+        .map(|i| dir.join(format!("{stem} ({i}){ext}")))
+        .find(|p| !p.exists())
+        .expect("free name")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blocks_are_reserved_and_bounded_by_parts() {
+        let dir = std::env::temp_dir().join(format!("om-dl-{}", std::process::id()));
+        let size = PARTSIZE + 1000;
+        let mut d = Download::create(&dir, Md4Hash::default(), "x", size).unwrap();
+        let a = d.pick_blocks(None, 3);
+        assert_eq!(a[0], 0..EMBLOCKSIZE);
+        let b = d.pick_blocks(Some(&[false, true]), 3);
+        assert_eq!(b, [PARTSIZE..size]);
+        assert!(d.pick_blocks(Some(&[false, true]), 3).is_empty());
+        // Writing the end part completes part 1.
+        assert_eq!(d.write(PARTSIZE, &[0; 1000]).unwrap(), [1]);
+        let again = Download::load(&d.met_path).unwrap();
+        assert_eq!(again.size, size);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn names_are_sanitized() {
+        assert_eq!(sanitize_name("../a/b:c"), "_a_b_c");
+        assert_eq!(sanitize_name(""), "unnamed");
+    }
+}

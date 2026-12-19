@@ -1,0 +1,375 @@
+//! The eD2K server connection: login, file offers, searches, sources, callbacks.
+
+use std::net::SocketAddrV4;
+use std::time::{Duration, Instant};
+
+use openmule_proto::Md4Hash;
+use openmule_proto::msg::{self, Offer, SearchQuery, ServerMsg, srvflag};
+use openmule_proto::opcodes::{proto, server as op};
+use openmule_proto::packet::Packet;
+use tokio::net::TcpStream;
+use tokio::sync::mpsc;
+use tokio::time::timeout;
+
+use crate::conn::{self, ConnReader, ConnWriter};
+use crate::{ConnectedServer, Engine, Event, SearchResult};
+
+#[derive(Debug)]
+pub enum Cmd {
+    Connect(Option<SocketAddrV4>),
+    Disconnect,
+    Search(u32, SearchQuery),
+    More(u32),
+    GetSources(Vec<(Md4Hash, u64)>),
+    Callback(u32),
+    Offer,
+}
+
+enum Exit {
+    /// Connection lost; reconnect if auto-connect is on.
+    Lost,
+    /// User asked to disconnect (or to switch to another server).
+    User(Option<SocketAddrV4>),
+    Shutdown,
+}
+
+pub async fn run(e: Engine, mut rx: mpsc::UnboundedReceiver<Cmd>) {
+    let mut target: Option<Option<SocketAddrV4>> = None;
+    let mut shutdown = e.shutdown.subscribe();
+    loop {
+        // Idle: wait for a connect request (or the reconnect timer).
+        let Some(want) = target.take() else {
+            tokio::select! {
+                c = rx.recv() => match c {
+                    Some(Cmd::Connect(a)) => target = Some(a),
+                    Some(Cmd::Search(id, _)) | Some(Cmd::More(id)) => e.add_results(id, [], true),
+                    Some(_) => {}
+                    None => return,
+                },
+                _ = shutdown.changed() => return,
+            }
+            continue;
+        };
+        let candidates = candidates(&e, want);
+        if candidates.is_empty() {
+            e.log("warn", "No servers to connect to".into());
+            continue;
+        }
+        e.state().server_connecting = true;
+        let mut exit = Exit::Lost;
+        let mut connected = false;
+        for addr in candidates {
+            match login(&e, addr).await {
+                Ok((rd, wr, id, flags)) => {
+                    connected = true;
+                    exit = session(&e, &mut rx, rd, wr, addr, id, flags).await;
+                    break;
+                }
+                Err(err) => {
+                    e.log("info", format!("Server {addr}: {err}"));
+                    if let Some(s) = e.state().servers.iter_mut().find(|s| s.addr() == addr) {
+                        s.failures += 1;
+                    }
+                }
+            }
+            if e.is_shutting_down() {
+                return;
+            }
+        }
+        {
+            let mut st = e.state();
+            st.server_connecting = false;
+            st.server = None;
+            for s in st.searches.values_mut() {
+                s.running = false;
+            }
+        }
+        if connected {
+            e.emit(Event::Server {
+                connected: false,
+                name: String::new(),
+                high_id: false,
+            });
+        }
+        match exit {
+            Exit::Shutdown => return,
+            Exit::User(next) => target = next.map(Some),
+            Exit::Lost if e.cfg().auto_connect && !e.is_shutting_down() => {
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_secs(if connected { 10 } else { 60 })) => target = Some(None),
+                    c = rx.recv() => if let Some(Cmd::Connect(a)) = c { target = Some(a) },
+                    _ = shutdown.changed() => return,
+                }
+            }
+            Exit::Lost => {}
+        }
+    }
+}
+
+/// `want`, or known servers best first (fewest failures, most users).
+fn candidates(e: &Engine, want: Option<SocketAddrV4>) -> Vec<SocketAddrV4> {
+    if let Some(a) = want {
+        return vec![a];
+    }
+    let mut v: Vec<_> = e
+        .state()
+        .servers
+        .iter()
+        .map(|s| (s.failures, std::cmp::Reverse(s.users), s.addr()))
+        .collect();
+    v.sort();
+    v.into_iter()
+        .map(|x| x.2)
+        .filter(|a| !a.ip().is_unspecified())
+        .take(25)
+        .collect()
+}
+
+async fn login(
+    e: &Engine,
+    addr: SocketAddrV4,
+) -> std::io::Result<(ConnReader, ConnWriter, u32, u32)> {
+    let s = timeout(Duration::from_secs(10), TcpStream::connect(addr))
+        .await
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "connect timeout"))??;
+    // shortcut: server connections are plain; the DH-based server obfuscation is optional
+    // on every public server. Add it if servers start requiring it.
+    let (mut rd, mut wr) = conn::connect(s, None).await?;
+    wr.send(&msg::login_request(&e.hello_info())).await?;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let p = timeout(left, rd.recv())
+            .await
+            .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "no login answer"))??;
+        match ServerMsg::decode(&p) {
+            Ok(ServerMsg::IdChange { id, flags }) => return Ok((rd, wr, id, flags)),
+            Ok(ServerMsg::Reject) => return Err(std::io::Error::other("login rejected")),
+            Ok(m) => handle_misc(e, addr, m),
+            Err(_) => {}
+        }
+    }
+}
+
+fn handle_misc(e: &Engine, addr: SocketAddrV4, m: ServerMsg) {
+    match m {
+        ServerMsg::Message(text) => {
+            for line in text.lines().filter(|l| !l.trim().is_empty()) {
+                e.log("info", format!("Server message: {}", line.trim()));
+            }
+        }
+        ServerMsg::Status { users, files } => {
+            let mut st = e.state();
+            if let Some(c) = st.server.as_mut() {
+                c.users = users;
+                c.files = files;
+            }
+            if let Some(s) = st.servers.iter_mut().find(|s| s.addr() == addr) {
+                s.users = users;
+                s.files = files;
+                s.failures = 0;
+            }
+        }
+        ServerMsg::Ident {
+            name, description, ..
+        } => {
+            let mut st = e.state();
+            if let Some(n) = &name
+                && let Some(c) = st.server.as_mut()
+            {
+                c.name = n.clone();
+            }
+            if let Some(s) = st.servers.iter_mut().find(|s| s.addr() == addr) {
+                use openmule_proto::opcodes::st as tag;
+                use openmule_proto::tag::{Tag, TagValue};
+                for (id, v) in [(tag::SERVERNAME, name), (tag::DESCRIPTION, description)] {
+                    if let Some(v) = v {
+                        s.entry.tags.retain(|t| t.id_of() != Some(id));
+                        s.entry.tags.push(Tag::id(id, TagValue::Str(v)));
+                    }
+                }
+            }
+        }
+        ServerMsg::ServerList(list) => {
+            let n = list
+                .into_iter()
+                .filter(|(ip, port)| e.add_server(*ip, *port, None))
+                .count();
+            if n > 0 {
+                e.log("info", format!("Learned {n} new servers"));
+            }
+        }
+        _ => {}
+    }
+}
+
+async fn session(
+    e: &Engine,
+    rx: &mut mpsc::UnboundedReceiver<Cmd>,
+    mut rd: ConnReader,
+    mut wr: ConnWriter,
+    addr: SocketAddrV4,
+    id: u32,
+    flags: u32,
+) -> Exit {
+    let high = !msg::is_low_id(id);
+    let name = {
+        let mut st = e.state();
+        st.server_connecting = false;
+        let info = st.servers.iter_mut().find(|s| s.addr() == addr);
+        let name = info
+            .as_ref()
+            .and_then(|s| s.entry.name())
+            .unwrap_or("")
+            .to_owned();
+        if let Some(s) = info {
+            s.failures = 0;
+        }
+        st.server = Some(ConnectedServer {
+            address: addr.to_string(),
+            name: name.clone(),
+            client_id: id,
+            high_id: high,
+            flags,
+            users: 0,
+            files: 0,
+        });
+        // New server, new chance to find sources.
+        for d in st.downloads.values_mut() {
+            d.last_source_ask = None;
+        }
+        name
+    };
+    e.log(
+        "info",
+        format!(
+            "Connected to {} ({addr}) with {} ({id})",
+            if name.is_empty() { "server" } else { &name },
+            if high { "High ID" } else { "Low ID" }
+        ),
+    );
+    e.emit(Event::Server {
+        connected: true,
+        name,
+        high_id: high,
+    });
+    let mut current_search: Option<u32> = None;
+    let mut pending_sources: Vec<Md4Hash> = Vec::new();
+    let mut shutdown = e.shutdown.subscribe();
+    let mut ok = wr
+        .send(&Packet::new(proto::EDONKEY, op::GETSERVERLIST, Vec::new()))
+        .await
+        .is_ok()
+        && wr.send(&offer(e, id, flags)).await.is_ok();
+    let mut last_offer = Instant::now();
+    while ok {
+        tokio::select! {
+            p = rd.recv() => {
+                let Ok(p) = p else { return Exit::Lost };
+                match ServerMsg::decode(&p) {
+                    Ok(ServerMsg::SearchResults { results, more }) => {
+                        if let Some(sid) = current_search {
+                            e.add_results(sid, results.iter().filter_map(SearchResult::from_entry), true);
+                            if let Some(s) = e.state().searches.get_mut(&sid) {
+                                s.more = more;
+                            }
+                        }
+                    }
+                    Ok(ServerMsg::FoundSources { hash, sources }) => {
+                        let n = sources.iter().filter(|s| e.add_source(&hash, s.client_id, s.port, Some(addr))).count();
+                        pending_sources.retain(|h| *h != hash);
+                        if n > 0 {
+                            tracing::debug!("server gave {n} new sources for {hash}");
+                        }
+                    }
+                    Ok(ServerMsg::CallbackRequested { ip, port }) => {
+                        let blocked = e.state().ip_filter.lookup(ip).is_some();
+                        if !blocked {
+                            tokio::spawn(crate::peer::connect(e.clone(), SocketAddrV4::new(ip, port), None, None));
+                        }
+                    }
+                    Ok(ServerMsg::CallbackFailed) => tracing::debug!("server callback failed"),
+                    Ok(ServerMsg::IdChange { id: new, .. }) if new != id => return Exit::Lost,
+                    Ok(m) => handle_misc(e, addr, m),
+                    Err(err) => tracing::debug!("bad server packet {:#x}: {err}", p.opcode),
+                }
+            }
+            c = rx.recv() => {
+                let Some(c) = c else { return Exit::Shutdown };
+                let large = flags & srvflag::LARGEFILES != 0;
+                let res = match c {
+                    Cmd::Connect(None) => Ok(()),
+                    Cmd::Connect(Some(a)) => return Exit::User(Some(a)),
+                    Cmd::Disconnect => return Exit::User(None),
+                    Cmd::Search(sid, q) => {
+                        if let Some(prev) = current_search.replace(sid) {
+                            e.add_results(prev, [], true);
+                        }
+                        wr.send(&msg::search_request(&q, large)).await
+                    }
+                    Cmd::More(sid) if current_search == Some(sid) => {
+                        if let Some(s) = e.state().searches.get_mut(&sid) {
+                            s.running = true;
+                        }
+                        wr.send(&Packet::new(proto::EDONKEY, op::QUERY_MORE_RESULT, Vec::new())).await
+                    }
+                    Cmd::More(_) => Ok(()),
+                    Cmd::GetSources(files) => {
+                        let mut r = Ok(());
+                        for (h, size) in files {
+                            if size > u64::from(u32::MAX) && !large {
+                                continue;
+                            }
+                            pending_sources.push(h);
+                            r = r.and(wr.send(&msg::get_sources(&h, size)).await);
+                        }
+                        r
+                    }
+                    Cmd::Callback(low) => wr.send(&msg::callback_request(low)).await,
+                    Cmd::Offer => {
+                        // Servers throttle offers; batch rapid changes.
+                        if last_offer.elapsed() > Duration::from_secs(5) {
+                            last_offer = Instant::now();
+                            wr.send(&offer(e, id, flags)).await
+                        } else {
+                            Ok(())
+                        }
+                    }
+                };
+                ok = res.is_ok();
+            }
+            _ = shutdown.changed() => return Exit::Shutdown,
+        }
+    }
+    Exit::Lost
+}
+
+/// `OP_OFFERFILES` with every shared file (eMule also offers partial files).
+fn offer(e: &Engine, id: u32, flags: u32) -> Packet {
+    let st = e.state();
+    let large = flags & srvflag::LARGEFILES != 0;
+    let shared = st.shared.values().map(|f| Offer {
+        hash: f.hash,
+        name: &f.name,
+        size: f.size,
+        complete: true,
+    });
+    let partial = st
+        .downloads
+        .values()
+        .filter(|d| {
+            d.status != crate::download::Status::Complete && d.part_status().iter().any(|x| *x)
+        })
+        .map(|d| Offer {
+            hash: d.hash,
+            name: &d.name,
+            size: d.size,
+            complete: false,
+        });
+    let files: Vec<Offer<'_>> = shared
+        .chain(partial)
+        .filter(|o| large || o.size <= u64::from(u32::MAX))
+        .take(1000)
+        .collect();
+    msg::offer_files(&files, id, e.tcp_port, flags)
+}

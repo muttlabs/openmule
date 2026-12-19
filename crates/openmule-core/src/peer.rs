@@ -1,0 +1,965 @@
+//! Client↔client sessions. One TCP connection can carry both directions:
+//! we download from the peer and/or the peer downloads from us.
+
+use std::collections::VecDeque;
+use std::fs::File;
+use std::io::{self, Read, Seek, SeekFrom};
+use std::net::{SocketAddr, SocketAddrV4};
+use std::ops::Range;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use openmule_proto::io::Reader;
+use openmule_proto::msg::{self, PeerHello, RequestParts, SendingPart};
+use openmule_proto::opcodes::{client as op, emule, proto};
+use openmule_proto::packet::Packet;
+use openmule_proto::{Md4Hash, PARTSIZE};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::mpsc;
+use tokio::time::{sleep_until, timeout};
+
+use crate::conn::{self, ConnReader, ConnWriter};
+use crate::download::{SourceState, Status};
+use crate::upload::SESSION_MAX_BYTES;
+use crate::{Engine, Event, SessionInfo};
+
+#[derive(Debug)]
+pub enum Cmd {
+    /// An upload slot became free for this peer.
+    Grant,
+}
+
+const CHUNK: usize = 10 * 1024;
+const IDLE: Duration = Duration::from_secs(120);
+/// How long to wait before asking a source again (eMule uses ~29 min for UDP reasks).
+const REASK: Duration = Duration::from_secs(20 * 60);
+
+pub async fn listen(e: Engine, l: TcpListener) {
+    let mut shutdown = e.shutdown.subscribe();
+    loop {
+        let (s, addr) = tokio::select! {
+            r = l.accept() => match r {
+                Ok(x) => x,
+                Err(err) => {
+                    tracing::warn!("accept: {err}");
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    continue;
+                }
+            },
+            _ = shutdown.changed() => return,
+        };
+        let SocketAddr::V4(addr) = addr else { continue };
+        let (blocked, full) = {
+            let st = e.state();
+            (
+                st.ip_filter.lookup(*addr.ip()).is_some(),
+                st.sessions.len() >= e.cfg().max_connections + 20,
+            )
+        };
+        if blocked || full {
+            continue;
+        }
+        let e = e.clone();
+        tokio::spawn(async move {
+            let own = e.user_hash;
+            match timeout(Duration::from_secs(20), conn::accept(s, &own)).await {
+                Ok(Ok((rd, wr))) => {
+                    let _ = Session::new(e, addr, None, false).run(rd, wr).await;
+                }
+                _ => tracing::debug!("handshake with {addr} failed"),
+            }
+        });
+    }
+}
+
+/// Connects to a peer, optionally to download `file`.
+pub async fn connect(e: Engine, addr: SocketAddrV4, file: Option<Md4Hash>, crypt: Option<Md4Hash>) {
+    let res = async {
+        let s = timeout(Duration::from_secs(15), TcpStream::connect(addr))
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "connect timeout"))??;
+        timeout(Duration::from_secs(20), conn::connect(s, crypt.as_ref()))
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "handshake timeout"))?
+    }
+    .await;
+    match res {
+        Ok((rd, wr)) => {
+            let _ = Session::new(e, addr, file, true).run(rd, wr).await;
+        }
+        Err(err) => {
+            tracing::debug!("connect {addr}: {err}");
+            if let Some(f) = file {
+                e.set_source(&f, addr, msg::ip_to_id(*addr.ip()), |s| {
+                    s.state = SourceState::Failed;
+                    s.failures += 1;
+                    s.next_try =
+                        Instant::now() + Duration::from_secs(60 * u64::from(s.failures.min(30)));
+                });
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Dl {
+    None,
+    Asking,
+    Hashset,
+    Queued,
+    Downloading,
+}
+
+struct Session {
+    e: Engine,
+    sid: u64,
+    /// The peer's listening address.
+    addr: SocketAddrV4,
+    outgoing: bool,
+    peer: PeerHello,
+    /// Source key: the peer's client ID as servers report it.
+    src_id: u32,
+    dl_file: Option<Md4Hash>,
+    dl: Dl,
+    avail: Option<Vec<bool>>,
+    requested: Vec<Range<u64>>,
+    asked_sources: bool,
+    /// Set once our download role ended: close as soon as the peer needs nothing either.
+    auto_close: bool,
+    up_file: Option<Md4Hash>,
+    up_pending: VecDeque<Range<u64>>,
+    /// Blocks already queued in this session; downloaders may repeat them.
+    up_seen: VecDeque<(u64, u64)>,
+    up_handle: Option<(PathBuf, File)>,
+    deadline: tokio::time::Instant,
+}
+
+impl Session {
+    fn new(e: Engine, addr: SocketAddrV4, dl_file: Option<Md4Hash>, outgoing: bool) -> Self {
+        Self {
+            sid: e.new_sid(),
+            e,
+            addr,
+            outgoing,
+            peer: PeerHello::default(),
+            src_id: msg::ip_to_id(*addr.ip()),
+            dl_file,
+            dl: Dl::None,
+            avail: None,
+            requested: Vec::new(),
+            asked_sources: false,
+            auto_close: false,
+            up_file: None,
+            up_pending: VecDeque::new(),
+            up_seen: VecDeque::new(),
+            up_handle: None,
+            deadline: tokio::time::Instant::now() + IDLE,
+        }
+    }
+
+    async fn run(mut self, mut rd: ConnReader, mut wr: ConnWriter) -> io::Result<()> {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let res = self.handshake(&mut rd, &mut wr).await;
+        if let Err(err) = res {
+            self.give_up_source(SourceState::Failed);
+            return Err(err);
+        }
+        self.e.state().sessions.insert(
+            self.sid,
+            SessionInfo {
+                addr: self.addr,
+                user_hash: Some(self.peer.user_hash),
+                nick: self.peer.nick.clone(),
+                software: self.peer.software(),
+                tx,
+                outgoing: self.outgoing,
+            },
+        );
+        let res = self.main(&mut rd, &mut wr, &mut rx).await;
+        tracing::debug!(
+            "session with {} ({}) ended: {res:?}",
+            self.addr,
+            self.peer.nick
+        );
+        self.cleanup();
+        res
+    }
+
+    async fn handshake(&mut self, rd: &mut ConnReader, wr: &mut ConnWriter) -> io::Result<()> {
+        let hello = self.e.hello_info();
+        if self.outgoing {
+            wr.send(&hello.packet(false)).await?;
+        }
+        loop {
+            let p = timeout(Duration::from_secs(30), rd.recv())
+                .await
+                .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "no hello"))??;
+            match (p.proto, p.opcode, self.outgoing) {
+                (proto::EDONKEY, op::HELLOANSWER, true) => {
+                    self.peer = PeerHello::decode(&p.payload, true).map_err(invalid)?;
+                    break;
+                }
+                (proto::EDONKEY, op::HELLO, false) => {
+                    self.peer = PeerHello::decode(&p.payload, false).map_err(invalid)?;
+                    wr.send(&hello.packet(true)).await?;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        if self.peer.user_hash == self.e.user_hash {
+            return Err(io::Error::other("connected to ourselves"));
+        }
+        if !self.outgoing {
+            self.addr = SocketAddrV4::new(*self.addr.ip(), self.peer.tcp_port);
+            self.src_id = msg::ip_to_id(*self.addr.ip());
+            // A low-ID source calling us back after our server callback request.
+            let cb = self.e.state().callbacks.remove(&self.peer.client_id);
+            if let Some((file, _)) = cb {
+                self.src_id = self.peer.client_id;
+                self.dl_file = Some(file);
+            }
+        }
+        let (software, user, crypt) = (
+            self.peer.software(),
+            self.peer.user_hash,
+            self.peer.supports_crypt(),
+        );
+        if let Some(f) = self.dl_file {
+            self.e.set_source(&f, self.addr, self.src_id, |s| {
+                s.software = software;
+                s.user_hash = Some(user);
+                s.obfuscation = crypt;
+                s.state = SourceState::Asking;
+            });
+            self.ask_file(wr).await?;
+        }
+        Ok(())
+    }
+
+    async fn main(
+        &mut self,
+        rd: &mut ConnReader,
+        wr: &mut ConnWriter,
+        rx: &mut mpsc::UnboundedReceiver<Cmd>,
+    ) -> io::Result<()> {
+        let mut shutdown = self.e.shutdown.subscribe();
+        loop {
+            if self.auto_close
+                && self.dl_file.is_none()
+                && !self.uploading()
+                && self.done_with_peer()
+            {
+                return Ok(());
+            }
+            tokio::select! {
+                p = rd.recv() => {
+                    let p = p?;
+                    self.touch();
+                    self.handle(wr, p).await?;
+                }
+                c = rx.recv() => match c {
+                    Some(Cmd::Grant) => {
+                        wr.send(&Packet::new(proto::EDONKEY, op::ACCEPTUPLOADREQ, Vec::new())).await?;
+                        self.touch();
+                    }
+                    None => return Ok(()),
+                },
+                _ = self.e.up_limit.acquire(CHUNK), if !self.up_pending.is_empty() => {
+                    self.pump(wr).await?;
+                    self.touch();
+                }
+                _ = sleep_until(self.deadline) => return Err(io::Error::new(io::ErrorKind::TimedOut, "idle")),
+                _ = shutdown.changed() => return Ok(()),
+            }
+        }
+    }
+
+    fn touch(&mut self) {
+        // While queued at the peer we wait for its slot on this connection.
+        let wait = if self.dl == Dl::Queued { REASK } else { IDLE };
+        self.deadline = tokio::time::Instant::now() + wait;
+    }
+
+    /// No reason to keep an idle connection: nothing to download, and the
+    /// peer is neither uploading from us nor waiting in our queue.
+    fn done_with_peer(&self) -> bool {
+        let st = self.e.state();
+        !st.uploads.is_active(self.sid)
+            && !st.uploads.waiting.iter().any(|w| w.sid == Some(self.sid))
+            && self.up_file.is_none()
+    }
+
+    fn uploading(&self) -> bool {
+        !self.up_pending.is_empty()
+    }
+
+    // ------------------------------------------------------------ dispatch
+
+    async fn handle(&mut self, wr: &mut ConnWriter, p: Packet) -> io::Result<()> {
+        tracing::trace!(
+            "{} <- {}: {:#x}/{:#x} ({} bytes)",
+            self.e.cfg().nick,
+            self.peer.nick,
+            p.proto,
+            p.opcode,
+            p.payload.len()
+        );
+        match (p.proto, p.opcode) {
+            (proto::EDONKEY, op::HELLO) => {
+                wr.send(&self.e.hello_info().packet(true)).await?;
+            }
+            // ----- the peer downloads from us
+            (proto::EDONKEY, op::REQUESTFILENAME) => {
+                let hash = read_hash(&p.payload)?;
+                let pkt = match self.upload_info(&hash) {
+                    Some(u) => msg::filename_answer(&hash, &u.name),
+                    None => msg::hash_packet(proto::EDONKEY, op::FILEREQANSNOFIL, &hash, &[]),
+                };
+                wr.send(&pkt).await?;
+            }
+            (proto::EDONKEY, op::SETREQFILEID) => {
+                let hash = read_hash(&p.payload)?;
+                match self.upload_info(&hash) {
+                    Some(u) => {
+                        self.up_file = Some(hash);
+                        let status = msg::encode_part_status(u.parts.as_deref());
+                        wr.send(&msg::hash_packet(
+                            proto::EDONKEY,
+                            op::FILESTATUS,
+                            &hash,
+                            &status,
+                        ))
+                        .await?;
+                    }
+                    None => {
+                        wr.send(&msg::hash_packet(
+                            proto::EDONKEY,
+                            op::FILEREQANSNOFIL,
+                            &hash,
+                            &[],
+                        ))
+                        .await?
+                    }
+                }
+            }
+            (proto::EDONKEY, op::HASHSETREQUEST) => {
+                let hash = read_hash(&p.payload)?;
+                if let Some(u) = self.upload_info(&hash)
+                    && !u.part_hashes.is_empty()
+                {
+                    wr.send(&msg::hashset_answer(&hash, &u.part_hashes)).await?;
+                }
+            }
+            (proto::EDONKEY, op::STARTUPLOADREQ) => {
+                let hash = if p.payload.len() >= 16 {
+                    Some(read_hash(&p.payload)?)
+                } else {
+                    self.up_file
+                };
+                let Some(hash) = hash.filter(|h| self.upload_info(h).is_some()) else {
+                    return Ok(());
+                };
+                self.up_file = Some(hash);
+                let slots = self.e.cfg().upload_slots;
+                let res = {
+                    let mut st = self.e.state();
+                    if let Some(f) = st.shared.get_mut(&hash) {
+                        f.requests += 1;
+                    }
+                    let ratio = st.ratio(&self.peer.user_hash);
+                    let user = self.peer.user_hash;
+                    let ratios = move |u: &Md4Hash| if *u == user { ratio } else { 1.0 };
+                    let res = st.uploads.request(
+                        self.sid,
+                        self.peer.user_hash,
+                        &self.peer.nick,
+                        &self.peer.software(),
+                        self.addr,
+                        hash,
+                        slots,
+                        &ratios,
+                    );
+                    if res.is_ok()
+                        && let Some(f) = st.shared.get_mut(&hash)
+                    {
+                        f.accepted += 1;
+                    }
+                    res
+                };
+                match res {
+                    Ok(()) => {
+                        wr.send(&Packet::new(
+                            proto::EDONKEY,
+                            op::ACCEPTUPLOADREQ,
+                            Vec::new(),
+                        ))
+                        .await?
+                    }
+                    Err(rank) if self.peer.emule_version != 0 => {
+                        wr.send(&msg::queue_ranking(rank)).await?
+                    }
+                    Err(rank) => {
+                        wr.send(&Packet::new(
+                            proto::EDONKEY,
+                            op::QUEUERANK,
+                            u32::from(rank).to_le_bytes().to_vec(),
+                        ))
+                        .await?
+                    }
+                }
+            }
+            (proto::EDONKEY, op::REQUESTPARTS) | (proto::EMULE, emule::REQUESTPARTS_I64) => {
+                let req = RequestParts::decode(&p).map_err(invalid)?;
+                if !self.e.state().uploads.is_active(self.sid) {
+                    return Ok(());
+                }
+                let Some(u) = self.upload_info(&req.hash) else {
+                    return Ok(());
+                };
+                self.up_file = Some(req.hash);
+                for (s, end) in req.ranges {
+                    let ok = s < end && end <= u.size && end - s <= PARTSIZE && !u.missing(s..end);
+                    if ok && !self.up_seen.contains(&(s, end)) {
+                        self.up_seen.push_back((s, end));
+                        if self.up_seen.len() > 64 {
+                            self.up_seen.pop_front();
+                        }
+                        self.up_pending.push_back(s..end);
+                    }
+                }
+            }
+            (proto::EDONKEY, op::CANCELTRANSFER) | (proto::EDONKEY, op::END_OF_DOWNLOAD) => {
+                self.up_pending.clear();
+                self.e.state().uploads.cancel(&self.peer.user_hash);
+                self.up_file = None;
+            }
+            (proto::EMULE, emule::REQUESTSOURCES2) => {
+                let mut r = Reader::new(&p.payload);
+                r.skip(3).map_err(invalid)?;
+                let hash = Md4Hash(r.array().map_err(invalid)?);
+                let list: Vec<(u32, u16, Md4Hash)> = {
+                    let st = self.e.state();
+                    st.downloads
+                        .get(&hash)
+                        .map(|d| {
+                            d.sources
+                                .values()
+                                .filter(|s| {
+                                    !msg::is_low_id(s.client_id) && s.client_id != self.src_id
+                                })
+                                .filter(|s| {
+                                    matches!(
+                                        s.state,
+                                        SourceState::Downloading | SourceState::Queued
+                                    )
+                                })
+                                .take(50)
+                                .map(|s| (s.client_id, s.port, s.user_hash.unwrap_or_default()))
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                };
+                wr.send(&msg::answer_sources2(&hash, &list)).await?;
+            }
+            (proto::EDONKEY, op::ASKSHAREDFILES) | (proto::EDONKEY, op::ASKSHAREDDIRS) => {
+                wr.send(&Packet::new(
+                    proto::EDONKEY,
+                    op::ASKSHAREDDENIEDANS,
+                    Vec::new(),
+                ))
+                .await?;
+            }
+            (proto::EDONKEY, op::MESSAGE) => {
+                let mut r = Reader::new(&p.payload);
+                let text = openmule_proto::tag::decode_str(r.str16().map_err(invalid)?);
+                self.e.emit(Event::Message {
+                    from: self.peer.nick.clone(),
+                    text,
+                });
+            }
+            // ----- we download from the peer
+            (proto::EDONKEY, op::REQFILENAMEANSWER) => {}
+            (proto::EDONKEY, op::FILEREQANSNOFIL) => {
+                if self.dl_file == Some(read_hash(&p.payload)?) {
+                    let (file, addr, id) = (self.dl_file.take(), self.addr, self.src_id);
+                    if let Some(f) = file
+                        && let Some(d) = self.e.state().downloads.get_mut(&f)
+                    {
+                        d.sources
+                            .retain(|&(cid, port), _| !(cid == id && port == addr.port()));
+                    }
+                    self.dl = Dl::None;
+                }
+            }
+            (proto::EDONKEY, op::FILESTATUS) => {
+                let mut r = Reader::new(&p.payload);
+                let hash = Md4Hash(r.array().map_err(invalid)?);
+                if Some(hash) != self.dl_file {
+                    return Ok(());
+                }
+                self.avail = msg::decode_part_status(&mut r).map_err(invalid)?;
+                let (needs_hashset, wanted) = {
+                    let st = self.e.state();
+                    let Some(d) = st.downloads.get(&hash) else {
+                        return Ok(());
+                    };
+                    let ps = d.part_status();
+                    let wanted = (0..ps.len()).any(|i| {
+                        !ps[i]
+                            && self
+                                .avail
+                                .as_ref()
+                                .is_none_or(|a| a.get(i).copied().unwrap_or(false))
+                    });
+                    (d.needs_hashset(), wanted)
+                };
+                let avail = self.avail.clone();
+                self.e
+                    .set_source(&hash, self.addr, self.src_id, |s| s.parts = avail);
+                self.maybe_ask_sources(wr, &hash).await?;
+                if !wanted {
+                    self.end_download(SourceState::NoNeededParts, Duration::from_secs(600));
+                } else if needs_hashset {
+                    self.dl = Dl::Hashset;
+                    wr.send(&msg::hash_packet(
+                        proto::EDONKEY,
+                        op::HASHSETREQUEST,
+                        &hash,
+                        &[],
+                    ))
+                    .await?;
+                } else {
+                    self.start_upload_req(wr, &hash).await?;
+                }
+            }
+            (proto::EDONKEY, op::HASHSETANSWER) => {
+                let (hash, parts) = msg::decode_hashset_answer(&p.payload).map_err(invalid)?;
+                if Some(hash) != self.dl_file || self.dl != Dl::Hashset {
+                    return Ok(());
+                }
+                let ok = self
+                    .e
+                    .state()
+                    .downloads
+                    .get_mut(&hash)
+                    .is_some_and(|d| !d.needs_hashset() || d.set_hashset(parts));
+                if ok {
+                    self.start_upload_req(wr, &hash).await?;
+                } else {
+                    self.end_download(SourceState::Failed, Duration::from_secs(3600));
+                }
+            }
+            (proto::EDONKEY, op::ACCEPTUPLOADREQ) => {
+                if self.dl_file.is_none() {
+                    self.adopt_queued_download();
+                }
+                if let Some(f) = self.dl_file {
+                    self.dl = Dl::Downloading;
+                    self.e.set_source(&f, self.addr, self.src_id, |s| {
+                        s.state = SourceState::Downloading
+                    });
+                    self.request_blocks(wr).await?;
+                }
+            }
+            (proto::EMULE, emule::QUEUERANKING) | (proto::EDONKEY, op::QUEUERANK) => {
+                let mut r = Reader::new(&p.payload);
+                let rank = if p.proto == proto::EMULE {
+                    r.u16().map_err(invalid)?
+                } else {
+                    r.u32().map_err(invalid)?.min(65535) as u16
+                };
+                if let Some(f) = self.dl_file {
+                    self.dl = Dl::Queued;
+                    self.e.set_source(&f, self.addr, self.src_id, |s| {
+                        s.state = SourceState::Queued;
+                        s.queue_rank = rank;
+                        s.next_try = Instant::now() + REASK;
+                    });
+                    // Wait for the slot on this connection; the deadline is the reask time.
+                    self.touch();
+                }
+            }
+            (proto::EDONKEY, op::SENDINGPART) | (proto::EMULE, emule::SENDINGPART_I64) => {
+                let part = SendingPart::decode(&p).map_err(invalid)?;
+                self.receive(wr, part).await?;
+            }
+            (proto::EDONKEY, op::OUTOFPARTREQS) => {
+                // Our slot session ended; we stay in the uploader's queue on this connection.
+                if self.dl == Dl::Downloading
+                    && let Some(f) = self.dl_file
+                {
+                    self.dl = Dl::Queued;
+                    let reqs = std::mem::take(&mut self.requested);
+                    if let Some(d) = self.e.state().downloads.get_mut(&f) {
+                        reqs.iter().for_each(|r| d.unreserve(r));
+                    }
+                    self.e.set_source(&f, self.addr, self.src_id, |s| {
+                        s.state = SourceState::Queued;
+                        s.next_try = Instant::now() + REASK;
+                    });
+                    self.touch();
+                }
+            }
+            (proto::EMULE, emule::ANSWERSOURCES2) => {
+                if let Ok((hash, list)) = msg::decode_answer_sources2(&p.payload) {
+                    let n = list
+                        .iter()
+                        .filter(|s| self.e.add_source(&hash, s.client_id, s.port, None))
+                        .count();
+                    tracing::debug!("{} gave {n} new sources", self.addr);
+                }
+            }
+            _ => tracing::trace!(
+                "unhandled {:#x}/{:#x} from {}",
+                p.proto,
+                p.opcode,
+                self.addr
+            ),
+        }
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ download side
+
+    async fn ask_file(&mut self, wr: &mut ConnWriter) -> io::Result<()> {
+        let Some(f) = self.dl_file else { return Ok(()) };
+        self.dl = Dl::Asking;
+        wr.send(&msg::hash_packet(
+            proto::EDONKEY,
+            op::REQUESTFILENAME,
+            &f,
+            &[],
+        ))
+        .await?;
+        wr.send(&msg::hash_packet(proto::EDONKEY, op::SETREQFILEID, &f, &[]))
+            .await
+    }
+
+    async fn maybe_ask_sources(&mut self, wr: &mut ConnWriter, hash: &Md4Hash) -> io::Result<()> {
+        let few = self
+            .e
+            .state()
+            .downloads
+            .get(hash)
+            .is_some_and(|d| d.sources.len() < 100);
+        if few && !self.asked_sources && self.peer.supports_sx2() {
+            self.asked_sources = true;
+            wr.send(&msg::request_sources2(hash)).await?;
+        }
+        Ok(())
+    }
+
+    async fn start_upload_req(&mut self, wr: &mut ConnWriter, hash: &Md4Hash) -> io::Result<()> {
+        self.dl = Dl::Asking;
+        wr.send(&msg::hash_packet(
+            proto::EDONKEY,
+            op::STARTUPLOADREQ,
+            hash,
+            &[],
+        ))
+        .await
+    }
+
+    /// The peer granted us a slot on a new connection: find the file we queued for.
+    fn adopt_queued_download(&mut self) {
+        let st = self.e.state();
+        let user = self.peer.user_hash;
+        for d in st
+            .downloads
+            .values()
+            .filter(|d| d.status == Status::Downloading)
+        {
+            if let Some(s) = d
+                .sources
+                .values()
+                .find(|s| s.user_hash == Some(user) && s.state == SourceState::Queued)
+            {
+                self.dl_file = Some(d.hash);
+                self.src_id = s.client_id;
+                self.avail = s.parts.clone();
+                return;
+            }
+        }
+    }
+
+    async fn request_blocks(&mut self, wr: &mut ConnWriter) -> io::Result<()> {
+        let Some(f) = self.dl_file else { return Ok(()) };
+        let new = {
+            let mut st = self.e.state();
+            let Some(d) = st.downloads.get_mut(&f) else {
+                return Ok(());
+            };
+            if d.status != Status::Downloading {
+                Vec::new()
+            } else {
+                d.pick_blocks(self.avail.as_deref(), 3 - self.requested.len().min(3))
+            }
+        };
+        self.requested.extend(new.iter().cloned());
+        if self.requested.is_empty() {
+            let complete = self
+                .e
+                .state()
+                .downloads
+                .get(&f)
+                .is_some_and(|d| d.gaps.is_empty());
+            self.end_download(SourceState::NoNeededParts, Duration::from_secs(600));
+            wr.send(&msg::hash_packet(
+                proto::EDONKEY,
+                op::CANCELTRANSFER,
+                &f,
+                &[],
+            ))
+            .await
+            .ok();
+            if complete {
+                self.finish_file(f);
+            }
+            return Ok(());
+        }
+        if new.is_empty() {
+            return Ok(());
+        }
+        // Only the new blocks: uploaders queue every range they are sent.
+        let mut ranges = [(0, 0); 3];
+        for (slot, r) in ranges.iter_mut().zip(&new) {
+            *slot = (r.start, r.end);
+        }
+        wr.send(&RequestParts { hash: f, ranges }.packet()).await
+    }
+
+    async fn receive(&mut self, wr: &mut ConnWriter, part: SendingPart) -> io::Result<()> {
+        if Some(part.hash) != self.dl_file || self.dl != Dl::Downloading {
+            return Ok(());
+        }
+        let n = part.data.len() as u64;
+        self.e.down_limit.acquire(part.data.len()).await;
+        let end = part.start + n;
+        // shortcut: disk writes and part hashing run under the engine lock; move them to a
+        // per-file writer task if profiling shows contention with many parallel downloads.
+        let (completed_parts, done_blocks, finished, corrupt) = {
+            let mut st = self.e.state();
+            st.totals.downloaded += n;
+            st.totals.down_window += n;
+            st.credit(self.peer.user_hash).downloaded += n;
+            let Some(d) = st.downloads.get_mut(&part.hash) else {
+                return Ok(());
+            };
+            d.rate_bytes += n;
+            let parts = match d.write(part.start, &part.data) {
+                Ok(p) => p,
+                Err(err) => {
+                    d.status = Status::Error;
+                    d.error = Some(format!("write failed: {err}"));
+                    return Err(err);
+                }
+            };
+            let mut corrupt = Vec::new();
+            for &i in &parts {
+                // Multi-part files are checked per part; single-part ones at the end.
+                if !d.part_hashes.is_empty() && !d.verify_part(i)? {
+                    corrupt.push(i);
+                }
+            }
+            let done: Vec<Range<u64>> = self
+                .requested
+                .iter()
+                .filter(|r| !d.gaps.intersects(r))
+                .cloned()
+                .collect();
+            for r in &done {
+                d.unreserve(r);
+            }
+            let mut finished = d.gaps.is_empty();
+            if finished && d.part_hashes.is_empty() && !d.verify_part(0)? {
+                corrupt.push(0);
+                finished = false;
+            }
+            (parts, done, finished, corrupt)
+        };
+        let _ = (completed_parts, end);
+        for i in corrupt {
+            self.e.log(
+                "warn",
+                format!("Part {i} of a download was corrupt and will be downloaded again"),
+            );
+        }
+        self.requested.retain(|r| !done_blocks.contains(r));
+        if finished {
+            let f = part.hash;
+            self.end_download(SourceState::NoNeededParts, Duration::from_secs(600));
+            self.finish_file(f);
+            return Ok(());
+        }
+        if !done_blocks.is_empty() {
+            self.request_blocks(wr).await?;
+        }
+        Ok(())
+    }
+
+    fn finish_file(&self, f: Md4Hash) {
+        let e = self.e.clone();
+        let complete = e
+            .state()
+            .downloads
+            .get(&f)
+            .is_some_and(|d| d.status == Status::Downloading && d.gaps.is_empty());
+        if complete {
+            tokio::task::spawn_blocking(move || e.complete(&f));
+        }
+    }
+
+    /// Stops downloading from this peer for now.
+    fn end_download(&mut self, state: SourceState, retry: Duration) {
+        let Some(f) = self.dl_file.take() else { return };
+        self.dl = Dl::None;
+        self.auto_close = true;
+        let reqs = std::mem::take(&mut self.requested);
+        if let Some(d) = self.e.state().downloads.get_mut(&f) {
+            for r in &reqs {
+                d.unreserve(r);
+            }
+        }
+        self.e.set_source(&f, self.addr, self.src_id, |s| {
+            s.state = state;
+            s.next_try = Instant::now() + retry;
+            if state != SourceState::Failed {
+                s.failures = 0;
+            }
+        });
+    }
+
+    fn give_up_source(&mut self, state: SourceState) {
+        self.end_download(state, Duration::from_secs(300));
+    }
+
+    // ------------------------------------------------------------ upload side
+
+    fn upload_info(&self, hash: &Md4Hash) -> Option<UploadInfo> {
+        let st = self.e.state();
+        if let Some(f) = st.shared.get(hash) {
+            return Some(UploadInfo {
+                name: f.name.clone(),
+                size: f.size,
+                path: f.path.clone(),
+                parts: None,
+                part_hashes: f.part_hashes.clone(),
+                gaps: Vec::new(),
+            });
+        }
+        let d = st
+            .downloads
+            .get(hash)
+            .filter(|d| matches!(d.status, Status::Downloading | Status::Paused))?;
+        let parts = d.part_status();
+        if !parts.iter().any(|x| *x) || d.part_hashes.is_empty() && d.part_count() > 1 {
+            return None;
+        }
+        Some(UploadInfo {
+            name: d.name.clone(),
+            size: d.size,
+            path: d.data_path.clone(),
+            parts: Some(parts),
+            part_hashes: d.part_hashes.clone(),
+            gaps: d.gaps.0.clone(),
+        })
+    }
+
+    async fn pump(&mut self, wr: &mut ConnWriter) -> io::Result<()> {
+        let Some(hash) = self.up_file else {
+            self.up_pending.clear();
+            return Ok(());
+        };
+        let Some(r) = self.up_pending.front_mut() else {
+            return Ok(());
+        };
+        let start = r.start;
+        let len = ((r.end - r.start) as usize).min(CHUNK);
+        r.start += len as u64;
+        if r.start >= r.end {
+            self.up_pending.pop_front();
+        }
+        let Some(info) = self.upload_info(&hash) else {
+            self.up_pending.clear();
+            return Ok(());
+        };
+        if self.up_handle.as_ref().is_none_or(|(p, _)| *p != info.path) {
+            self.up_handle = Some((info.path.clone(), File::open(&info.path)?));
+        }
+        let (_, file) = self.up_handle.as_mut().expect("opened above");
+        let mut data = vec![0; len];
+        file.seek(SeekFrom::Start(start))?;
+        file.read_exact(&mut data)?;
+        wr.send(&SendingPart { hash, start, data }.packet()).await?;
+        let n = len as u64;
+        let over = {
+            let mut st = self.e.state();
+            st.totals.uploaded += n;
+            st.totals.up_window += n;
+            st.credit(self.peer.user_hash).uploaded += n;
+            if let Some(f) = st.shared.get_mut(&hash) {
+                f.uploaded += n;
+            }
+            st.uploads.add_sent(self.sid, n) >= SESSION_MAX_BYTES
+        };
+        if over && self.up_pending.is_empty() {
+            // Slot session finished: back to the queue, the slot goes to the next in line.
+            self.e.state().uploads.requeue(self.sid);
+            self.up_seen.clear();
+            wr.send(&Packet::new(proto::EDONKEY, op::OUTOFPARTREQS, Vec::new()))
+                .await?;
+        }
+        Ok(())
+    }
+
+    fn cleanup(&mut self) {
+        let state = if self.dl == Dl::Queued {
+            SourceState::Queued
+        } else {
+            SourceState::Idle
+        };
+        let retry = if self.dl == Dl::Queued {
+            REASK
+        } else {
+            Duration::from_secs(60)
+        };
+        self.end_download(state, retry);
+        let mut st = self.e.state();
+        st.sessions.remove(&self.sid);
+        st.uploads.detach(self.sid);
+    }
+}
+
+struct UploadInfo {
+    name: String,
+    size: u64,
+    path: PathBuf,
+    /// Complete parts, for partial files.
+    parts: Option<Vec<bool>>,
+    part_hashes: Vec<Md4Hash>,
+    gaps: Vec<Range<u64>>,
+}
+
+impl UploadInfo {
+    fn missing(&self, r: Range<u64>) -> bool {
+        // Only whole, complete parts of a partial file are shared.
+        let Some(parts) = &self.parts else {
+            return false;
+        };
+        let first = r.start / PARTSIZE;
+        let last = (r.end - 1) / PARTSIZE;
+        (first..=last).any(|i| !parts.get(i as usize).copied().unwrap_or(false))
+            || self.gaps.iter().any(|g| g.start < r.end && g.end > r.start)
+    }
+}
+
+fn read_hash(b: &[u8]) -> io::Result<Md4Hash> {
+    b.get(..16)
+        .map(|h| Md4Hash(h.try_into().expect("16 bytes")))
+        .ok_or_else(|| invalid("short packet"))
+}
+
+fn invalid(e: impl std::fmt::Display) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, e.to_string())
+}

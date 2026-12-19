@@ -1,0 +1,177 @@
+//! Settings: `openmule.toml` in the data directory, overridden by
+//! `OPENMULE_<KEY>` environment variables (handy for containers).
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    /// Name shown to other users.
+    pub nick: String,
+    /// eD2K TCP port (peers connect here).
+    pub tcp_port: u16,
+    /// UDP port used by Kad.
+    pub udp_port: u16,
+    /// Where settings, `server.met`, `known.met`, `clients.met`, `nodes.dat` live.
+    pub data_dir: PathBuf,
+    /// Unfinished downloads (`NNN.part` + `NNN.part.met`).
+    pub temp_dir: PathBuf,
+    /// Finished downloads land here; always shared.
+    pub incoming_dir: PathBuf,
+    /// Extra folders to share (recursively).
+    pub shared_dirs: Vec<PathBuf>,
+    /// KiB/s, 0 = unlimited.
+    pub max_upload_kbps: u32,
+    pub max_download_kbps: u32,
+    pub upload_slots: usize,
+    pub max_connections: usize,
+    /// Prefer obfuscated connections when the peer supports them.
+    pub obfuscation: bool,
+    /// Connect to a server automatically at start-up.
+    pub auto_connect: bool,
+    /// Join the Kad network.
+    pub kad: bool,
+    /// Map ports on the router with UPnP IGD.
+    pub upnp: bool,
+    /// Download a server list / Kad bootstrap file when none is present.
+    pub server_met_url: String,
+    pub nodes_dat_url: String,
+    /// REST/SSE/MCP API listen address.
+    pub api_bind: String,
+    /// Bearer token for the API ("" = none; only allowed on loopback binds).
+    pub api_token: String,
+    /// Directory with the built web UI (served at `/`).
+    pub web_dir: PathBuf,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        let data = default_data_dir();
+        Self {
+            nick: "openmule user".into(),
+            tcp_port: 4662,
+            udp_port: 4672,
+            temp_dir: data.join("Temp"),
+            incoming_dir: data.join("Incoming"),
+            data_dir: data,
+            shared_dirs: Vec::new(),
+            max_upload_kbps: 0,
+            max_download_kbps: 0,
+            upload_slots: 4,
+            max_connections: 200,
+            obfuscation: true,
+            auto_connect: true,
+            kad: true,
+            upnp: true,
+            server_met_url: "http://upd.emule-security.org/server.met".into(),
+            nodes_dat_url: "http://upd.emule-security.org/nodes.dat".into(),
+            api_bind: "127.0.0.1:4680".into(),
+            api_token: String::new(),
+            web_dir: PathBuf::from("ui/dist"),
+        }
+    }
+}
+
+/// Per-OS default: `%APPDATA%\openmule`, `~/Library/Application Support/openmule`,
+/// `$XDG_CONFIG_HOME/openmule` or `~/.config/openmule`.
+pub fn default_data_dir() -> PathBuf {
+    let env = |k| std::env::var_os(k).map(PathBuf::from);
+    let base = if cfg!(windows) {
+        env("APPDATA")
+    } else if cfg!(target_os = "macos") {
+        env("HOME").map(|h| h.join("Library/Application Support"))
+    } else {
+        env("XDG_CONFIG_HOME").or_else(|| env("HOME").map(|h| h.join(".config")))
+    };
+    base.unwrap_or_else(|| PathBuf::from(".")).join("openmule")
+}
+
+impl Config {
+    /// Reads `path` (if present) and applies `OPENMULE_*` overrides.
+    /// Paths that were not set explicitly follow `data_dir`.
+    pub fn load(path: Option<&Path>) -> Result<Self, String> {
+        let env: Vec<(String, String)> = std::env::vars().collect();
+        let data_dir = env
+            .iter()
+            .find(|(k, _)| k == "OPENMULE_DATA_DIR")
+            .map(|(_, v)| v.clone());
+        let path = path.map(Path::to_path_buf).unwrap_or_else(|| {
+            data_dir
+                .as_ref()
+                .map(PathBuf::from)
+                .unwrap_or_else(default_data_dir)
+                .join("openmule.toml")
+        });
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        Self::from_sources(&text, &env)
+    }
+
+    fn from_sources(text: &str, env: &[(String, String)]) -> Result<Self, String> {
+        let mut table: toml::Table = toml::from_str(text).map_err(|e| e.to_string())?;
+        let defaults = toml::Table::try_from(Config::default()).map_err(|e| e.to_string())?;
+        for (k, v) in env {
+            let Some(key) = k.strip_prefix("OPENMULE_").map(str::to_ascii_lowercase) else {
+                continue;
+            };
+            let Some(default) = defaults.get(&key) else {
+                continue;
+            };
+            let value = match default {
+                toml::Value::Integer(_) => {
+                    toml::Value::Integer(v.parse().map_err(|_| format!("{k}: not a number"))?)
+                }
+                toml::Value::Boolean(_) => {
+                    toml::Value::Boolean(matches!(v.as_str(), "1" | "true" | "yes" | "on"))
+                }
+                toml::Value::Array(_) => toml::Value::Array(
+                    v.split([',', ';'])
+                        .filter(|s| !s.is_empty())
+                        .map(|s| s.trim().into())
+                        .collect(),
+                ),
+                _ => toml::Value::String(v.clone()),
+            };
+            table.insert(key, value);
+        }
+        // Temp/incoming default to sub-folders of a custom data_dir.
+        if let Some(d) = table
+            .get("data_dir")
+            .and_then(|v| v.as_str())
+            .map(PathBuf::from)
+        {
+            for (k, sub) in [("temp_dir", "Temp"), ("incoming_dir", "Incoming")] {
+                table
+                    .entry(k)
+                    .or_insert_with(|| d.join(sub).to_string_lossy().into_owned().into());
+            }
+        }
+        table.try_into().map_err(|e: toml::de::Error| e.to_string())
+    }
+
+    pub fn save(&self) -> std::io::Result<()> {
+        std::fs::create_dir_all(&self.data_dir)?;
+        let text = toml::to_string_pretty(self).map_err(std::io::Error::other)?;
+        crate::util::write_atomic(&self.data_dir.join("openmule.toml"), text.as_bytes())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn env_overrides_file_and_paths_follow_data_dir() {
+        let env = [
+            ("OPENMULE_TCP_PORT".to_string(), "5000".to_string()),
+            ("OPENMULE_KAD".to_string(), "false".to_string()),
+            ("OPENMULE_SHARED_DIRS".to_string(), "/a,/b".to_string()),
+            ("OPENMULE_DATA_DIR".to_string(), "/config".to_string()),
+        ];
+        let c = Config::from_sources("nick = \"x\"\ntcp_port = 1", &env).unwrap();
+        assert_eq!((c.nick.as_str(), c.tcp_port, c.kad), ("x", 5000, false));
+        assert_eq!(c.shared_dirs, [PathBuf::from("/a"), PathBuf::from("/b")]);
+        assert_eq!(c.temp_dir, PathBuf::from("/config/Temp"));
+    }
+}

@@ -1,0 +1,70 @@
+//! Minimal HTTP/1.0 GET for bootstrap files (`server.met`, `nodes.dat`, IP filters).
+//! shortcut: plain http:// only; https needs a TLS stack — add one if a list moves to https.
+
+use std::io;
+use std::time::Duration;
+
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+use tokio::time::timeout;
+
+const MAX_BODY: usize = 64 << 20;
+
+pub async fn get(url: &str) -> io::Result<Vec<u8>> {
+    let mut url = url.to_owned();
+    for _ in 0..4 {
+        let rest = url
+            .strip_prefix("http://")
+            .ok_or_else(|| io::Error::other(format!("unsupported URL (http:// only): {url}")))?;
+        let (host, path) = rest
+            .split_once('/')
+            .map_or((rest, "/".to_owned()), |(h, p)| (h, format!("/{p}")));
+        let addr = if host.contains(':') {
+            host.to_owned()
+        } else {
+            format!("{host}:80")
+        };
+        let mut s = timeout(Duration::from_secs(15), TcpStream::connect(&addr)).await??;
+        let req = format!(
+            "GET {path} HTTP/1.0\r\nHost: {host}\r\nUser-Agent: openmule\r\nAccept: */*\r\n\r\n"
+        );
+        s.write_all(req.as_bytes()).await?;
+        let mut buf = Vec::new();
+        timeout(
+            Duration::from_secs(60),
+            s.take(MAX_BODY as u64).read_to_end(&mut buf),
+        )
+        .await??;
+        let end = buf
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .ok_or_else(|| io::Error::other("bad HTTP response"))?;
+        let head = String::from_utf8_lossy(&buf[..end]).into_owned();
+        let status: u16 = head
+            .split_whitespace()
+            .nth(1)
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        if (300..400).contains(&status) {
+            let loc = head
+                .lines()
+                .find_map(|l| {
+                    l.split_once(':')
+                        .filter(|(k, _)| k.eq_ignore_ascii_case("location"))
+                        .map(|(_, v)| v.trim())
+                })
+                .ok_or_else(|| io::Error::other("redirect without location"))?;
+            url = if loc.starts_with('/') {
+                format!("http://{host}{loc}")
+            } else {
+                loc.to_owned()
+            };
+            continue;
+        }
+        if status != 200 {
+            return Err(io::Error::other(format!("HTTP {status} for {url}")));
+        }
+        return Ok(buf.split_off(end + 4));
+    }
+    Err(io::Error::other("too many redirects"))
+}

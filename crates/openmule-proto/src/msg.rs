@@ -62,10 +62,14 @@ pub fn ip_to_id(ip: Ipv4Addr) -> u32 {
 }
 
 fn tag_u64(tags: &[Tag], id: u8) -> Option<u64> {
-    tags.iter().find(|t| t.id_of() == Some(id)).and_then(Tag::as_u64)
+    tags.iter()
+        .find(|t| t.id_of() == Some(id))
+        .and_then(Tag::as_u64)
 }
 fn tag_str(tags: &[Tag], id: u8) -> Option<&str> {
-    tags.iter().find(|t| t.id_of() == Some(id)).and_then(Tag::as_str)
+    tags.iter()
+        .find(|t| t.id_of() == Some(id))
+        .and_then(Tag::as_str)
 }
 
 /// File size from tags: 64-bit `FILESIZE`, or `FILESIZE` + `FILESIZE_HI`.
@@ -89,7 +93,10 @@ fn size_tags(size: u64, large_ok: bool) -> Vec<Tag> {
 
 /// eD2K file type string for a file name, as used in `FT_FILETYPE` and searches.
 pub fn file_type(name: &str) -> &'static str {
-    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+    let ext = name
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .unwrap_or_default();
     match ext.as_str() {
         "mp3" | "flac" | "ogg" | "wav" | "m4a" | "aac" | "opus" | "wma" | "ape" => "Audio",
         "avi" | "mkv" | "mp4" | "mpg" | "mpeg" | "mov" | "wmv" | "webm" | "ogm" | "m4v" | "flv"
@@ -148,10 +155,16 @@ impl HelloInfo {
         if !answer {
             w.u8(16);
         }
-        w.bytes(&self.user_hash.0).u32(self.client_id).u16(self.tcp_port);
+        w.bytes(&self.user_hash.0)
+            .u32(self.client_id)
+            .u16(self.tcp_port);
         tag::write_list_u32(&mut w, &self.tags(), Form::File).expect("small tags");
         w.bytes(&self.server.0.octets()).u16(self.server.1);
-        let op = if answer { client::HELLOANSWER } else { client::HELLO };
+        let op = if answer {
+            client::HELLOANSWER
+        } else {
+            client::HELLO
+        };
         Packet::new(proto::EDONKEY, op, w.into_inner())
     }
 }
@@ -182,9 +195,8 @@ impl PeerHello {
         let client_id = r.u32()?;
         let tcp_port = r.u16()?;
         let tags = tag::read_list_u32(&mut r)?;
-        let server = (r.remaining() >= 6).then(|| -> Result<_> {
-            Ok((Ipv4Addr::from(r.array::<4>()?), r.u16()?))
-        });
+        let server = (r.remaining() >= 6)
+            .then(|| -> Result<_> { Ok((Ipv4Addr::from(r.array::<4>()?), r.u16()?)) });
         let udp = tag_u64(&tags, ct::EMULE_UDPPORTS).unwrap_or(0) as u32;
         let buddy = tag_u64(&tags, ct::EMULE_BUDDYIP)
             .zip(tag_u64(&tags, ct::EMULE_BUDDYUDP))
@@ -318,7 +330,11 @@ pub fn offer_files(files: &[Offer<'_>], my_id: u32, my_port: u16, srv_flags: u32
     let large_ok = srv_flags & srvflag::LARGEFILES != 0;
     for f in files {
         let (id, port) = if srv_flags & srvflag::COMPRESSION != 0 {
-            if f.complete { (0xFBFB_FBFB, 0xFBFB) } else { (0xFCFC_FCFC, 0xFCFC) }
+            if f.complete {
+                (0xFBFB_FBFB, 0xFBFB)
+            } else {
+                (0xFCFC_FCFC, 0xFCFC)
+            }
         } else {
             (my_id, my_port)
         };
@@ -329,7 +345,11 @@ pub fn offer_files(files: &[Offer<'_>], my_id: u32, my_port: u16, srv_flags: u32
         if !ty.is_empty() {
             tags.push(Tag::id(ft::FILETYPE, TagValue::Str(ty.to_owned())));
         }
-        let form = if srv_flags & srvflag::NEWTAGS != 0 { Form::Wire } else { Form::File };
+        let form = if srv_flags & srvflag::NEWTAGS != 0 {
+            Form::Wire
+        } else {
+            Form::File
+        };
         tag::write_list_u32(&mut w, &tags, form).expect("bounded tags");
     }
     Packet::new(proto::EDONKEY, server::OFFERFILES, w.into_inner())
@@ -428,13 +448,32 @@ pub struct SourceAddr {
 #[derive(Debug, Clone, PartialEq)]
 pub enum ServerMsg {
     Message(String),
-    IdChange { id: u32, flags: u32 },
-    Status { users: u32, files: u32 },
-    Ident { hash: Md4Hash, name: Option<String>, description: Option<String> },
+    IdChange {
+        id: u32,
+        flags: u32,
+    },
+    Status {
+        users: u32,
+        files: u32,
+    },
+    Ident {
+        hash: Md4Hash,
+        name: Option<String>,
+        description: Option<String>,
+    },
     ServerList(Vec<(Ipv4Addr, u16)>),
-    SearchResults { results: Vec<FileEntry>, more: bool },
-    FoundSources { hash: Md4Hash, sources: Vec<SourceAddr> },
-    CallbackRequested { ip: Ipv4Addr, port: u16 },
+    SearchResults {
+        results: Vec<FileEntry>,
+        more: bool,
+    },
+    FoundSources {
+        hash: Md4Hash,
+        sources: Vec<SourceAddr>,
+    },
+    CallbackRequested {
+        ip: Ipv4Addr,
+        port: u16,
+    },
     CallbackFailed,
     Reject,
     Unknown(u8),
@@ -450,7 +489,10 @@ impl ServerMsg {
                 let flags = if r.remaining() >= 4 { r.u32()? } else { 0 };
                 ServerMsg::IdChange { id, flags }
             }
-            server::SERVERSTATUS => ServerMsg::Status { users: r.u32()?, files: r.u32()? },
+            server::SERVERSTATUS => ServerMsg::Status {
+                users: r.u32()?,
+                files: r.u32()?,
+            },
             server::SERVERIDENT => {
                 let hash = Md4Hash(r.array()?);
                 r.skip(6)?;
@@ -473,15 +515,23 @@ impl ServerMsg {
                 if n as usize > r.remaining() / 26 {
                     return Err(Error::Invalid("result count exceeds data"));
                 }
-                let results = (0..n).map(|_| FileEntry::read(&mut r)).collect::<Result<_>>()?;
-                ServerMsg::SearchResults { results, more: r.u8().unwrap_or(0) != 0 }
+                let results = (0..n)
+                    .map(|_| FileEntry::read(&mut r))
+                    .collect::<Result<_>>()?;
+                ServerMsg::SearchResults {
+                    results,
+                    more: r.u8().unwrap_or(0) != 0,
+                }
             }
             server::FOUNDSOURCES | server::FOUNDSOURCES_OBFU => {
                 let hash = Md4Hash(r.array()?);
                 let n = r.u8()?;
                 let mut sources = Vec::with_capacity(n as usize);
                 for _ in 0..n {
-                    let s = SourceAddr { client_id: r.u32()?, port: r.u16()? };
+                    let s = SourceAddr {
+                        client_id: r.u32()?,
+                        port: r.u16()?,
+                    };
                     if p.opcode == server::FOUNDSOURCES_OBFU && r.u8()? & 0x80 != 0 {
                         r.skip(16)?; // user hash, used for obfuscated connections
                     }
@@ -489,9 +539,10 @@ impl ServerMsg {
                 }
                 ServerMsg::FoundSources { hash, sources }
             }
-            server::CALLBACKREQUESTED => {
-                ServerMsg::CallbackRequested { ip: Ipv4Addr::from(r.array::<4>()?), port: r.u16()? }
-            }
+            server::CALLBACKREQUESTED => ServerMsg::CallbackRequested {
+                ip: Ipv4Addr::from(r.array::<4>()?),
+                port: r.u16()?,
+            },
             server::CALLBACK_FAIL => ServerMsg::CallbackFailed,
             server::REJECT => ServerMsg::Reject,
             op => ServerMsg::Unknown(op),
@@ -501,12 +552,20 @@ impl ServerMsg {
 
 /// `OP_SEARCHREQUEST`.
 pub fn search_request(q: &SearchQuery, large_ok: bool) -> Packet {
-    Packet::new(proto::EDONKEY, server::SEARCHREQUEST, q.encode_expr(large_ok))
+    Packet::new(
+        proto::EDONKEY,
+        server::SEARCHREQUEST,
+        q.encode_expr(large_ok),
+    )
 }
 
 /// `OP_CALLBACKREQUEST` asking the server to make a LowID client connect to us.
 pub fn callback_request(low_id: u32) -> Packet {
-    Packet::new(proto::EDONKEY, server::CALLBACKREQUEST, low_id.to_le_bytes().to_vec())
+    Packet::new(
+        proto::EDONKEY,
+        server::CALLBACKREQUEST,
+        low_id.to_le_bytes().to_vec(),
+    )
 }
 
 // ---------------------------------------------------------------- client <-> client
@@ -526,7 +585,10 @@ pub fn encode_part_status(parts: Option<&[bool]>) -> Vec<u8> {
         Some(p) => {
             w.u16(p.len() as u16);
             for chunk in p.chunks(8) {
-                w.u8(chunk.iter().enumerate().fold(0, |b, (i, &on)| b | u8::from(on) << i));
+                w.u8(chunk
+                    .iter()
+                    .enumerate()
+                    .fold(0, |b, (i, &on)| b | u8::from(on) << i));
             }
         }
     }
@@ -539,7 +601,9 @@ pub fn decode_part_status(r: &mut Reader<'_>) -> Result<Option<Vec<bool>>> {
         return Ok(None);
     }
     let bytes = r.bytes(n.div_ceil(8))?;
-    Ok(Some((0..n).map(|i| bytes[i / 8] >> (i % 8) & 1 == 1).collect()))
+    Ok(Some(
+        (0..n).map(|i| bytes[i / 8] >> (i % 8) & 1 == 1).collect(),
+    ))
 }
 
 /// Builds a client packet carrying just a file hash (+ optional extra bytes).
@@ -562,7 +626,11 @@ impl RequestParts {
         for pass in [0, 1] {
             for r in self.ranges {
                 let v = if pass == 0 { r.0 } else { r.1 };
-                if large { w.u64(v) } else { w.u32(v as u32) };
+                if large {
+                    w.u64(v)
+                } else {
+                    w.u32(v as u32)
+                };
             }
         }
         if large {
@@ -580,7 +648,10 @@ impl RequestParts {
         for x in &mut v {
             *x = if large { r.u64()? } else { r.u32()?.into() };
         }
-        Ok(Self { hash, ranges: [(v[0], v[3]), (v[1], v[4]), (v[2], v[5])] })
+        Ok(Self {
+            hash,
+            ranges: [(v[0], v[3]), (v[1], v[4]), (v[2], v[5])],
+        })
     }
 }
 
@@ -610,13 +681,20 @@ impl SendingPart {
         let large = p.opcode == emule::SENDINGPART_I64 && p.proto == proto::EMULE;
         let mut r = Reader::new(&p.payload);
         let hash = Md4Hash(r.array()?);
-        let (start, end) =
-            if large { (r.u64()?, r.u64()?) } else { (r.u32()?.into(), r.u32()?.into()) };
+        let (start, end) = if large {
+            (r.u64()?, r.u64()?)
+        } else {
+            (r.u32()?.into(), r.u32()?.into())
+        };
         let data = r.rest();
         if end < start || end - start != data.len() as u64 {
             return Err(Error::Invalid("block length mismatch"));
         }
-        Ok(Self { hash, start, data: data.to_vec() })
+        Ok(Self {
+            hash,
+            start,
+            data: data.to_vec(),
+        })
     }
 }
 
@@ -637,7 +715,12 @@ pub fn decode_hashset_answer(payload: &[u8]) -> Result<(Md4Hash, Vec<Md4Hash>)> 
     if n * 16 > r.remaining() {
         return Err(Error::Invalid("hash set larger than packet"));
     }
-    Ok((hash, (0..n).map(|_| r.array().map(Md4Hash)).collect::<Result<_>>()?))
+    Ok((
+        hash,
+        (0..n)
+            .map(|_| r.array().map(Md4Hash))
+            .collect::<Result<_>>()?,
+    ))
 }
 
 /// `OP_QUEUERANKING` (eMule): u16 rank + 10 zero bytes.
@@ -650,7 +733,9 @@ pub fn queue_ranking(rank: u16) -> Packet {
 /// `OP_REQFILENAMEANSWER`.
 pub fn filename_answer(hash: &Md4Hash, name: &str) -> Packet {
     let mut w = Writer::new();
-    w.bytes(&hash.0).str16(name.as_bytes()).expect("file names are short");
+    w.bytes(&hash.0)
+        .str16(name.as_bytes())
+        .expect("file names are short");
     Packet::new(proto::EDONKEY, client::REQFILENAMEANSWER, w.into_inner())
 }
 
@@ -672,7 +757,10 @@ pub fn decode_answer_sources2(payload: &[u8]) -> Result<(Md4Hash, Vec<SourceAddr
     let n = r.u16()?;
     let mut out = Vec::new();
     for _ in 0..n {
-        let s = SourceAddr { client_id: r.u32()?, port: r.u16()? };
+        let s = SourceAddr {
+            client_id: r.u32()?,
+            port: r.u16()?,
+        };
         r.skip(6)?; // server ip + port
         if ver >= 2 {
             r.skip(16)?;
@@ -732,20 +820,33 @@ mod tests {
 
     #[test]
     fn search_expression_layout() {
-        let q = SearchQuery { text: "Big Buck".into(), min_size: Some(10), ..Default::default() };
+        let q = SearchQuery {
+            text: "Big Buck".into(),
+            min_size: Some(10),
+            ..Default::default()
+        };
         let e = q.encode_expr(false);
         // AND AND "big" "buck" size>10
         assert_eq!(&e[..4], [0, 0, 0, 0]);
         assert_eq!(&e[4..10], [1, 3, 0, b'b', b'i', b'g']);
         assert_eq!(&e[e.len() - 9..], [3, 10, 0, 0, 0, 1, 1, 0, ft::FILESIZE]);
-        let single = SearchQuery { text: "x".into(), ..Default::default() }.encode_expr(false);
+        let single = SearchQuery {
+            text: "x".into(),
+            ..Default::default()
+        }
+        .encode_expr(false);
         assert_eq!(single, [1, 1, 0, b'x']);
     }
 
     #[test]
     fn found_sources_and_search_results() {
         let mut w = Writer::new();
-        w.bytes(&[7; 16]).u8(2).u32(0x0403_0201).u16(4662).u32(99).u16(1);
+        w.bytes(&[7; 16])
+            .u8(2)
+            .u32(0x0403_0201)
+            .u16(4662)
+            .u32(99)
+            .u16(1);
         let p = Packet::new(proto::EDONKEY, server::FOUNDSOURCES, w.into_inner());
         let ServerMsg::FoundSources { sources, .. } = ServerMsg::decode(&p).unwrap() else {
             panic!()
@@ -772,19 +873,33 @@ mod tests {
             panic!()
         };
         assert!(more);
-        assert_eq!((results[0].name(), results[0].size(), results[0].sources()), (Some("a.mkv"), Some(1000), 5));
+        assert_eq!(
+            (results[0].name(), results[0].size(), results[0].sources()),
+            (Some("a.mkv"), Some(1000), 5)
+        );
     }
 
     #[test]
     fn block_messages_roundtrip() {
         let h = Md4Hash::digest(b"x");
         for base in [0u64, 5 << 30] {
-            let rq = RequestParts { hash: h, ranges: [(base, base + 10), (base + 10, base + 20), (0, 0)] };
+            let rq = RequestParts {
+                hash: h,
+                ranges: [(base, base + 10), (base + 10, base + 20), (0, 0)],
+            };
             assert_eq!(RequestParts::decode(&rq.packet()).unwrap(), rq);
-            let sp = SendingPart { hash: h, start: base, data: vec![1, 2, 3] };
+            let sp = SendingPart {
+                hash: h,
+                start: base,
+                data: vec![1, 2, 3],
+            };
             assert_eq!(SendingPart::decode(&sp.packet()).unwrap(), sp);
         }
-        let bad = Packet::new(proto::EDONKEY, client::SENDINGPART, [&h.0[..], &[0, 0, 0, 0, 9, 0, 0, 0, 1]].concat());
+        let bad = Packet::new(
+            proto::EDONKEY,
+            client::SENDINGPART,
+            [&h.0[..], &[0, 0, 0, 0, 9, 0, 0, 0, 1]].concat(),
+        );
         assert!(SendingPart::decode(&bad).is_err());
     }
 
@@ -793,8 +908,14 @@ mod tests {
         let parts = [true, false, true, true, false, false, false, false, true];
         let enc = encode_part_status(Some(&parts));
         assert_eq!(enc, [9, 0, 0b0000_1101, 0b1]);
-        assert_eq!(decode_part_status(&mut Reader::new(&enc)).unwrap().unwrap(), parts);
-        assert_eq!(decode_part_status(&mut Reader::new(&encode_part_status(None))).unwrap(), None);
+        assert_eq!(
+            decode_part_status(&mut Reader::new(&enc)).unwrap().unwrap(),
+            parts
+        );
+        assert_eq!(
+            decode_part_status(&mut Reader::new(&encode_part_status(None))).unwrap(),
+            None
+        );
         assert_eq!(ed2k_part_count(PARTSIZE), 2);
         assert_eq!(ed2k_part_count(1), 1);
     }

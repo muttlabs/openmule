@@ -67,12 +67,18 @@ pub fn client_key(user_hash: &Md4Hash, magic: u8, random: u32) -> Rc4 {
 
 /// Keys for the side that connects to `target`: `(send, receive)`.
 pub fn requester_keys(target: &Md4Hash, random: u32) -> (Rc4, Rc4) {
-    (client_key(target, MAGIC_REQUESTER, random), client_key(target, MAGIC_SERVER, random))
+    (
+        client_key(target, MAGIC_REQUESTER, random),
+        client_key(target, MAGIC_SERVER, random),
+    )
 }
 
 /// Keys for the accepting side, keyed by our own user hash: `(send, receive)`.
 pub fn responder_keys(own: &Md4Hash, random: u32) -> (Rc4, Rc4) {
-    (client_key(own, MAGIC_SERVER, random), client_key(own, MAGIC_REQUESTER, random))
+    (
+        client_key(own, MAGIC_SERVER, random),
+        client_key(own, MAGIC_REQUESTER, random),
+    )
 }
 
 /// Whether the first byte of a stream is a plain eD2K protocol marker.

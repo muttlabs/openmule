@@ -1,0 +1,121 @@
+use std::io::Write;
+use std::ops::Range;
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Writes `path` via a temporary file + rename so a crash never leaves it half written.
+pub fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    let tmp = path.with_extension("tmp");
+    let mut f = std::fs::File::create(&tmp)?;
+    f.write_all(data)?;
+    f.sync_all()?;
+    std::fs::rename(tmp, path)
+}
+
+/// Serde helper: hashes as lowercase hex strings.
+pub fn ser_hash<S: serde::Serializer>(
+    h: &openmule_proto::Md4Hash,
+    s: S,
+) -> Result<S::Ok, S::Error> {
+    s.collect_str(h)
+}
+
+pub fn random_bytes<const N: usize>() -> [u8; N] {
+    let mut b = [0u8; N];
+    getrandom::fill(&mut b).expect("OS random source");
+    b
+}
+
+pub fn random_u32() -> u32 {
+    u32::from_le_bytes(random_bytes())
+}
+
+pub fn unix_now() -> u32 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as u32)
+        .unwrap_or(0)
+}
+
+/// Sorted, non-overlapping half-open ranges of missing bytes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Gaps(pub Vec<Range<u64>>);
+
+impl Gaps {
+    pub fn full(size: u64) -> Self {
+        Self(if size > 0 { vec![0..size] } else { Vec::new() })
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn missing(&self) -> u64 {
+        self.0.iter().map(|g| g.end - g.start).sum()
+    }
+
+    /// Marks `r` as received.
+    pub fn fill(&mut self, r: Range<u64>) {
+        let mut out = Vec::with_capacity(self.0.len() + 1);
+        for g in self.0.drain(..) {
+            if g.end <= r.start || g.start >= r.end {
+                out.push(g);
+                continue;
+            }
+            if g.start < r.start {
+                out.push(g.start..r.start);
+            }
+            if g.end > r.end {
+                out.push(r.end..g.end);
+            }
+        }
+        self.0 = out;
+    }
+
+    /// Marks `r` as missing again (e.g. a corrupt part).
+    pub fn add(&mut self, r: Range<u64>) {
+        self.0.push(r);
+        self.0.sort_by_key(|g| g.start);
+        let mut out: Vec<Range<u64>> = Vec::with_capacity(self.0.len());
+        for g in self.0.drain(..) {
+            match out.last_mut() {
+                Some(last) if g.start <= last.end => last.end = last.end.max(g.end),
+                _ => out.push(g),
+            }
+        }
+        self.0 = out;
+    }
+
+    /// Whether any byte of `r` is missing.
+    pub fn intersects(&self, r: &Range<u64>) -> bool {
+        self.0.iter().any(|g| g.start < r.end && g.end > r.start)
+    }
+
+    /// Missing sub-ranges of `r`.
+    pub fn within(&self, r: Range<u64>) -> impl Iterator<Item = Range<u64>> + '_ {
+        self.0
+            .iter()
+            .filter(move |g| g.start < r.end && g.end > r.start)
+            .map(move |g| g.start.max(r.start)..g.end.min(r.end))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fill_and_add() {
+        let mut g = Gaps::full(100);
+        g.fill(10..20);
+        g.fill(0..5);
+        assert_eq!(g.0, [5..10, 20..100]);
+        assert!(g.intersects(&(8..12)) && !g.intersects(&(10..20)));
+        g.add(8..30);
+        assert_eq!(g.0, [5..100]);
+        g.fill(0..100);
+        assert!(g.is_empty());
+        let g = Gaps(vec![5..10, 20..30]);
+        assert_eq!(g.within(8..25).collect::<Vec<_>>(), [8..10, 20..25]);
+    }
+}
