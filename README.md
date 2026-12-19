@@ -6,23 +6,47 @@ speak — servers, Kad, source exchange, AICH, obfuscation, LowID callbacks — 
 a clean, modern UI for Windows, Linux and macOS, a headless daemon and a
 web/mobile remote.
 
-> **Status: early development (milestone M0).** The foundations (hashing,
-> packet codec, data-file parsers) exist; the client does not connect to the
-> network yet. See the [roadmap](docs/roadmap.md).
+> **Status: pre-release.** openmule connects to eD2K servers and Kad,
+> searches, downloads from and uploads to real eMule/aMule peers (plain and
+> obfuscated), maps ports with UPnP, and ships a web UI, a desktop app, an
+> HTTP/MCP API and a container image. It has not had a 1.0 release or a long
+> soak test yet. See the [roadmap](docs/roadmap.md).
+
+## Ways to run it
+
+| | What | How |
+|---|---|---|
+| Desktop | Tauri app with the engine built in, tray icon, `ed2k://` handler. Attaches to a running `openmuled` instead if one holds the ports | `cd ui && npm ci && npm run build`, then `cargo run -p openmule-desktop` |
+| Headless | `openmuled` daemon: REST + SSE API, web UI and MCP on port 4680 | `cargo run -p openmule-daemon --release` |
+| Docker | 14 MB static image, non-root, health check | `docker build -t openmule .`, then see [docker/compose.yaml](docker/compose.yaml) |
+| Remote | Any browser (phone too) on `http://<host>:4680`, or the desktop app pointed at a remote daemon | log in with the API token printed on first start |
+| AI agents | MCP over streamable HTTP at `/mcp`, or stdio via `openmuled mcp --url … --token …` | |
+
+Settings live in `openmule.toml` in the data directory (`openmuled
+print-config` shows them); every key can be set with an `OPENMULE_<KEY>`
+environment variable, e.g. `OPENMULE_TCP_PORT`, `OPENMULE_API_BIND`,
+`OPENMULE_API_TOKEN`, `OPENMULE_SHARED_DIRS`, `OPENMULE_LOG`.
 
 ## What's here
 
-| Crate | Purpose |
+| Path | Purpose |
 |---|---|
-| `openmule-proto` | MD4/ed2k and AICH hashing, tags, packet framing (incl. zlib), opcodes, `ed2k://` links |
-| `openmule-kad` | Kad IDs and XOR distance, `nodes.dat` |
-| `openmule-storage` | `server.met`, `known.met`, `*.part.met`, `clients.met` (credits + score ratio), IP filter |
-| `openmule-tool` | Developer CLI: `hash` files into ed2k links, `dump` eMule/aMule data files, parse `link`s |
+| `crates/openmule-proto` | MD4/ed2k and AICH hashing, tags, packet framing (incl. zlib), opcodes, messages, obfuscation, `ed2k://` links |
+| `crates/openmule-kad` | Kad IDs, routing table, lookups, Kad2 packets, `nodes.dat` |
+| `crates/openmule-storage` | `server.met`, `known.met`, `*.part.met`, `clients.met`, IP filter |
+| `crates/openmule-core` | The engine: servers, Kad, peers, downloads, uploads and credits, sharing, search, bandwidth, UPnP |
+| `crates/openmule-api` | REST + SSE API, auth, web UI hosting |
+| `crates/openmule-mcp` | MCP tools over the engine |
+| `crates/openmule-daemon` | `openmuled` |
+| `crates/openmule-tool` | Developer CLI: `hash`, `dump` data files, parse `link`s |
+| `apps/desktop` | Tauri 2 desktop shell (not a default workspace member) |
+| `ui/` | Svelte 5 + TypeScript web UI shared by the daemon and the desktop app |
+| `scripts/interop-amule.sh` | End-to-end test: transfers files both ways with aMule in Docker |
 
 ```sh
-cargo test --workspace
-cargo run -p openmule-tool -- hash some.file
-cargo run -p openmule-tool -- dump ~/.aMule/server.met
+cargo test --workspace                 # everything except the desktop app
+cd ui && npm ci && npm run dev         # UI dev server, proxies /api to OPENMULE_URL
+scripts/interop-amule.sh               # needs Docker
 ```
 
 ## Documentation

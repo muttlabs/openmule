@@ -24,8 +24,8 @@ shows how the pieces fit.
                 │  │ proto      │ │ kad       │ │ storage           │       │
                 │  └────────────┘ └───────────┘ └──────────────────┘        │
                 │  ┌──────────────────────────────────────────────────┐     │
-                │  │ openmule-net: TCP/UDP, obfuscation, throttling,   │    │
-                │  │ UPnP/PCP, proxies (tokio)                        │     │
+                │  │ core net: TCP/UDP, obfuscation, throttling,      │     │
+                │  │ UPnP (tokio, inside openmule-core)               │     │
                 │  └──────────────────────────────────────────────────┘     │
                 └──────────────────────────────────────────────────────────┘
          openmuled = the same stack without the Tauri shell (headless: VPS, NAS, Docker).

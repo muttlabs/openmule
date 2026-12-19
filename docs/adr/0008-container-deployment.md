@@ -5,9 +5,11 @@ We publish an official **`openmuled` OCI image** with every release.
 
 - **Contents**: a static (musl) `openmuled` binary plus the web UI bundle on a
   minimal base (`distroless/static` or `scratch` + CA certificates). It runs
-  as a non-root user. `PUID`/`PGID` are supported for NAS bind mounts.
+  as a non-root user (65532); `user: "UID:GID"` matches NAS bind-mount owners.
 - **Architectures**: `linux/amd64` and `linux/arm64` (Raspberry Pi and most
-  NAS boxes), built with `cargo zigbuild` or cross-compilation, not QEMU.
+  NAS boxes), built natively per architecture with musl in a multi-stage `Dockerfile`
+  (the UI stage runs on the build platform). Multi-arch images come from
+  `docker buildx` on native runners, not QEMU.
 - **Layout**:
   - `/config`: settings, met files, `nodes.dat`, keys.
   - `/data/temp`: part files.
