@@ -15,7 +15,7 @@ web/mobile remote.
 > obfuscated) and Kad, searches, downloads from and uploads to real eMule/aMule
 > peers with AICH repair, a corruption black box, priorities, categories,
 > preview and endgame, maps ports with UPnP, PCP or NAT-PMP, imports
-> eMule/aMule profiles and collections, and ships a web UI (English, Spanish),
+> eMule/aMule profiles and collections, and ships a web UI in 14 languages,
 > a desktop app, an HTTP/MCP API with scoped tokens and a container image. It
 > has not had a 1.0 release or a 24-hour soak test yet. See the
 > [roadmap](docs/roadmap.md).

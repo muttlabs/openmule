@@ -195,7 +195,20 @@ fn tray_texts() -> (&'static str, &'static str) {
         .as_deref()
         .map(|l| &l[..l.len().min(2)])
     {
+        // Same languages as the UI (ui/src/lib/locales).
+        Some("ar") => ("فتح openmule", "خروج"),
+        Some("de") => ("openmule öffnen", "Beenden"),
         Some("es") => ("Abrir openmule", "Salir"),
+        Some("fr") => ("Ouvrir openmule", "Quitter"),
+        Some("hi") => ("openmule खोलें", "बंद करें"),
+        Some("id") => ("Buka openmule", "Keluar"),
+        Some("it") => ("Apri openmule", "Esci"),
+        Some("ja") => ("openmule を開く", "終了"),
+        Some("ko") => ("openmule 열기", "종료"),
+        Some("pt") => ("Abrir o openmule", "Sair"),
+        Some("ru") => ("Открыть openmule", "Выход"),
+        Some("tr") => ("openmule'ı aç", "Çık"),
+        Some("zh") => ("打开 openmule", "退出"),
         _ => ("Open openmule", "Quit"),
     }
 }

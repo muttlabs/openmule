@@ -588,4 +588,5 @@ export default {
   "openmule downloads the new version, installs it and opens again. Downloads in progress carry on where they were.": "openmule descarga la nueva versión, la instala y se vuelve a abrir. Las descargas en curso siguen donde estaban.",
   "You already have the latest version": "Ya tienes la última versión",
   "The update could not be installed: {error}": "No se pudo instalar la actualización: {error}",
+  "Drag to resize, double-click to reset": "Arrastra para cambiar el ancho; doble clic para restablecerlo",
 } satisfies Record<string, string>;
