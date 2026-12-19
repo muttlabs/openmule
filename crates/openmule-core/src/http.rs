@@ -1,10 +1,11 @@
 //! Minimal HTTP/1.0 GET for bootstrap files (`server.met`, `nodes.dat`, IP filters).
-//! shortcut: plain http:// only; https needs a TLS stack — add one if a list moves to https.
+//! http:// and https:// (rustls with bundled Mozilla roots).
 
 use std::io;
 use std::time::Duration;
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio_rustls::rustls;
 use tokio::time::timeout;
 
 const MAX_BODY: usize = 64 << 20;
@@ -43,9 +44,11 @@ pub async fn request_via(
 ) -> io::Result<Vec<u8>> {
     let mut url = url.to_owned();
     for _ in 0..4 {
-        let rest = url
-            .strip_prefix("http://")
-            .ok_or_else(|| io::Error::other(format!("unsupported URL (http:// only): {url}")))?;
+        let (tls, rest) = match url.split_once("://") {
+            Some(("http", r)) => (false, r),
+            Some(("https", r)) => (true, r),
+            _ => return Err(io::Error::other(format!("unsupported URL: {url}"))),
+        };
         let (host, path) = rest
             .split_once('/')
             .map_or((rest, "/".to_owned()), |(h, p)| (h, format!("/{p}")));
@@ -55,9 +58,9 @@ pub async fn request_via(
                 p.parse()
                     .map_err(|_| io::Error::other(format!("bad port in {url}")))?,
             ),
-            None => (host, 80),
+            None => (host, if tls { 443 } else { 80 }),
         };
-        let mut s = timeout(
+        let s = timeout(
             Duration::from_secs(15),
             crate::proxy::connect(proxy, name, port),
         )
@@ -72,14 +75,17 @@ pub async fn request_via(
             req.push_str(&format!("Content-Length: {}\r\n", body.len()));
         }
         req.push_str("\r\n");
-        s.write_all(req.as_bytes()).await?;
-        s.write_all(body).await?;
-        let mut buf = Vec::new();
-        timeout(
-            Duration::from_secs(60),
-            s.take(MAX_BODY as u64).read_to_end(&mut buf),
-        )
-        .await??;
+        let exchange = async {
+            if tls {
+                let server = rustls::pki_types::ServerName::try_from(name.to_owned())
+                    .map_err(|_| io::Error::other(format!("bad host in {url}")))?;
+                let s = tls_connector().connect(server, s).await?;
+                send_and_read(s, req.as_bytes(), body).await
+            } else {
+                send_and_read(s, req.as_bytes(), body).await
+            }
+        };
+        let mut buf = timeout(Duration::from_secs(60), exchange).await??;
         let end = buf
             .windows(4)
             .position(|w| w == b"\r\n\r\n")
@@ -100,7 +106,7 @@ pub async fn request_via(
                 })
                 .ok_or_else(|| io::Error::other("redirect without location"))?;
             url = if loc.starts_with('/') {
-                format!("http://{host}{loc}")
+                format!("{}://{host}{loc}", if tls { "https" } else { "http" })
             } else {
                 loc.to_owned()
             };
@@ -130,4 +136,55 @@ pub async fn request_via(
         return Ok(buf.split_off(end + 4));
     }
     Err(io::Error::other("too many redirects"))
+}
+
+/// Writes the request and reads the whole response (HTTP/1.0: the server closes).
+async fn send_and_read<S: AsyncRead + AsyncWrite + Unpin>(
+    mut s: S,
+    head: &[u8],
+    body: &[u8],
+) -> io::Result<Vec<u8>> {
+    s.write_all(head).await?;
+    s.write_all(body).await?;
+    s.flush().await?;
+    let mut buf = Vec::new();
+    match s.take(MAX_BODY as u64).read_to_end(&mut buf).await {
+        // Many servers close TLS without close_notify; the body is complete anyway.
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof && !buf.is_empty() => Ok(buf),
+        r => r.map(|_| buf),
+    }
+}
+
+fn tls_connector() -> tokio_rustls::TlsConnector {
+    static CONFIG: std::sync::OnceLock<std::sync::Arc<rustls::ClientConfig>> =
+        std::sync::OnceLock::new();
+    // ring keeps the build lean (aws-lc needs cmake); fetching public lists does not
+    // need its post-quantum key exchange.
+    #[allow(deprecated)]
+    let config = CONFIG.get_or_init(|| {
+        let roots = rustls::RootCertStore {
+            roots: webpki_roots::TLS_SERVER_ROOTS.into(),
+        };
+        std::sync::Arc::new(
+            rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
+                rustls::crypto::ring::default_provider(),
+            ))
+            .with_safe_default_protocol_versions()
+            .expect("ring supports the default TLS versions")
+            .with_root_certificates(roots)
+                .with_no_client_auth(),
+        )
+    });
+    tokio_rustls::TlsConnector::from(config.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    /// Needs the Internet: `cargo test -p openmule-core https -- --ignored`.
+    #[tokio::test]
+    #[ignore]
+    async fn https_download() {
+        let body = super::get("https://www.rust-lang.org/").await.unwrap();
+        assert!(String::from_utf8_lossy(&body).contains("Rust"));
+    }
 }

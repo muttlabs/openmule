@@ -21,6 +21,8 @@ fs4 = { version = "1.1.1", default-features = false, features = ["sync"] }
 rsa = { version = "0.9", default-features = false, features = ["std", "u64_digit", "getrandom"] }
 base64ct = { version = "1", features = ["alloc"] }
 sha1 = "0.10"
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+webpki-roots = "1"
 
 [dev-dependencies]
 tracing-subscriber = { workspace = true }
