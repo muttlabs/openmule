@@ -22,6 +22,8 @@ export interface Download {
   /** One char per part: '#' complete, '-' partly downloaded, ' ' missing. */
   parts: string; corrupted_parts: number; error: string | null; link: string; hint: string | null;
   priority: Priority; priority_now: Priority; preview: boolean; category: string;
+  /** The finished file, once complete. */
+  path: string | null;
   source_list?: SourceView[];
 }
 export interface SearchResult {
@@ -34,7 +36,7 @@ export interface SearchSummary { id: number; text: string; results: number }
 export type Priority = "very_low" | "low" | "normal" | "high" | "very_high" | "auto";
 export interface SharedFile {
   hash: string; name: string; size: number; uploaded: number; requests: number; accepted: number; link: string;
-  rating: number; comment: string; priority: Priority; priority_now: Priority;
+  rating: number; comment: string; priority: Priority; priority_now: Priority; path: string;
 }
 export interface Note { by: string; name: string; rating: number; comment: string }
 export interface Upload {

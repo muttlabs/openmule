@@ -13,6 +13,8 @@
   import Stats from "./views/Stats.svelte";
   import Settings from "./views/Settings.svelte";
   import Wizard from "./lib/Wizard.svelte";
+  import ContextMenu from "./lib/ContextMenu.svelte";
+  import { menuAt } from "./lib/menu.svelte";
   import { lang, t } from "./lib/i18n";
   import { get } from "./lib/api";
   import type { Config } from "./lib/types";
@@ -36,12 +38,18 @@
   let input = $state("");
   let box: HTMLInputElement | undefined = $state();
   let menuOpen = $state(false);
-  let theme = $state(localStorage.getItem("openmule.theme") ?? "auto");
+  const THEMES = { auto: "Match the system", light: "Light", dark: "Dark" } as const;
+  const saved = localStorage.getItem("openmule.theme") ?? "";
+  let theme = $state<keyof typeof THEMES>(saved in THEMES ? (saved as keyof typeof THEMES) : "auto");
 
   $effect(() => {
-    const dark = theme === "dark" || (theme === "auto" && matchMedia("(prefers-color-scheme: dark)").matches);
-    document.documentElement.dataset.theme = dark ? "dark" : "light";
+    const mq = matchMedia("(prefers-color-scheme: dark)");
+    const apply = () => (document.documentElement.dataset.theme = theme === "dark" || (theme === "auto" && mq.matches) ? "dark" : "light");
+    apply();
     localStorage.setItem("openmule.theme", theme);
+    // "Match the system" follows it when it switches, at sunset for example.
+    mq.addEventListener("change", apply);
+    return () => mq.removeEventListener("change", apply);
   });
 
   const s = $derived(app.status);
@@ -175,9 +183,9 @@
           {/if}
           <button class="icon-btn" aria-label={t("Pause all downloads")} title={t("Pause all downloads")}
             onclick={() => act(() => post("/downloads/pause-all"), t("All downloads paused"))}><Icon name="pause" /></button>
-          <button class="icon-btn" aria-label={t("Switch theme")} title={t("Theme: {theme}", { theme })}
-            onclick={() => (theme = theme === "auto" ? "dark" : theme === "dark" ? "light" : "auto")}>
-            <Icon name={theme === "dark" ? "moon" : "sun"} />
+          <button class="icon-btn" aria-label={t("Appearance")} aria-haspopup="menu" title={t("Appearance: {theme}", { theme: t(THEMES[theme]) })}
+            onclick={(e) => menuAt(e.currentTarget, (["auto", "light", "dark"] as const).map((v) => ({ label: t(THEMES[v]), checked: theme === v, run: () => (theme = v) })), true)}>
+            <Icon name={theme === "dark" ? "moon" : theme === "light" ? "sun" : "contrast"} />
           </button>
         </div>
       </header>
@@ -203,6 +211,13 @@
 {/if}
 
 {#if setup}<Wizard done={() => (setup = false)} />{/if}
+
+<ContextMenu />
+<svelte:window oncontextmenu={(e) => {
+  // The webview's own menu (Back, Reload…) makes no sense in an app; keep it only where it helps: text fields and selected text.
+  const el = e.target as HTMLElement;
+  if (!el.closest?.("input, textarea, [contenteditable]") && !getSelection()?.toString()) e.preventDefault();
+}} />
 
 <div class="toasts" aria-live="polite">
   {#each app.toasts as t (t.id)}<div class="toast" class:error={t.error}>{t.text}</div>{/each}

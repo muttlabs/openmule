@@ -3,6 +3,11 @@
   import { del, get, post } from "../lib/api";
   import { act, app, poll } from "../lib/state.svelte";
   import type { LogEntry, Server } from "../lib/types";
+  import ColumnHead from "../lib/ColumnHead.svelte";
+  import { byNum, byText, Columns } from "../lib/columns.svelte";
+  import { openMenu } from "../lib/menu.svelte";
+  import { copy } from "../lib/format";
+  import { fail, toast } from "../lib/state.svelte";
 
   let servers = $state<Server[]>([]);
   let logs = $state<LogEntry[]>([]);
@@ -26,6 +31,24 @@
     await act(() => post("/servers", body), t(/^https?:/i.test(v) ? "Server list imported" : "Server added"));
     address = "";
   }
+
+  const cols = new Columns<Server>("servers", [
+    { id: "name", label: "Name", always: true, sort: byText((v) => v.name || v.address) },
+    { id: "address", label: "Address", width: 190, hide: "sm", sort: byText((v) => v.address) },
+    { id: "users", label: "Users", width: 100, num: true, sort: byNum((v) => v.users), desc: true },
+    { id: "files", label: "Files", width: 120, num: true, hide: "sm", sort: byNum((v) => v.files), desc: true },
+    { id: "action", label: "", width: 190, num: true, always: true },
+  ], { id: "users", dir: -1 });
+  const rows = $derived(cols.sorted(servers));
+  const connect = (sv: Server) => act(() => post("/servers/connect", { address: sv.address }), t("Connecting to {name}", { name: sv.name || sv.address }));
+  const remove = (sv: Server) => act(() => del(`/servers/${encodeURIComponent(sv.address)}`), t("Server removed"));
+  const rowMenu = (e: MouseEvent, sv: Server) => openMenu(e, [
+    sv.connected ? { label: t("Disconnect"), icon: "close", run: () => act(() => post("/servers/disconnect"), t("Disconnected")) }
+      : { label: t("Connect"), icon: "network", run: () => connect(sv) },
+    { label: t("Copy address"), icon: "copy", run: () => copy(sv.address).then(() => toast(t("Address copied")), fail) },
+    "-",
+    { label: t("Remove"), icon: "trash", danger: true, disabled: sv.connected, run: () => remove(sv) },
+  ]);
 
   const time = (t: number) => new Date(t * 1000).toLocaleTimeString(lang);
 </script>
@@ -85,25 +108,29 @@
         <button class="btn" type="submit">{t("Add")}</button>
       </form>
     </div>
-    <div class="table"><table>
-      <thead><tr><th>{t("Name")}</th><th class="hide-sm">{t("Address")}</th><th class="num">{t("Users")}</th><th class="num hide-sm">{t("Files")}</th><th></th></tr></thead>
+    <div class="table"><table class="list" style:min-width="{cols.minWidth}px">
+      <ColumnHead {cols} />
       <tbody>
-        {#each servers as sv (sv.address)}
-          <tr class:sel={sv.connected}>
-            <td class="fill"><div class="name"><div><div class="t">{sv.name || sv.address}</div>{#if sv.description}<div class="sub">{sv.description}</div>{/if}</div></div></td>
-            <td class="hide-sm muted">{sv.address}</td>
-            <td class="num">{sv.users ? sv.users.toLocaleString(lang) : "–"}</td>
-            <td class="num hide-sm">{sv.files ? sv.files.toLocaleString(lang) : "–"}</td>
-            <td class="num">
-              {#if sv.connected}<span class="status dl">{t("Connected")}</span>
-              {:else}
-                <button class="btn small" onclick={() => act(() => post("/servers/connect", { address: sv.address }), t("Connecting to {name}", { name: sv.name || sv.address }))}>{t("Connect")}</button>
-                <button class="btn small ghost danger" onclick={() => act(() => del(`/servers/${encodeURIComponent(sv.address)}`), t("Server removed"))}>{t("Remove")}</button>
-              {/if}
-            </td>
+        {#each rows as sv (sv.address)}
+          <tr class:sel={sv.connected} oncontextmenu={(e) => rowMenu(e, sv)}>
+            {#each cols.visible as c (c.id)}
+              <td class={cols.cls(c)}>
+                {#if c.id === "name"}<div class="name"><div><div class="t">{sv.name || sv.address}</div>{#if sv.description}<div class="sub">{sv.description}</div>{/if}</div></div>
+                {:else if c.id === "address"}<span class="muted">{sv.address}</span>
+                {:else if c.id === "users"}{sv.users ? sv.users.toLocaleString(lang) : "–"}
+                {:else if c.id === "files"}{sv.files ? sv.files.toLocaleString(lang) : "–"}
+                {:else if c.id === "action"}
+                  {#if sv.connected}<span class="status dl">{t("Connected")}</span>
+                  {:else}
+                    <button class="btn small" onclick={() => connect(sv)}>{t("Connect")}</button>
+                    <button class="btn small ghost danger" onclick={() => remove(sv)}>{t("Remove")}</button>
+                  {/if}
+                {/if}
+              </td>
+            {/each}
           </tr>
         {:else}
-          <tr><td colspan="5" class="empty">{t("No servers yet. openmule downloads a trusted list on first start.")}</td></tr>
+          <tr><td colspan={cols.visible.length} class="empty">{t("No servers yet. openmule downloads a trusted list on first start.")}</td></tr>
         {/each}
       </tbody>
     </table></div>

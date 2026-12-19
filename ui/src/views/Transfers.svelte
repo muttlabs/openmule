@@ -8,15 +8,22 @@
   import Icon from "../lib/Icon.svelte";
   import Notes from "../lib/Notes.svelte";
   import Priority from "../lib/Priority.svelte";
-  import type { Config, Download, Priority as Prio } from "../lib/types";
+  import ColumnHead from "../lib/ColumnHead.svelte";
+  import { byNum, byText, Columns } from "../lib/columns.svelte";
+  import { openMenu, type MenuItem } from "../lib/menu.svelte";
+  import { local, openPath, reveal } from "../lib/desktop";
+  import type { Config, Download, Priority as Prio, Upload } from "../lib/types";
 
   let selected = $state<string | null>(null);
   let detail = $state<Download | null>(null);
   let tab = $state<"general" | "sources" | "notes">("general");
   let filter = $state("");
 
-  let cats = $state<string[]>([]);
-  get<Config>("/config").then((c) => (cats = c.categories.map((x) => x.name)), () => {});
+  let cfg = $state<Config | null>(null);
+  get<Config>("/config").then((c) => (cfg = c), () => {});
+  const cats = $derived(cfg?.categories.map((x) => x.name) ?? []);
+  // Where a download's file goes when it is done.
+  const incoming = (d: Download) => cfg?.categories.find((c) => c.name === d.category)?.incoming_dir || cfg?.incoming_dir;
 
   const TITLE: Record<Filter, string> = {
     all: "All downloads", active: "Active", queued: "Queued", sources: "No sources",
@@ -60,16 +67,73 @@
     very_low: "Very low", low: "Low", normal: "Normal", high: "High", very_high: "Release", auto: "Auto",
   };
 
+  const PRIO_RANK: Record<Prio, number> = { very_low: 0, low: 1, normal: 2, high: 3, very_high: 4, auto: 2 };
+  const STATUS_RANK: Record<string, number> = { dl: 0, q: 1, bad: 2, p: 3, done: 4 };
+  const cols = new Columns<Download>("downloads", [
+    { id: "name", label: "Name", always: true, sort: byText((d) => d.name) },
+    { id: "size", label: "Size", width: 90, num: true, hide: "sm", sort: byNum((d) => d.size), desc: true },
+    { id: "done", label: "Downloaded", width: 100, num: true, hide: "sm", off: true, sort: byNum((d) => d.completed), desc: true },
+    { id: "progress", label: "Progress", width: 170, hide: "sm", sort: byNum((d) => d.progress), desc: true },
+    { id: "speed", label: "Speed", width: 96, num: true, hide: "sm", sort: byNum((d) => d.rate), desc: true },
+    { id: "sources", label: "Sources", width: 84, num: true, hide: "sm", sort: byNum((d) => d.active_sources * 1e6 + d.sources), desc: true },
+    { id: "priority", label: "Priority", width: 110, hide: "md", sort: byNum((d) => PRIO_RANK[d.priority_now]), desc: true },
+    { id: "category", label: "Category", width: 110, hide: "md", off: true, sort: byText((d) => d.category) },
+    { id: "status", label: "Status", width: 170, sort: byNum((d) => STATUS_RANK[statusText(d)[0]] * 1e12 - d.rate) },
+    { id: "eta", label: "Remaining", width: 96, num: true, hide: "md", sort: byNum((d) => (d.rate > 0 ? d.eta_secs : null) ?? Infinity) },
+  ]);
+  const upCols = new Columns<Upload>("uploads", [
+    { id: "file", label: "File", always: true, sort: byText((u) => u.file_name) },
+    { id: "user", label: "User", width: 200, sort: byText((u) => u.nick || u.address) },
+    { id: "client", label: "Client", width: 160, hide: "sm", sort: byText((u) => u.software) },
+    { id: "sent", label: "Sent", width: 100, num: true, sort: byNum((u) => u.transferred), desc: true },
+  ], { id: "sent", dir: -1 });
+  const waitCols = new Columns<Upload>("waiting", [
+    { id: "file", label: "File", always: true, sort: byText((u) => u.file_name) },
+    { id: "user", label: "User", width: 200, sort: byText((u) => u.nick || u.address) },
+    { id: "client", label: "Client", width: 160, hide: "sm", sort: byText((u) => u.software) },
+    { id: "waiting", label: "Waiting", width: 100, num: true, sort: byNum((u) => u.waiting_secs), desc: true },
+    { id: "rank", label: "Rank", width: 72, num: true, sort: byNum((u) => u.rank) },
+  ], { id: "rank", dir: 1 });
+  const rows = $derived(cols.sorted(list));
+  const uc = $derived(app.filter === "uploading" ? upCols : waitCols);
+
   const action = (d: Download, a: "pause" | "resume") =>
     act(() => post(`/downloads/${d.hash}/${a}`), t(a === "pause" ? "Paused {name}" : "Resumed {name}", { name: d.name }));
   const toggle = (d: Download) => d.status === "downloading" ? action(d, "pause")
     : d.status === "paused" || d.status === "error" ? action(d, "resume") : undefined;
 
   async function cancel(d: Download) {
-    if (!confirm(t("Cancel “{name}” and delete what was downloaded?", { name: d.name }))) return;
-    await act(() => del(`/downloads/${d.hash}`), t("Cancelled {name}", { name: d.name }));
-    selected = null;
-    detail = null;
+    const done = d.status === "complete";
+    if (!done && !confirm(t("Cancel “{name}” and delete what was downloaded?", { name: d.name }))) return;
+    await act(() => del(`/downloads/${d.hash}`), t(done ? "Removed {name} from the list" : "Cancelled {name}", { name: d.name }));
+    if (selected === d.hash) { selected = null; detail = null; }
+  }
+
+  const desk = (f: () => unknown) => () => Promise.resolve().then(f).catch(fail);
+  function rowMenu(e: MouseEvent, d: Download) {
+    open(d);
+    const done = d.status === "complete";
+    const dir = incoming(d);
+    const items: MenuItem[] = [];
+    if (d.status === "downloading") items.push({ label: t("Pause"), icon: "pause", run: () => action(d, "pause") });
+    if (d.status === "paused" || d.status === "error") items.push({ label: t("Resume"), icon: "play", run: () => action(d, "resume") });
+    if (local && done && d.path) {
+      items.push({ label: t("Open"), icon: "open", run: desk(() => openPath(d.path!)) });
+      items.push({ label: t("Show in folder"), icon: "folder", run: desk(() => reveal(d.path!)) });
+    } else if (local && dir) items.push({ label: t("Open the destination folder"), icon: "folder", run: desk(() => openPath(dir)) });
+    items.push({ label: t("Copy link"), icon: "copy", run: () => copyLink(d.link) });
+    if (!done) {
+      items.push("-", { header: t("Priority") });
+      for (const p of ["auto", "low", "normal", "high"] as const) {
+        items.push({ label: p === "auto" ? t("Auto ({p})", { p: t(PRIO[d.priority_now]) }) : t(PRIO[p]), checked: d.priority === p,
+          run: () => act(() => put(`/downloads/${d.hash}/priority`, { priority: p }), t("Priority: {p}", { p: t(PRIO[p]) })) });
+      }
+      items.push("-", { label: t("In order, for preview"), checked: d.preview,
+        run: () => act(() => put(`/downloads/${d.hash}/preview`, { preview: !d.preview }), t(d.preview ? "Back to rarest parts first" : "Downloading in order for preview")) });
+    }
+    items.push("-", done ? { label: t("Remove from list"), icon: "close", run: () => cancel(d) }
+      : { label: t("Cancel download"), icon: "trash", danger: true, run: () => cancel(d) });
+    openMenu(e, items);
   }
 
   const copyLink = (link: string) => copy(link).then(() => toast(t("Link copied")), fail);
@@ -85,19 +149,37 @@
   onMount(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.target as HTMLElement).closest("input, textarea, select") || e.metaKey || e.ctrlKey || e.altKey || uploadsView) return;
-      const i = list.findIndex((d) => d.hash === selected);
+      const i = rows.findIndex((d) => d.hash === selected);
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         e.preventDefault();
-        const next = list[Math.max(0, Math.min(list.length - 1, i + (e.key === "ArrowDown" ? 1 : -1)))];
+        const next = rows[Math.max(0, Math.min(list.length - 1, i + (e.key === "ArrowDown" ? 1 : -1)))];
         if (next) open(next);
       } else if (e.key === "Escape") { selected = null; detail = null; }
-      else if (i >= 0 && e.key.toLowerCase() === "p") toggle(list[i]);
-      else if (i >= 0 && (e.key === "Delete" || e.key === "Backspace") && list[i].status !== "complete") cancel(list[i]);
+      else if (i >= 0 && e.key.toLowerCase() === "p") toggle(rows[i]);
+      else if (i >= 0 && (e.key === "Delete" || e.key === "Backspace") && rows[i].status !== "complete") cancel(rows[i]);
     };
     addEventListener("keydown", onKey);
     return () => removeEventListener("keydown", onKey);
   });
 </script>
+
+{#snippet cell(id: string, d: Download)}
+  {#if id === "name"}
+    {@const [cls, label] = ftype(d.name)}
+    <div class="name"><span class="ftype {cls}">{label}</span><span class="t" title={d.name}>{d.name}</span></div>
+  {:else if id === "size"}{bytes(d.size)}
+  {:else if id === "done"}{bytes(d.completed)}
+  {:else if id === "progress"}<div class="meter-cell"><div class="bar" class:off={d.status === "paused"}><i style:width={`${d.progress * 100}%`}></i></div><span class="num">{Math.floor(d.progress * 100)} %</span></div>
+  {:else if id === "speed"}{rate(d.rate)}
+  {:else if id === "sources"}{d.active_sources}<span class="muted">/{d.sources}</span>
+  {:else if id === "priority"}
+    <span title={d.priority === "auto" ? t("Auto ({p})", { p: t(PRIO[d.priority_now]) }) : undefined}>{#if d.status !== "complete"}{t(PRIO[d.priority_now])}{#if d.priority === "auto"} <small class="muted">{t("auto")}</small>{/if}{/if}</span>
+  {:else if id === "category"}{#if d.category}{d.category}{:else}<span class="muted">–</span>{/if}
+  {:else if id === "status"}
+    {@const [sc, st] = statusText(d)}
+    <span class="status {sc}" title={d.hint ? t(d.hint) : st}>{st}</span>
+  {:else if id === "eta"}{d.rate > 0 && d.eta_secs != null ? duration(d.eta_secs) : "–"}{/if}
+{/snippet}
 
 <main class="content column">
   <div class="toolbar-head">
@@ -146,26 +228,12 @@
       </div>
     {:else}
       <div class="grid-wrap grow">
-        <table class="list">
-          <thead><tr>
-            <th style="width:30%">{t("Name")}</th><th class="num hide-sm" style="width:8%">{t("Size")}</th>
-            <th class="hide-sm" style="width:15%">{t("Progress")}</th><th class="num hide-sm" style="width:8%">{t("Speed")}</th>
-            <th class="num hide-sm" style="width:7%">{t("Sources")}</th><th class="hide-md" style="width:9%">{t("Priority")}</th>
-            <th class="st" style="width:15%">{t("Status")}</th><th class="num hide-md" style="width:8%">{t("Remaining")}</th>
-          </tr></thead>
+        <table class="list" style:min-width="{cols.minWidth}px">
+          <ColumnHead {cols} />
           <tbody>
-            {#each list as d (d.hash)}
-              {@const [cls, label] = ftype(d.name)}
-              {@const [sc, st] = statusText(d)}
-              <tr class:sel={selected === d.hash} onclick={() => open(d)} ondblclick={() => toggle(d)} aria-selected={selected === d.hash}>
-                <td><div class="name"><span class="ftype {cls}">{label}</span><span class="t" title={d.name}>{d.name}</span></div></td>
-                <td class="num hide-sm">{bytes(d.size)}</td>
-                <td class="hide-sm"><div class="meter-cell"><div class="bar" class:off={d.status === "paused"}><i style:width={`${d.progress * 100}%`}></i></div><span class="num">{Math.floor(d.progress * 100)} %</span></div></td>
-                <td class="num hide-sm">{rate(d.rate)}</td>
-                <td class="num hide-sm">{d.active_sources}<span class="muted">/{d.sources}</span></td>
-                <td class="hide-md" title={d.priority === "auto" ? t("Auto ({p})", { p: t(PRIO[d.priority_now]) }) : undefined}>{#if d.status !== "complete"}{t(PRIO[d.priority_now])}{#if d.priority === "auto"} <small class="muted">{t("auto")}</small>{/if}{/if}</td>
-                <td><span class="status {sc}" title={d.hint ? t(d.hint) : st}>{st}</span></td>
-                <td class="num hide-md">{d.rate > 0 && d.eta_secs != null ? duration(d.eta_secs) : "–"}</td>
+            {#each rows as d (d.hash)}
+              <tr class:sel={selected === d.hash} onclick={() => open(d)} ondblclick={() => toggle(d)} oncontextmenu={(e) => rowMenu(e, d)} aria-selected={selected === d.hash}>
+                {#each cols.visible as c (c.id)}<td class={cols.cls(c)}>{@render cell(c.id, d)}</td>{/each}
               </tr>
             {/each}
           </tbody>
@@ -181,16 +249,21 @@
       </div>
     {:else}
       <div class="grid-wrap grow">
-        <table class="list">
-          <thead><tr><th style="width:40%">{t("File")}</th><th style="width:24%">{t("User")}</th><th class="hide-sm" style="width:18%">{t("Client")}</th><th class="num" style="width:10%">{t(app.filter === "uploading" ? "Sent" : "Waiting")}</th>{#if app.filter === "waiting"}<th class="num" style="width:8%">{t("Rank")}</th>{/if}</tr></thead>
+        <table class="list" style:min-width="{uc.minWidth}px">
+          <ColumnHead cols={uc} />
           <tbody>
-            {#each ups as u (u.address + u.file)}
+            {#each uc.sorted(ups) as u (u.address + u.file)}
               <tr>
-                <td><div class="name"><span class="t" title={u.file_name}>{u.file_name}</span></div></td>
-                <td>{u.nick || u.address}</td>
-                <td class="hide-sm muted">{u.software}</td>
-                <td class="num">{app.filter === "uploading" ? bytes(u.transferred) : duration(u.waiting_secs)}</td>
-                {#if app.filter === "waiting"}<td class="num">{u.rank}</td>{/if}
+                {#each uc.visible as c (c.id)}
+                  <td class={uc.cls(c)}>
+                    {#if c.id === "file"}<div class="name"><span class="t" title={u.file_name}>{u.file_name}</span></div>
+                    {:else if c.id === "user"}{u.nick || u.address}
+                    {:else if c.id === "client"}<span class="muted">{u.software}</span>
+                    {:else if c.id === "sent"}{bytes(u.transferred)}
+                    {:else if c.id === "waiting"}{duration(u.waiting_secs)}
+                    {:else if c.id === "rank"}{u.rank}{/if}
+                  </td>
+                {/each}
               </tr>
             {/each}
           </tbody>
@@ -206,7 +279,7 @@
       <div class="inspector-bar">
         <div class="seg" role="tablist">
           <button role="tab" aria-selected={tab === "general"} onclick={() => (tab = "general")}>{t("General")}</button>
-          <button role="tab" aria-selected={tab === "sources"} onclick={() => (tab = "sources")}>{t("Sources")} <span class="muted">{d.sources}</span></button>
+          <button role="tab" aria-selected={tab === "sources"} onclick={() => (tab = "sources")}>{t("Sources")}<span class="count">{d.sources.toLocaleString(lang)}</span></button>
           <button role="tab" aria-selected={tab === "notes"} onclick={() => (tab = "notes")}>{t("Comments")}</button>
         </div>
         <span class="grow"></span>

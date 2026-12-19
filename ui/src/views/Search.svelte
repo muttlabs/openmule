@@ -4,6 +4,11 @@
   import { bytes, ftype } from "../lib/format";
   import { act, app, fail, go } from "../lib/state.svelte";
   import Icon from "../lib/Icon.svelte";
+  import ColumnHead from "../lib/ColumnHead.svelte";
+  import { byNum, byText, Columns } from "../lib/columns.svelte";
+  import { openMenu } from "../lib/menu.svelte";
+  import { copy } from "../lib/format";
+  import { toast } from "../lib/state.svelte";
   import type { Search, SearchResult } from "../lib/types";
   import { lang, t } from "../lib/i18n";
 
@@ -17,20 +22,29 @@
   let type = $state("");
   let network = $state("all");
   let minSize = $state("");
+  let maxSize = $state("");
+  let unit = $state<"MB" | "GB">("MB");
+  let extension = $state("");
+  let minSources = $state("");
   let showFilters = $state(false);
   let search = $state<Search | null>(null);
-  let sort = $state<"sources" | "size" | "name">("sources");
   let hideKnown = $state(false);
+  let onlyComplete = $state(false);
+  let within = $state("");
   let timer: ReturnType<typeof setTimeout> | undefined;
 
+  const cols = new Columns<SearchResult>("search", [
+    { id: "name", label: "Name", always: true, sort: byText((r) => r.name) },
+    { id: "type", label: "Type", width: 100, hide: "sm", off: true, sort: byText((r) => r.file_type) },
+    { id: "size", label: "Size", width: 100, num: true, sort: byNum((r) => r.size), desc: true },
+    { id: "sources", label: "Sources", width: 120, num: true, sort: (a, b) => a.sources - b.sources || a.complete_sources - b.complete_sources, desc: true },
+    { id: "action", label: "", width: 150, num: true, always: true },
+  ], { id: "sources", dir: -1 });
+
   const results = $derived.by(() => {
-    const r = (search?.results ?? []).filter((x) => !hideKnown || !x.known);
-    const by: Record<typeof sort, (a: SearchResult, b: SearchResult) => number> = {
-      sources: (a, b) => b.sources - a.sources || b.complete_sources - a.complete_sources,
-      size: (a, b) => b.size - a.size,
-      name: (a, b) => a.name.localeCompare(b.name),
-    };
-    return r.sort(by[sort]);
+    const words = within.toLowerCase().split(/\s+/).filter(Boolean);
+    return cols.sorted((search?.results ?? []).filter((x) => (!hideKnown || !x.known) && (!onlyComplete || x.complete_sources > 0)
+      && words.every((w) => x.name.toLowerCase().includes(w))));
   });
 
   async function refresh(id: number) {
@@ -45,11 +59,15 @@
   async function run(e?: SubmitEvent) {
     e?.preventDefault();
     if (!text.trim()) return;
-    const mb = parseFloat(minSize);
+    const size = (v: string) => { const n = parseFloat(v.replace(",", ".")); return n > 0 ? Math.round(n * 1024 ** (unit === "GB" ? 3 : 2)) : undefined; };
+    const srcs = parseInt(minSources);
     const r = await act(() => post<{ id: number }>("/searches", {
       text: text.trim(), type: type || undefined, network,
-      min_size: mb > 0 ? Math.round(mb * 1024 * 1024) : undefined,
+      min_size: size(minSize), max_size: size(maxSize),
+      extension: extension.trim().replace(/^\./, "").toLowerCase() || undefined,
+      min_sources: srcs > 0 ? srcs : undefined,
     }));
+    within = "";
     if (r) refresh(r.id);
   }
 
@@ -79,6 +97,23 @@
     r.known = true;
   }
 
+  const link = (r: SearchResult) => `ed2k://|file|${encodeURIComponent(r.name)}|${r.size}|${r.hash}|/`;
+  const known = (r: SearchResult) => app.downloads.find((d) => d.hash.toLowerCase() === r.hash.toLowerCase());
+  function showKnown(r: SearchResult) {
+    const dl = known(r);
+    if (dl) { app.filter = "all"; app.category = null; }
+    go(dl ? "transfers" : "library");
+  }
+  const filtersOn = $derived([minSize, maxSize, extension, minSources].some((v) => v.trim()) || network !== "all");
+
+  function rowMenu(e: MouseEvent, r: SearchResult) {
+    openMenu(e, [
+      r.known ? { label: t(known(r) ? "Show it in Transfers" : "Show it in the Library"), icon: "check", run: () => showKnown(r) }
+        : { label: t("Download"), icon: "down", run: () => download(r) },
+      { label: t("Copy link"), icon: "copy", run: () => copy(link(r)).then(() => toast(t("Link copied")), fail) },
+    ]);
+  }
+
   function meta(r: SearchResult): string {
     const bits = [r.artist, r.album, r.codec, r.bitrate ? `${r.bitrate} kbps` : null,
       r.length ? `${Math.floor(r.length / 60)}:${String(r.length % 60).padStart(2, "0")}` : null];
@@ -97,55 +132,73 @@
         {#each TYPES as [v, l] (v)}<option value={v}>{l}</option>{/each}
       </select>
       <button class="btn primary" type="submit" disabled={!text.trim()}>{t("Search")}</button>
-      <button class="btn ghost" type="button" onclick={() => (showFilters = !showFilters)}>{t(showFilters ? "Fewer options" : "More options")}</button>
+      <button class="btn ghost" type="button" aria-expanded={showFilters} onclick={() => (showFilters = !showFilters)}>{t(showFilters ? "Fewer options" : "More options")}{#if filtersOn && !showFilters}<span class="count">•</span>{/if}</button>
     </form>
     {#if showFilters}
-      <div class="toolbar">
+      <div class="toolbar filters">
         <label class="field"><span>{t("Network")}</span>
           <select class="input" bind:value={network}>{#each NETWORKS as [v, l] (v)}<option value={v}>{l}</option>{/each}</select>
         </label>
-        <label class="field"><span>{t("Minimum size (MB)")}</span><input class="input" type="number" min="0" bind:value={minSize} style="width:140px" /></label>
+        <div class="field"><span id="size-l">{t("Size")}</span>
+          <div class="row" role="group" aria-labelledby="size-l" style="gap:6px;flex-wrap:nowrap">
+            <input class="input" type="number" min="0" step="any" bind:value={minSize} placeholder={t("min.")} aria-label={t("Minimum size")} style="width:90px" />
+            <span class="muted">–</span>
+            <input class="input" type="number" min="0" step="any" bind:value={maxSize} placeholder={t("max.")} aria-label={t("Maximum size")} style="width:90px" />
+            <select class="input" bind:value={unit} aria-label={t("Size unit")} style="width:auto"><option>MB</option><option>GB</option></select>
+          </div>
+        </div>
+        <label class="field"><span>{t("Extension")}</span><input class="input" bind:value={extension} placeholder="mkv, iso, flac…" style="width:130px" autocomplete="off" /></label>
+        <label class="field"><span>{t("At least this many sources")}</span><input class="input" type="number" min="0" bind:value={minSources} style="width:110px" /></label>
+        {#if filtersOn}<button class="btn ghost" type="button" style="align-self:end" onclick={() => { minSize = maxSize = extension = minSources = ""; network = "all"; }}>{t("Clear filters")}</button>{/if}
       </div>
     {/if}
 
     {#if search}
       <div class="toolbar">
         <span class="muted">
-          {t(search.results.length === 1 ? "1 result for “{text}”" : "{n} results for “{text}”", { n: search.results.length, text: search.text })}{search.running ? ` · ${t("still searching…")}` : ""}
+          {t(search.results.length === 1 ? "1 result for “{text}”" : "{n} results for “{text}”", { n: search.results.length.toLocaleString(lang), text: search.text })}{#if results.length !== search.results.length}{" · "}{t("{n} shown", { n: results.length.toLocaleString(lang) })}{/if}{search.running ? ` · ${t("still searching…")}` : ""}
         </span>
         <span style="flex:1"></span>
+        <label class="filter">
+          <Icon name="search" /><span class="sr-only">{t("Filter results")}</span>
+          <input bind:value={within} placeholder={t("Filter results")} autocomplete="off" />
+        </label>
+        <label class="row muted" style="font-size:13px;gap:6px"><input type="checkbox" bind:checked={onlyComplete} />{t("Only with complete sources")}</label>
         <label class="row muted" style="font-size:13px;gap:6px"><input type="checkbox" bind:checked={hideKnown} />{t("Hide files I have")}</label>
-        <select class="input" bind:value={sort} aria-label={t("Sort by")}>
-          <option value="sources">{t("Most sources")}</option><option value="size">{t("Largest")}</option><option value="name">{t("Name")}</option>
-        </select>
         {#if search.more}<button class="btn" onclick={more}>{t("More results")}</button>{/if}
       </div>
       {#if results.length === 0}
         <div class="table empty">
           {#if search.running}<h3>{t("Searching…")}</h3><p>{t("Results appear as servers and Kad nodes answer.")}</p>
+          {:else if search.results.length}<h3>{t("Nothing matches the filters")}</h3><p>{t("Clear the filter box or the checkboxes above to see all results.")}</p>
           {:else}<h3>{t("No results")}</h3><p>{t("Try fewer or different words, or another file type.")}</p>{/if}
         </div>
       {:else}
-        <div class="table"><table>
-          <thead><tr><th>{t("Name")}</th><th class="num">{t("Size")}</th><th class="num">{t("Sources")}</th><th></th></tr></thead>
+        <div class="table"><table class="list" style:min-width="{cols.minWidth}px">
+          <ColumnHead {cols} />
           <tbody>
             {#each results as r (r.hash)}
-              {@const [cls, label] = ftype(r.name)}
-              <tr>
-                <td class="fill"><div class="name"><span class="ftype {cls}">{label}</span><div>
-                  <div class="t" title={r.name}>{r.name}</div>
-                  {#if meta(r)}<div class="sub">{meta(r)}</div>{/if}
-                </div></div></td>
-                <td class="num">{bytes(r.size)}</td>
-                <td class="num"><div class="stack"><span>{r.sources.toLocaleString(lang)}</span>{#if r.complete_sources}<small>{r.complete_sources === 1 ? t("1 complete") : t("{n} complete", { n: r.complete_sources.toLocaleString(lang) })}</small>{/if}</div></td>
-                <td class="num">
-                  {#if r.known}
-                    {@const dl = app.downloads.find((d) => d.hash.toLowerCase() === r.hash.toLowerCase())}
-                    <button class="btn small ghost have" title={t(dl ? "Show it in Transfers" : "Show it in the Library")}
-                      onclick={() => { if (dl) { app.filter = "all"; app.category = null; } go(dl ? "transfers" : "library"); }}>
-                      <Icon name="check" />{t(dl ? (dl.status === "complete" ? "Downloaded" : "Downloading") : "In your library")}</button>
-                  {:else}<button class="btn small primary" onclick={() => download(r)}>{t("Download")}</button>{/if}
-                </td>
+              <tr oncontextmenu={(e) => rowMenu(e, r)} ondblclick={() => (r.known ? showKnown(r) : download(r))}>
+                {#each cols.visible as c (c.id)}
+                  <td class={cols.cls(c)}>
+                    {#if c.id === "name"}
+                      {@const [cls, label] = ftype(r.name)}
+                      <div class="name"><span class="ftype {cls}">{label}</span><div>
+                        <div class="t" title={r.name}>{r.name}</div>
+                        {#if meta(r)}<div class="sub">{meta(r)}</div>{/if}
+                      </div></div>
+                    {:else if c.id === "type"}{r.file_type ? t(TYPES.find(([v]) => v.toLowerCase() === r.file_type.toLowerCase())?.[1] ?? r.file_type) : "–"}
+                    {:else if c.id === "size"}{bytes(r.size)}
+                    {:else if c.id === "sources"}<div class="stack"><span>{r.sources.toLocaleString(lang)}</span>{#if r.complete_sources}<small>{r.complete_sources === 1 ? t("1 complete") : t("{n} complete", { n: r.complete_sources.toLocaleString(lang) })}</small>{/if}</div>
+                    {:else if c.id === "action"}
+                      {#if r.known}
+                        {@const dl = known(r)}
+                        <button class="btn small ghost have" title={t(dl ? "Show it in Transfers" : "Show it in the Library")} onclick={() => showKnown(r)}>
+                          <Icon name="check" />{t(dl ? (dl.status === "complete" ? "Downloaded" : "Downloading") : "In your library")}</button>
+                      {:else}<button class="btn small primary" onclick={() => download(r)}>{t("Download")}</button>{/if}
+                    {/if}
+                  </td>
+                {/each}
               </tr>
             {/each}
           </tbody>

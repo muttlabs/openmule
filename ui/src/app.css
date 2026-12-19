@@ -377,8 +377,6 @@ table.list.mini th { position: static; }
 table.list td small { margin-left: 4px; }
 @media (max-width: 860px) {
   .filter { width: 140px; }
-  table.list th:first-child { width: 60% !important; }
-  table.list th.st { width: 40% !important; }
   .inspector { position: fixed; inset: 0; max-height: none; z-index: 30; background: var(--surface); }
   .keys { display: none !important; }
 }
@@ -431,3 +429,37 @@ table.list .status { max-width: none; display: inline; }
 .btn.have { color: var(--ed2k); }
 .pick { display: flex; gap: 8px; min-width: 0; }
 .pick > .input { flex: 1; min-width: 0; }
+
+/* ---------- context menu ---------- */
+.ctxmenu { position: fixed; z-index: 100; min-width: 200px; max-width: 320px; padding: 5px; border-radius: 10px;
+  background: var(--surface); border: 1px solid var(--line); box-shadow: 0 10px 30px rgba(0,0,0,.18), 0 2px 6px rgba(0,0,0,.08);
+  font-size: 13px; outline: none; }
+.ctxmenu button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 5px 10px 5px 6px; border: 0; border-radius: 6px;
+  background: none; color: var(--ink); font: inherit; text-align: left; cursor: default; white-space: nowrap; }
+.ctxmenu button:hover:not(:disabled), .ctxmenu button:focus-visible { background: var(--ed2k); color: #fff; outline: none; }
+.ctxmenu button:disabled { color: var(--muted); }
+.ctxmenu button.danger { color: var(--bad); }
+.ctxmenu button.danger:hover, .ctxmenu button.danger:focus-visible { background: var(--bad); color: #fff; }
+.ctxmenu .ic { width: 16px; display: grid; place-items: center; flex: none; }
+.ctxmenu .ic svg { width: 14px; height: 14px; stroke: currentColor; fill: none; stroke-width: 2; }
+.ctxmenu .sep { height: 1px; background: var(--line); margin: 4px 6px; }
+.ctxmenu .hd { padding: 6px 10px 3px 30px; font-size: 11.5px; font-weight: 600; color: var(--muted); }
+
+/* ---------- configurable columns ---------- */
+table.list th { user-select: none; }
+table.list th .th-sort { all: unset; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+table.list th .th-sort:focus-visible { outline: 2px solid var(--ed2k); outline-offset: 2px; border-radius: 3px; }
+table.list th[aria-sort="ascending"], table.list th[aria-sort="descending"] { color: var(--ink); }
+table.list th .arrow { font-size: 8px; color: var(--ed2k); }
+table.list th .grip { position: absolute; top: 0; right: 0; width: 8px; height: 100%; cursor: col-resize; }
+table.list th .grip::after { content: ""; position: absolute; right: 3px; top: 28%; height: 44%; width: 1px; background: var(--line); }
+table.list th:hover .grip::after, table.list th .grip:hover::after { background: var(--muted); }
+table.list th.drop { box-shadow: inset 2px 0 0 var(--ed2k); }
+.table table.list { border-collapse: separate; }
+.table table.list td { padding: 8px 12px; border-bottom: 0; }
+
+/* A count next to a tab's label. */
+.seg .count { margin-left: 6px; padding: 0 6px; border-radius: 9px; font-size: 11px; font-variant-numeric: tabular-nums;
+  background: color-mix(in srgb, var(--ink) 9%, transparent); color: var(--muted); }
+.seg button[aria-selected="true"] .count { background: var(--ed2k-soft); color: var(--ed2k); }
+@media (max-width: 860px) { table.list { min-width: 0 !important; } table.list th.col-status { width: 40% !important; } }

@@ -7,6 +7,10 @@
   import Icon from "../lib/Icon.svelte";
   import Notes from "../lib/Notes.svelte";
   import Priority from "../lib/Priority.svelte";
+  import ColumnHead from "../lib/ColumnHead.svelte";
+  import { byNum, byText, Columns } from "../lib/columns.svelte";
+  import { openMenu, type MenuItem } from "../lib/menu.svelte";
+  import { local, openPath, reveal } from "../lib/desktop";
 
   let files = $state<SharedFile[]>([]);
   let filter = $state("");
@@ -14,9 +18,29 @@
   let selected = $state<string | null>(null);
   const detail = $derived(files.find((f) => f.hash === selected) ?? null);
 
-  const shown = $derived(
-    files.filter((f) => f.name.toLowerCase().includes(filter.toLowerCase())).sort((a, b) => b.uploaded - a.uploaded || a.name.localeCompare(b.name)),
-  );
+  const PRIO_RANK = { very_low: 0, low: 1, normal: 2, high: 3, very_high: 4, auto: 2 };
+  const PRIO = { very_low: "Very low", low: "Low", normal: "Normal", high: "High", very_high: "Release", auto: "Auto" };
+  const cols = new Columns<SharedFile>("library", [
+    { id: "name", label: "Name", always: true, sort: byText((f) => f.name) },
+    { id: "size", label: "Size", width: 100, num: true, sort: byNum((f) => f.size), desc: true },
+    { id: "requests", label: "Requests", width: 150, num: true, hide: "sm", sort: byNum((f) => f.requests), desc: true },
+    { id: "uploaded", label: "Uploaded", width: 110, num: true, sort: byNum((f) => f.uploaded), desc: true },
+    { id: "priority", label: "Priority", width: 110, hide: "md", off: true, sort: byNum((f) => PRIO_RANK[f.priority_now]), desc: true },
+    { id: "rating", label: "Rating", width: 90, hide: "md", off: true, sort: byNum((f) => f.rating), desc: true },
+    { id: "folder", label: "Folder", width: 220, hide: "md", off: true, sort: byText((f) => f.path) },
+  ], { id: "uploaded", dir: -1 });
+  const shown = $derived(cols.sorted(files.filter((f) => f.name.toLowerCase().includes(filter.toLowerCase()))));
+  const dirOf = (p: string) => p.replace(/[\\/][^\\/]*$/, "");
+
+  const desk = (f: () => unknown) => () => Promise.resolve().then(f).catch(fail);
+  function rowMenu(e: MouseEvent, f: SharedFile) {
+    selected = f.hash;
+    const items: MenuItem[] = [];
+    if (local) items.push({ label: t("Open"), icon: "open", run: desk(() => openPath(f.path)) },
+      { label: t("Show in folder"), icon: "folder", run: desk(() => reveal(f.path)) });
+    items.push({ label: t("Copy link"), icon: "copy", run: () => copyLink(f) });
+    openMenu(e, items);
+  }
   const total = $derived(files.reduce((n, f) => n + f.size, 0));
 
   async function load() {
@@ -68,17 +92,25 @@
     {#if loaded && files.length === 0}
       <div class="table empty"><h3>{t("You are not sharing anything yet")}</h3><p>{t("Add a folder in Settings → Sharing. Sharing earns you credits, so others let you download sooner.")}</p></div>
     {:else}
-      <div class="table"><table>
-        <thead><tr><th>{t("Name")}</th><th class="num">{t("Size")}</th><th class="num hide-sm">{t("Requests")}</th><th class="num">{t("Uploaded")}</th><th></th></tr></thead>
+      <div class="table"><table class="list" style:min-width="{cols.minWidth}px">
+        <ColumnHead {cols} />
         <tbody>
           {#each shown as f (f.hash)}
-            {@const [cls, label] = ftype(f.name)}
-            <tr class="click" class:sel={selected === f.hash} onclick={() => (selected = f.hash)}>
-              <td class="fill"><div class="name"><span class="ftype {cls}">{label}</span><div><div class="t" title={f.name}>{f.name}</div>{#if f.rating || f.comment}<div class="sub" style="color:var(--queued)">{"★".repeat(f.rating)}{#if f.comment}<span class="muted"> {f.comment}</span>{/if}</div>{/if}</div></div></td>
-              <td class="num">{bytes(f.size)}</td>
-              <td class="num hide-sm">{f.requests} <span class="muted">/ {t("{n} accepted", { n: f.accepted })}</span></td>
-              <td class="num">{f.uploaded ? bytes(f.uploaded) : "–"}</td>
-              <td class="num"><button class="btn small ghost" onclick={(e) => { e.stopPropagation(); copyLink(f); }}>{t("Copy link")}</button></td>
+            <tr class:sel={selected === f.hash} onclick={() => (selected = f.hash)} oncontextmenu={(e) => rowMenu(e, f)}
+              ondblclick={() => local && openPath(f.path).catch(fail)}>
+              {#each cols.visible as c (c.id)}
+                <td class={cols.cls(c)}>
+                  {#if c.id === "name"}
+                    {@const [cls, label] = ftype(f.name)}
+                    <div class="name"><span class="ftype {cls}">{label}</span><div><div class="t" title={f.name}>{f.name}</div>{#if f.comment}<div class="sub muted">{f.comment}</div>{/if}</div></div>
+                  {:else if c.id === "size"}{bytes(f.size)}
+                  {:else if c.id === "requests"}{f.requests.toLocaleString(lang)} <span class="muted">/ {t("{n} accepted", { n: f.accepted.toLocaleString(lang) })}</span>
+                  {:else if c.id === "uploaded"}{f.uploaded ? bytes(f.uploaded) : "–"}
+                  {:else if c.id === "priority"}{t(PRIO[f.priority_now])}{#if f.priority === "auto"} <small class="muted">{t("auto")}</small>{/if}
+                  {:else if c.id === "rating"}{#if f.rating}<span style="color:var(--queued)">{"★".repeat(f.rating)}</span>{:else}<span class="muted">–</span>{/if}
+                  {:else if c.id === "folder"}<span class="muted" title={f.path}>{dirOf(f.path)}</span>{/if}
+                </td>
+              {/each}
             </tr>
           {/each}
         </tbody>
