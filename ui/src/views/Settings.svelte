@@ -88,6 +88,7 @@
               </select></label>
           </div>
           <Switch bind:checked={cfg.auto_connect} label="Connect on start" hint="Log in to an eD2K server and join Kad when openmule starts." />
+          <Switch bind:checked={cfg.check_updates} label="Tell me when a new version is out" hint="Checks openmule's release page once a day. Nothing is installed without you." />
           <div class="row"><button type="button" class="btn" onclick={() => (importing = true)}>{t("Import from eMule or aMule…")}</button>
             <small>Credits, servers, hashed files, shared folders and unfinished downloads.</small></div>
         </div>

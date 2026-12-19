@@ -18,6 +18,7 @@ export default {
   "Custom limits": "Límites personalizados",
   "Using “{name}”": "Usando «{name}»",
   "Daemon unreachable": "openmule no responde",
+  "openmule {v} is out": "Ya está openmule {v}",
   "{n} files shared": "{n} archivos compartidos",
   "1 file shared": "1 archivo compartido",
   "eD2K High ID": "eD2K ID alta",

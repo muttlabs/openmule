@@ -113,6 +113,7 @@
         <div class="meter"><span class="dir up">↑</span><strong>{rate(s?.upload_rate ?? 0)}</strong><small>{s ? (s.shared_files === 1 ? t("1 file shared") : t("{n} files shared", { n: s.shared_files })) : "…"}</small></div>
         <div class="netstate">
           {#if app.offline}<span class="pill warn">{t("Daemon unreachable")}</span>{/if}
+          {#if s?.update}<a class="pill kad" href={s.update.url} target="_blank" rel="noopener">{t("openmule {v} is out", { v: s.update.version })}</a>{/if}
           {#if ed2k}<span class="pill" class:ed2k={s?.server?.high_id} class:warn={!s?.server?.high_id}>{ed2k}</span>{/if}
           {#if kad}<span class="pill" class:kad={s?.kad.connected && !s?.kad.firewalled} class:warn={!s?.kad.connected || s?.kad.firewalled}>{kad}</span>{/if}
         </div>

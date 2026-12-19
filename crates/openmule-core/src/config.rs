@@ -54,6 +54,8 @@ pub struct Config {
     pub profiles: Vec<Profile>,
     /// Extra API tokens with limited rights, e.g. read-only for a dashboard.
     pub api_tokens: Vec<ApiToken>,
+    /// Look for a new release once a day (reads GitHub's release list; nothing is installed).
+    pub check_updates: bool,
     /// The first-run assistant was completed or skipped. Config files written
     /// before it existed count as done.
     #[serde(default = "yes")]
@@ -145,6 +147,7 @@ impl Default for Config {
             categories: Vec::new(),
             api_tokens: Vec::new(),
             profiles: Vec::new(),
+            check_updates: true,
             setup_done: false,
         }
     }

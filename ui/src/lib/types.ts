@@ -11,6 +11,7 @@ export interface Status {
   server: ConnectedServer | null; server_connecting: boolean; kad: KadStatus;
   download_rate: number; upload_rate: number; downloaded_total: number; uploaded_total: number;
   shared_files: number; downloads: number; connections: number; issues: Issue[];
+  update: { version: string; url: string } | null;
 }
 export type DlStatus = "downloading" | "paused" | "completing" | "complete" | "error";
 export type SourceState = "idle" | "connecting" | "asking" | "queued" | "downloading" | "no_needed_parts" | "failed";
@@ -48,7 +49,7 @@ export interface Config {
   shared_dirs: string[]; max_upload_kbps: number; max_download_kbps: number; upload_slots: number;
   max_connections: number; obfuscation: boolean; auto_connect: boolean; kad: boolean; upnp: boolean;
   server_met_url: string; nodes_dat_url: string; api_bind: string; api_token: string; web_dir: string; proxy: string; bind_address: string;
-  categories: Category[]; setup_done: boolean; profiles: Profile[];
+  categories: Category[]; setup_done: boolean; profiles: Profile[]; check_updates: boolean;
 }
 export interface Profile { name: string; max_upload_kbps: number; max_download_kbps: number; upload_slots: number; max_connections: number }
 export interface Category { name: string; incoming_dir: string }

@@ -20,6 +20,7 @@ pub mod reask;
 pub mod server;
 pub mod server_udp;
 pub mod sui;
+pub mod update;
 pub mod upload;
 pub mod util;
 
@@ -264,6 +265,7 @@ pub struct StatusView {
     pub downloads: usize,
     pub connections: usize,
     pub issues: Vec<Issue>,
+    pub update: Option<update::UpdateInfo>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -399,6 +401,8 @@ pub struct State {
     pub direct_callbacks: HashMap<Ipv4Addr, Instant>,
     /// Clients that sent corrupt data, until when (the corruption black box).
     pub banned: HashMap<Ipv4Addr, Instant>,
+    /// A newer release, if the last update check found one.
+    pub update: Option<update::UpdateInfo>,
 }
 
 impl State {
@@ -660,6 +664,7 @@ impl Engine {
                 buddy: None,
                 direct_callbacks: HashMap::new(),
                 banned: HashMap::new(),
+                update: None,
                 port_mapped: None,
             }),
             events,
@@ -684,6 +689,7 @@ impl Engine {
         tokio::spawn(server_udp::run(e.clone(), server_udp_rx));
         tokio::spawn(kad::run(e.clone(), udp, kad_rx));
         tokio::spawn(e.clone().tick_loop());
+        tokio::spawn(update::run(e.clone()));
         tokio::spawn(e.clone().rescan());
         if e.cfg().upnp {
             tokio::spawn(nat::map_ports(e.clone()));
@@ -857,6 +863,7 @@ impl Engine {
             downloads: st.downloads.len(),
             connections: st.sessions.len(),
             issues,
+            update: st.update.clone(),
         }
     }
 
