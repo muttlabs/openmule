@@ -3,9 +3,9 @@
 //! panicking or allocating without bound. Deterministic, so failures reproduce.
 //! `OPENMULE_FUZZ_ROUNDS` raises the default round count for longer runs.
 
-use openmule_kad::packet::{self as kp, KadMsg};
 use openmule_kad::KadId;
 use openmule_kad::nodes_dat::Contact;
+use openmule_kad::packet::{self as kp, KadMsg};
 use openmule_proto::msg::{self, PeerHello, RequestParts, SendingPart, ServerMsg};
 use openmule_proto::packet::Packet;
 use openmule_proto::{Md4Hash, crypt};

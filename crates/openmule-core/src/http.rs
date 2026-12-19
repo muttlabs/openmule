@@ -5,8 +5,8 @@ use std::io;
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio_rustls::rustls;
 use tokio::time::timeout;
+use tokio_rustls::rustls;
 
 const MAX_BODY: usize = 64 << 20;
 
@@ -172,7 +172,7 @@ fn tls_connector() -> tokio_rustls::TlsConnector {
             .with_safe_default_protocol_versions()
             .expect("ring supports the default TLS versions")
             .with_root_certificates(roots)
-                .with_no_client_auth(),
+            .with_no_client_auth(),
         )
     });
     tokio_rustls::TlsConnector::from(config.clone())

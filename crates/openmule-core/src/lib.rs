@@ -15,6 +15,7 @@ pub mod peer;
 pub mod proxy;
 pub mod reask;
 pub mod server;
+pub mod server_udp;
 pub mod sui;
 pub mod upload;
 pub mod util;
@@ -179,6 +180,9 @@ pub struct ServerInfo {
     pub failures: u32,
     pub users: u32,
     pub files: u32,
+    /// Pending UDP status ping, and when we last sent one.
+    pub challenge: u32,
+    pub last_ping: Option<Instant>,
 }
 
 impl ServerInfo {
@@ -419,6 +423,7 @@ pub struct Inner {
     pub st: Mutex<State>,
     pub events: broadcast::Sender<Event>,
     pub server_tx: mpsc::UnboundedSender<server::Cmd>,
+    pub server_udp_tx: mpsc::UnboundedSender<server_udp::Cmd>,
     pub kad_tx: mpsc::UnboundedSender<kad::Cmd>,
     pub up_limit: Limiter,
     pub down_limit: Limiter,
@@ -478,6 +483,8 @@ impl Engine {
                 failures: 0,
                 users: 0,
                 files: 0,
+                challenge: 0,
+                last_ping: None,
             })
             .collect();
         let known = std::fs::read(cfg.data_dir.join("known.met"))
@@ -520,6 +527,7 @@ impl Engine {
 
         let (events, _) = broadcast::channel(1024);
         let (server_tx, server_rx) = mpsc::unbounded_channel();
+        let (server_udp_tx, server_udp_rx) = mpsc::unbounded_channel();
         let (kad_tx, kad_rx) = mpsc::unbounded_channel();
         let (shutdown, _) = watch::channel(false);
         let identity = match sui::Identity::load(&cfg.data_dir) {
@@ -566,6 +574,7 @@ impl Engine {
             }),
             events,
             server_tx,
+            server_udp_tx,
             kad_tx,
             shutdown,
             tcp_port,
@@ -582,6 +591,7 @@ impl Engine {
 
         tokio::spawn(peer::listen(e.clone(), listener));
         tokio::spawn(server::run(e.clone(), server_rx));
+        tokio::spawn(server_udp::run(e.clone(), server_udp_rx));
         tokio::spawn(kad::run(e.clone(), udp, kad_rx));
         tokio::spawn(e.clone().tick_loop());
         tokio::spawn(e.clone().rescan());
@@ -799,6 +809,8 @@ impl Engine {
             failures: 0,
             users: 0,
             files: 0,
+            challenge: 0,
+            last_ping: None,
         });
         true
     }
@@ -851,13 +863,15 @@ impl Engine {
         if query.text.trim().is_empty() {
             return Err("type something to search for".into());
         }
-        let (id, server_ok, kad_ok) = {
+        let (id, server_ok, kad_ok, global_ok) = {
             let mut st = self.state();
             let id = st.next_search;
             st.next_search += 1;
             let server_ok = st.server.is_some() && network != Network::Kad;
+            // The other known servers are asked over UDP, connected or not.
+            let global_ok = st.servers.len() > usize::from(server_ok) && network != Network::Kad;
             let kad_ok = st.kad.connected && network != Network::Server;
-            if !server_ok && !kad_ok {
+            if !server_ok && !kad_ok && !global_ok {
                 return Err("not connected: connect to a server or wait for Kad".into());
             }
             st.searches.insert(
@@ -867,15 +881,20 @@ impl Engine {
                     network,
                     results: Vec::new(),
                     running: true,
-                    pending: u8::from(server_ok) + u8::from(kad_ok),
+                    pending: u8::from(server_ok) + u8::from(kad_ok) + u8::from(global_ok),
                     more: false,
                     started: Instant::now(),
                 },
             );
-            (id, server_ok, kad_ok)
+            (id, server_ok, kad_ok, global_ok)
         };
         if server_ok {
             let _ = self.server_tx.send(server::Cmd::Search(id, query.clone()));
+        }
+        if global_ok {
+            let _ = self
+                .server_udp_tx
+                .send(server_udp::Cmd::Search(id, query.clone()));
         }
         if kad_ok {
             let _ = self.kad_tx.send(kad::Cmd::Search(id, query));

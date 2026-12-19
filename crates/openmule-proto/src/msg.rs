@@ -6,7 +6,7 @@
 use std::net::Ipv4Addr;
 
 use crate::io::{Reader, Writer};
-use crate::opcodes::{client, emule, ft, proto, server};
+use crate::opcodes::{client, emule, ft, proto, server, server_udp};
 use crate::packet::Packet;
 use crate::tag::{self, Form, Tag, TagValue};
 use crate::{Error, Md4Hash, OLD_MAX_FILE_SIZE, PARTSIZE, Result};
@@ -40,6 +40,16 @@ pub mod srvflag {
     pub const NEWTAGS: u32 = 0x0008;
     pub const UNICODE: u32 = 0x0010;
     pub const LARGEFILES: u32 = 0x0100;
+    pub const TCPOBFUSCATION: u32 = 0x0400;
+}
+
+/// Server UDP flags from `OP_GLOBSERVSTATRES` (`SRV_UDPFLG_*`).
+pub mod udpflag {
+    pub const EXT_GETSOURCES: u32 = 0x0001;
+    pub const EXT_GETFILES: u32 = 0x0002;
+    pub const EXT_GETSOURCES2: u32 = 0x0020;
+    pub const LARGEFILES: u32 = 0x0100;
+    pub const UDPOBFUSCATION: u32 = 0x0200;
     pub const TCPOBFUSCATION: u32 = 0x0400;
 }
 
@@ -596,6 +606,119 @@ pub fn search_request(q: &SearchQuery, large_ok: bool) -> Packet {
     )
 }
 
+// ---------------------------------------------------------------- server UDP
+
+/// `OP_GLOBSERVSTATREQ`: ping a server's UDP port (TCP port + 4).
+pub fn server_status_request(challenge: u32) -> Packet {
+    Packet::new(
+        proto::EDONKEY,
+        server_udp::GLOBSERVSTATREQ,
+        challenge.to_le_bytes().to_vec(),
+    )
+}
+
+/// `OP_GLOBSERVSTATRES`; later fields are only sent by newer servers.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ServerStatus {
+    pub challenge: u32,
+    pub users: u32,
+    pub files: u32,
+    pub max_users: u32,
+    pub udp_flags: u32,
+    pub low_id_users: u32,
+    pub udp_obfuscation_port: u16,
+    pub tcp_obfuscation_port: u16,
+    pub udp_key: u32,
+}
+
+impl ServerStatus {
+    pub fn decode(payload: &[u8]) -> Result<Self> {
+        let mut r = Reader::new(payload);
+        let mut st = ServerStatus {
+            challenge: r.u32()?,
+            users: r.u32()?,
+            files: r.u32()?,
+            ..Default::default()
+        };
+        st.max_users = r.u32().unwrap_or(0);
+        let _soft_hard_files = (r.u32().unwrap_or(0), r.u32().unwrap_or(0));
+        st.udp_flags = r.u32().unwrap_or(0);
+        st.low_id_users = r.u32().unwrap_or(0);
+        st.udp_obfuscation_port = r.u16().unwrap_or(0);
+        st.tcp_obfuscation_port = r.u16().unwrap_or(0);
+        st.udp_key = r.u32().unwrap_or(0);
+        Ok(st)
+    }
+}
+
+/// `OP_GLOBSEARCHREQ`/`REQ2` for another server's UDP port.
+pub fn global_search_request(q: &SearchQuery, udp_flags: u32) -> Packet {
+    let op = if udp_flags & udpflag::EXT_GETFILES != 0 {
+        server_udp::GLOBSEARCHREQ2
+    } else {
+        server_udp::GLOBSEARCHREQ
+    };
+    let large = udp_flags & udpflag::LARGEFILES != 0;
+    Packet::new(proto::EDONKEY, op, q.encode_expr(large))
+}
+
+/// Splits datagrams that pack several answers, each after the first prefixed by
+/// the protocol byte and `opcode` again (as servers send them).
+fn each_record<T>(
+    payload: &[u8],
+    opcode: u8,
+    mut read: impl FnMut(&mut Reader<'_>) -> Result<T>,
+) -> Result<Vec<T>> {
+    let mut r = Reader::new(payload);
+    let mut out = Vec::new();
+    loop {
+        out.push(read(&mut r)?);
+        if !r.rest().starts_with(&[proto::EDONKEY, opcode]) {
+            return Ok(out);
+        }
+        r.skip(2)?;
+    }
+}
+
+/// `OP_GLOBSEARCHRES`: one or more results.
+pub fn decode_global_results(payload: &[u8]) -> Result<Vec<FileEntry>> {
+    each_record(payload, server_udp::GLOBSEARCHRES, FileEntry::read)
+}
+
+/// `OP_GLOBGETSOURCES2` (hash + size, 64-bit sizes as 0 + u64) or the old
+/// hash-only `OP_GLOBGETSOURCES`.
+pub fn global_sources_request(files: &[(Md4Hash, u64)], udp_flags: u32) -> Packet {
+    let mut w = Writer::new();
+    let v2 = udp_flags & udpflag::EXT_GETSOURCES2 != 0;
+    for (hash, size) in files {
+        w.bytes(&hash.0);
+        if v2 {
+            match u32::try_from(*size) {
+                Ok(s) => w.u32(s),
+                Err(_) => w.u32(0).u64(*size),
+            };
+        }
+    }
+    let op = if v2 {
+        server_udp::GLOBGETSOURCES2
+    } else {
+        server_udp::GLOBGETSOURCES
+    };
+    Packet::new(proto::EDONKEY, op, w.into_inner())
+}
+
+/// `OP_GLOBFOUNDSOURCES`: per file, its hash and up to 255 (ID, port) sources.
+pub fn decode_global_sources(payload: &[u8]) -> Result<Vec<(Md4Hash, Vec<SourceAddr>)>> {
+    each_record(payload, server_udp::GLOBFOUNDSOURCES, |r| {
+        let hash = Md4Hash(r.array()?);
+        let n = r.u8()?;
+        let sources = (0..n)
+            .map(|_| Ok(SourceAddr::new(r.u32()?, r.u16()?)))
+            .collect::<Result<_>>()?;
+        Ok((hash, sources))
+    })
+}
+
 /// `OP_CALLBACKREQUEST` asking the server to make a LowID client connect to us.
 pub fn callback_request(low_id: u32) -> Packet {
     Packet::new(
@@ -816,6 +939,31 @@ pub fn request_sources2(hash: &Md4Hash) -> Packet {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn server_udp_answers() {
+        // Two files packed in one OP_GLOBFOUNDSOURCES datagram.
+        let (a, b) = (Md4Hash([1; 16]), Md4Hash([2; 16]));
+        let mut d = a.0.to_vec();
+        d.extend_from_slice(&[1, 4, 3, 2, 1, 0x36, 0x12]);
+        d.extend_from_slice(&[proto::EDONKEY, server_udp::GLOBFOUNDSOURCES]);
+        d.extend_from_slice(&b.0);
+        d.push(0);
+        let got = decode_global_sources(&d).unwrap();
+        assert_eq!(got.len(), 2);
+        assert_eq!((got[0].0, got[0].1[0].port, got[1].1.len()), (a, 0x1236, 0));
+        // Old servers stop after users/files; new ones add flags and obfuscation ports.
+        let mut st = 0x55AA_1234u32.to_le_bytes().to_vec();
+        st.extend_from_slice(&[10, 0, 0, 0, 20, 0, 0, 0]);
+        assert_eq!(ServerStatus::decode(&st).unwrap().files, 20);
+        st.extend_from_slice(&[0; 12]);
+        st.extend_from_slice(&udpflag::TCPOBFUSCATION.to_le_bytes());
+        st.extend_from_slice(&[0, 0, 0, 0, 0x10, 0x27, 0x11, 0x27, 9, 0, 0, 0]);
+        let full = ServerStatus::decode(&st).unwrap();
+        assert_eq!((full.tcp_obfuscation_port, full.udp_key), (0x2711, 9));
+        let req = global_sources_request(&[(a, 5), (b, 1 << 33)], udpflag::EXT_GETSOURCES2);
+        assert_eq!(req.payload.len(), 20 + 28);
+    }
+
     use super::*;
 
     fn me() -> HelloInfo {

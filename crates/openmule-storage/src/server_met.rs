@@ -43,6 +43,18 @@ impl ServerEntry {
     pub fn fail_count(&self) -> u64 {
         self.tag(st::FAIL).and_then(Tag::as_u64).unwrap_or(0)
     }
+    /// A numeric tag (UDP flags, obfuscation ports, ...), 0 when absent.
+    pub fn number(&self, id: u8) -> u64 {
+        self.tag(id).and_then(Tag::as_u64).unwrap_or(0)
+    }
+    /// Sets a numeric tag; 0 removes it.
+    pub fn set_number(&mut self, id: u8, v: u32) {
+        self.tags.retain(|t| t.id_of() != Some(id));
+        if v != 0 {
+            self.tags
+                .push(Tag::id(id, openmule_proto::tag::TagValue::U32(v)));
+        }
+    }
 }
 
 pub fn parse(data: &[u8]) -> Result<Vec<ServerEntry>> {
