@@ -40,6 +40,7 @@ pub mod srvflag {
     pub const NEWTAGS: u32 = 0x0008;
     pub const UNICODE: u32 = 0x0010;
     pub const LARGEFILES: u32 = 0x0100;
+    pub const TCPOBFUSCATION: u32 = 0x0400;
 }
 
 /// eD2K protocol version sent in hellos and logins.
@@ -265,7 +266,13 @@ pub fn login_request(h: &HelloInfo) -> Packet {
         Tag::id(ct::VERSION, TagValue::U32(EDONKEY_VERSION)),
         Tag::id(
             ct::SERVER_FLAGS,
-            TagValue::U32(srvcap::ZLIB | srvcap::NEWTAGS | srvcap::LARGEFILES | srvcap::UNICODE),
+            TagValue::U32(
+                srvcap::ZLIB
+                    | srvcap::NEWTAGS
+                    | srvcap::LARGEFILES
+                    | srvcap::UNICODE
+                    | srvcap::SUPPORTCRYPT,
+            ),
         ),
         Tag::id(
             ct::EMULE_VERSION,
@@ -425,8 +432,8 @@ impl SearchQuery {
     }
 }
 
-/// `OP_GETSOURCES` for one file.
-pub fn get_sources(hash: &Md4Hash, size: u64) -> Packet {
+/// `OP_GETSOURCES` for one file; `obfu` asks for `FOUNDSOURCES_OBFU` (user hashes, crypt flags).
+pub fn get_sources(hash: &Md4Hash, size: u64, obfu: bool) -> Packet {
     let mut w = Writer::new();
     w.bytes(&hash.0);
     if size > OLD_MAX_FILE_SIZE {
@@ -434,7 +441,12 @@ pub fn get_sources(hash: &Md4Hash, size: u64) -> Packet {
     } else {
         w.u32(size as u32);
     }
-    Packet::new(proto::EDONKEY, server::GETSOURCES, w.into_inner())
+    let op = if obfu {
+        server::GETSOURCES_OBFU
+    } else {
+        server::GETSOURCES
+    };
+    Packet::new(proto::EDONKEY, op, w.into_inner())
 }
 
 /// A download source as reported by a server or peer.
@@ -442,6 +454,21 @@ pub fn get_sources(hash: &Md4Hash, size: u64) -> Packet {
 pub struct SourceAddr {
     pub client_id: u32,
     pub port: u16,
+    /// Needed to open an obfuscated connection to the source.
+    pub user_hash: Option<Md4Hash>,
+    /// eMule crypt options: bit 0 supported, bit 1 requested, bit 2 required.
+    pub crypt: u8,
+}
+
+impl SourceAddr {
+    pub fn new(client_id: u32, port: u16) -> Self {
+        Self {
+            client_id,
+            port,
+            user_hash: None,
+            crypt: 0,
+        }
+    }
 }
 
 /// Messages a server sends over TCP.
@@ -528,12 +555,13 @@ impl ServerMsg {
                 let n = r.u8()?;
                 let mut sources = Vec::with_capacity(n as usize);
                 for _ in 0..n {
-                    let s = SourceAddr {
-                        client_id: r.u32()?,
-                        port: r.u16()?,
-                    };
-                    if p.opcode == server::FOUNDSOURCES_OBFU && r.u8()? & 0x80 != 0 {
-                        r.skip(16)?; // user hash, used for obfuscated connections
+                    let mut s = SourceAddr::new(r.u32()?, r.u16()?);
+                    if p.opcode == server::FOUNDSOURCES_OBFU {
+                        s.crypt = r.u8()?;
+                        if s.crypt & 0x80 != 0 {
+                            s.user_hash = Some(Md4Hash(r.array()?));
+                        }
+                        s.crypt &= 0x07;
                     }
                     sources.push(s);
                 }
@@ -757,16 +785,13 @@ pub fn decode_answer_sources2(payload: &[u8]) -> Result<(Md4Hash, Vec<SourceAddr
     let n = r.u16()?;
     let mut out = Vec::new();
     for _ in 0..n {
-        let s = SourceAddr {
-            client_id: r.u32()?,
-            port: r.u16()?,
-        };
+        let mut s = SourceAddr::new(r.u32()?, r.u16()?);
         r.skip(6)?; // server ip + port
         if ver >= 2 {
-            r.skip(16)?;
+            s.user_hash = Some(Md4Hash(r.array()?));
         }
         if ver >= 4 {
-            r.skip(1)?;
+            s.crypt = r.u8()? & 0x07;
         }
         out.push(s);
     }
@@ -853,6 +878,18 @@ mod tests {
         };
         assert_eq!(id_to_ip(sources[0].client_id), Ipv4Addr::new(1, 2, 3, 4));
         assert!(is_low_id(sources[1].client_id));
+
+        let mut w = Writer::new();
+        w.bytes(&[7; 16]).u8(2);
+        w.u32(0x0403_0201).u16(4662).u8(0x83).bytes(&[9; 16]);
+        w.u32(0x0403_0202).u16(4662).u8(0x01);
+        let p = Packet::new(proto::EDONKEY, server::FOUNDSOURCES_OBFU, w.into_inner());
+        let ServerMsg::FoundSources { sources, .. } = ServerMsg::decode(&p).unwrap() else {
+            panic!()
+        };
+        assert_eq!(sources[0].user_hash, Some(Md4Hash([9; 16])));
+        assert_eq!((sources[0].crypt, sources[1].crypt), (0x03, 0x01));
+        assert_eq!(sources[1].user_hash, None);
 
         let entry = FileEntry {
             hash: Md4Hash::digest(b"f"),

@@ -155,6 +155,8 @@ pub struct Search {
     pub network: Network,
     pub results: Vec<SearchResult>,
     pub running: bool,
+    /// Networks still searching (server and/or Kad).
+    pub pending: u8,
     pub more: bool,
     pub started: Instant,
 }
@@ -741,6 +743,7 @@ impl Engine {
                     network,
                     results: Vec::new(),
                     running: true,
+                    pending: u8::from(server_ok) + u8::from(kad_ok),
                     more: false,
                     started: Instant::now(),
                 },
@@ -818,7 +821,8 @@ impl Engine {
                 }
             }
             if done {
-                s.running = false;
+                s.pending = s.pending.saturating_sub(1);
+                s.running = s.pending > 0;
             }
             s.results.len()
         };
@@ -839,18 +843,39 @@ impl Engine {
             .map_err(|e: openmule_proto::Error| format!("not a valid ed2k link: {e}"))?;
         match l {
             Ed2kLink::File(f) => {
-                let hash = self.add_download(f.hash, &f.name, f.size)?;
+                // Re-adding a link we already download merges its sources and hashes.
+                let known = self.state().downloads.contains_key(&f.hash);
+                let hash = if known {
+                    f.hash
+                } else {
+                    self.add_download(f.hash, &f.name, f.size)?
+                };
                 if !f.part_hashes.is_empty()
                     && let Some(d) = self.state().downloads.get_mut(&hash)
+                    && d.needs_hashset()
                 {
                     d.set_hashset(f.part_hashes.clone());
                 }
                 for (host, port) in &f.sources {
                     if let Ok(ip) = host.parse::<Ipv4Addr>() {
-                        self.add_source(&hash, msg::ip_to_id(ip), *port, None);
+                        let id = msg::ip_to_id(ip);
+                        if !self.add_source(&hash, &msg::SourceAddr::new(id, *port), None)
+                            && let Some(s) = self
+                                .state()
+                                .downloads
+                                .get_mut(&hash)
+                                .and_then(|d| d.sources.get_mut(&(id, *port)))
+                        {
+                            // The user named this source again: retry it now.
+                            s.next_try = Instant::now();
+                        }
                     }
                 }
-                Ok(format!("Downloading {}", f.name))
+                Ok(if known {
+                    format!("Already downloading {}; added its sources", f.name)
+                } else {
+                    format!("Downloading {}", f.name)
+                })
             }
             Ed2kLink::Server { host, port } => {
                 let ip: Ipv4Addr = match host.parse() {
@@ -920,10 +945,10 @@ impl Engine {
     pub(crate) fn add_source(
         &self,
         file: &Md4Hash,
-        client_id: u32,
-        port: u16,
+        src: &msg::SourceAddr,
         server: Option<SocketAddrV4>,
     ) -> bool {
+        let (client_id, port) = (src.client_id, src.port);
         if client_id == 0 || port == 0 {
             return false;
         }
@@ -938,11 +963,21 @@ impl Engine {
         let Some(d) = st.downloads.get_mut(file) else {
             return false;
         };
-        if d.sources.len() >= 500 || d.sources.contains_key(&(client_id, port)) {
+        if let Some(s) = d.sources.get_mut(&(client_id, port)) {
+            // A later report may carry what an earlier one lacked (SX2 v1, plain server lists).
+            if s.user_hash.is_none() && src.user_hash.is_some() {
+                s.user_hash = src.user_hash;
+                s.obfuscation = src.crypt & 1 != 0;
+            }
+            return false;
+        }
+        if d.sources.len() >= 500 {
             return false;
         }
         let mut s = Source::new(client_id, port);
         s.server = server;
+        s.user_hash = src.user_hash;
+        s.obfuscation = src.crypt & 1 != 0;
         d.sources.insert((client_id, port), s);
         true
     }
@@ -996,6 +1031,15 @@ impl Engine {
         }
         d.status = s;
         d.error = None;
+        if s == Status::Downloading {
+            // Pausing ended the sessions: ask every idle source again right away.
+            let now = Instant::now();
+            for src in d.sources.values_mut() {
+                if src.state != SourceState::Connecting && src.state != SourceState::Downloading {
+                    src.next_try = now;
+                }
+            }
+        }
         let _ = d.save();
         true
     }

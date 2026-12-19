@@ -29,8 +29,15 @@ pub struct Rc4 {
 }
 
 impl Rc4 {
-    /// Key schedule followed by the 1024-byte discard eMule applies.
+    /// Key schedule followed by the 1024-byte discard eMule applies to TCP streams.
     pub fn new(key: &[u8]) -> Self {
+        let mut rc4 = Self::new_no_discard(key);
+        rc4.apply(&mut [0u8; 1024]);
+        rc4
+    }
+
+    /// Key schedule only (UDP packets skip the discard).
+    pub fn new_no_discard(key: &[u8]) -> Self {
         let mut s = [0u8; 256];
         for (i, v) in s.iter_mut().enumerate() {
             *v = i as u8;
@@ -40,9 +47,7 @@ impl Rc4 {
             j = j.wrapping_add(s[i]).wrapping_add(key[i % key.len()]);
             s.swap(i, j as usize);
         }
-        let mut rc4 = Self { s, x: 0, y: 0 };
-        rc4.apply(&mut [0u8; 1024]);
-        rc4
+        Self { s, x: 0, y: 0 }
     }
 
     pub fn apply(&mut self, buf: &mut [u8]) {
@@ -91,6 +96,129 @@ pub fn semi_random_marker(r: u8) -> u8 {
     if is_protocol_marker(r) { 0x01 } else { r }
 }
 
+// ---------------------------------------------------------------- UDP
+
+pub const MAGIC_UDP: u8 = 91;
+pub const MAGIC_UDP_SYNC_CLIENT: u32 = 0x395F_2EC1;
+
+/// Key an obfuscated Kad datagram is encrypted with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KadKey {
+    /// The receiver's node ID (wire layout bytes).
+    NodeId([u8; 16]),
+    /// The verify key the receiver gave us earlier.
+    Receiver(u32),
+}
+
+fn is_udp_protocol(b: u8) -> bool {
+    // eMule, Kad, Kad packed, two reserved values and packed eD2K.
+    matches!(b, 0xC5 | 0xE5 | 0xE4 | 0xA3 | 0xB2 | 0xD4)
+}
+
+fn kad_rc4(key: &KadKey, random: u16) -> Rc4 {
+    let mut d = Vec::with_capacity(18);
+    match key {
+        KadKey::NodeId(id) => d.extend_from_slice(id),
+        KadKey::Receiver(k) => d.extend_from_slice(&k.to_le_bytes()),
+    }
+    d.extend_from_slice(&random.to_le_bytes());
+    Rc4::new_no_discard(&Md5::digest(&d))
+}
+
+/// Obfuscates a Kad datagram (`packet` = plain `E4 op payload`).
+/// `marker` and `random` come from the caller's RNG.
+pub fn encrypt_kad(
+    packet: &[u8],
+    key: &KadKey,
+    receiver_key: u32,
+    sender_key: u32,
+    marker: u8,
+    random: u16,
+) -> Vec<u8> {
+    let mut m = (marker & !3)
+        | if matches!(key, KadKey::Receiver(_)) {
+            2
+        } else {
+            0
+        };
+    if is_udp_protocol(m) {
+        m = if matches!(key, KadKey::Receiver(_)) {
+            2
+        } else {
+            0
+        };
+    }
+    let mut out = Vec::with_capacity(packet.len() + 16);
+    out.push(m);
+    out.extend_from_slice(&random.to_le_bytes());
+    let start = out.len();
+    out.extend_from_slice(&MAGIC_UDP_SYNC_CLIENT.to_le_bytes());
+    out.push(0); // no padding
+    out.extend_from_slice(&receiver_key.to_le_bytes());
+    out.extend_from_slice(&sender_key.to_le_bytes());
+    out.extend_from_slice(packet);
+    kad_rc4(key, random).apply(&mut out[start..]);
+    out
+}
+
+/// A decrypted Kad datagram: plain packet bytes plus the verify keys it carried.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KadDatagram {
+    pub packet: Vec<u8>,
+    pub receiver_key: u32,
+    pub sender_key: u32,
+    pub key: Option<KadKey>,
+}
+
+/// Tries to de-obfuscate a datagram with our node ID and our verify key for
+/// the sender. Plain datagrams are returned unchanged with `key: None`.
+pub fn decrypt_kad(dgram: &[u8], own_id: [u8; 16], own_verify_key: u32) -> Option<KadDatagram> {
+    if dgram.len() < 3 + 4 + 1 + 8 || is_udp_protocol(dgram[0]) {
+        return Some(KadDatagram {
+            packet: dgram.to_vec(),
+            receiver_key: 0,
+            sender_key: 0,
+            key: None,
+        });
+    }
+    let random = u16::from_le_bytes([dgram[1], dgram[2]]);
+    let order = if dgram[0] & 2 != 0 {
+        [KadKey::Receiver(own_verify_key), KadKey::NodeId(own_id)]
+    } else {
+        [KadKey::NodeId(own_id), KadKey::Receiver(own_verify_key)]
+    };
+    for key in order {
+        let mut rc4 = kad_rc4(&key, random);
+        let mut body = dgram[3..].to_vec();
+        rc4.apply(&mut body[..4]);
+        if u32::from_le_bytes(body[..4].try_into().expect("4 bytes")) != MAGIC_UDP_SYNC_CLIENT {
+            continue;
+        }
+        rc4.apply(&mut body[4..]);
+        let pad = (body[4] & 0x0F) as usize;
+        let rest = body.get(5 + pad..)?;
+        if rest.len() < 8 + 2 {
+            return None;
+        }
+        return Some(KadDatagram {
+            receiver_key: u32::from_le_bytes(rest[..4].try_into().expect("4 bytes")),
+            sender_key: u32::from_le_bytes(rest[4..8].try_into().expect("4 bytes")),
+            packet: rest[8..].to_vec(),
+            key: Some(key),
+        });
+    }
+    None
+}
+
+/// eMule's per-IP verify key (`CPrefs::GetUDPVerifyKey`): derived from a
+/// private random secret so it can be checked without storing state.
+pub fn udp_verify_key(secret: u32, ip_host_order: u32) -> u32 {
+    let buf = (u64::from(secret) << 32 | u64::from(ip_host_order)).to_le_bytes();
+    let d = Md5::digest(buf);
+    let w = |i: usize| u32::from_le_bytes(d[i..i + 4].try_into().expect("4 bytes"));
+    ((w(0) ^ w(4) ^ w(8) ^ w(12)) % 0xFFFF_FFFE) + 1
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -102,6 +230,20 @@ mod tests {
         let mut ks = [0u8; 4];
         a.apply(&mut ks);
         assert_eq!(ks, [0x30, 0xab, 0xbc, 0xc7]);
+    }
+
+    #[test]
+    fn kad_datagram_roundtrip() {
+        let pkt = [0xE4, 0x60];
+        let id = [7u8; 16];
+        let enc = encrypt_kad(&pkt, &KadKey::NodeId(id), 0, 1234, 0x55, 999);
+        assert!(!is_udp_protocol(enc[0]));
+        let dec = decrypt_kad(&enc, id, 42).unwrap();
+        assert_eq!((dec.packet.as_slice(), dec.sender_key), (&pkt[..], 1234));
+        let enc = encrypt_kad(&pkt, &KadKey::Receiver(42), 77, 0, 0x55, 1);
+        let dec = decrypt_kad(&enc, id, 42).unwrap();
+        assert_eq!((dec.packet.as_slice(), dec.receiver_key), (&pkt[..], 77));
+        assert_eq!(decrypt_kad(&pkt, id, 42).unwrap().key, None);
     }
 
     #[test]

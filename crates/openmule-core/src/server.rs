@@ -82,6 +82,7 @@ pub async fn run(e: Engine, mut rx: mpsc::UnboundedReceiver<Cmd>) {
             st.server = None;
             for s in st.searches.values_mut() {
                 s.running = false;
+                s.pending = 0;
             }
         }
         if connected {
@@ -276,7 +277,7 @@ async fn session(
                         }
                     }
                     Ok(ServerMsg::FoundSources { hash, sources }) => {
-                        let n = sources.iter().filter(|s| e.add_source(&hash, s.client_id, s.port, Some(addr))).count();
+                        let n = sources.iter().filter(|s| e.add_source(&hash, s, Some(addr))).count();
                         pending_sources.retain(|h| *h != hash);
                         tracing::debug!("server: {} sources for {hash} ({n} new)", sources.len());
                     }
@@ -296,6 +297,7 @@ async fn session(
             c = rx.recv() => {
                 let Some(c) = c else { return Exit::Shutdown };
                 let large = flags & srvflag::LARGEFILES != 0;
+                let obfu = flags & srvflag::TCPOBFUSCATION != 0 && e.cfg().obfuscation;
                 let res = match c {
                     Cmd::Connect(None) => Ok(()),
                     Cmd::Connect(Some(a)) => return Exit::User(Some(a)),
@@ -309,6 +311,7 @@ async fn session(
                     Cmd::More(sid) if current_search == Some(sid) => {
                         if let Some(s) = e.state().searches.get_mut(&sid) {
                             s.running = true;
+                            s.pending += 1;
                         }
                         wr.send(&Packet::new(proto::EDONKEY, op::QUERY_MORE_RESULT, Vec::new())).await
                     }
@@ -320,7 +323,7 @@ async fn session(
                                 continue;
                             }
                             pending_sources.push(h);
-                            r = r.and(wr.send(&msg::get_sources(&h, size)).await);
+                            r = r.and(wr.send(&msg::get_sources(&h, size, obfu)).await);
                         }
                         r
                     }

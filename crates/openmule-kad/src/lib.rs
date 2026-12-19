@@ -5,6 +5,8 @@
 //! keyword, both interpreted as big-endian numbers.
 
 pub mod nodes_dat;
+pub mod packet;
+pub mod routing;
 
 use std::fmt;
 
@@ -26,6 +28,10 @@ impl KadId {
     /// File hashes and keyword hashes map to IDs big-endian.
     pub fn from_md4(h: &Md4Hash) -> Self {
         Self(u128::from_be_bytes(h.0))
+    }
+
+    pub fn to_md4(&self) -> Md4Hash {
+        Md4Hash(self.0.to_be_bytes())
     }
 
     /// ID of a search keyword: MD4 of its lower-cased UTF-8 form.

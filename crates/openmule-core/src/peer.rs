@@ -33,6 +33,8 @@ const CHUNK: usize = 10 * 1024;
 const IDLE: Duration = Duration::from_secs(120);
 /// How long to wait before asking a source again (eMule uses ~29 min for UDP reasks).
 const REASK: Duration = Duration::from_secs(20 * 60);
+/// eMule MIN_REQUESTTIME: the shortest interval between two asks for the same file.
+const MIN_REQUEST_TIME: Duration = Duration::from_secs(590);
 
 pub async fn listen(e: Engine, l: TcpListener) {
     let mut shutdown = e.shutdown.subscribe();
@@ -74,6 +76,12 @@ pub async fn listen(e: Engine, l: TcpListener) {
 
 /// Connects to a peer, optionally to download `file`.
 pub async fn connect(e: Engine, addr: SocketAddrV4, file: Option<Md4Hash>, crypt: Option<Md4Hash>) {
+    let mode = if crypt.is_some() {
+        "obfuscated"
+    } else {
+        "plain"
+    };
+    tracing::debug!("connecting to {addr} ({mode})");
     let res = async {
         let s = timeout(Duration::from_secs(15), TcpStream::connect(addr))
             .await
@@ -161,6 +169,7 @@ impl Session {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let res = self.handshake(&mut rd, &mut wr).await;
         if let Err(err) = res {
+            tracing::debug!("handshake with {} failed: {err}", self.addr);
             self.give_up_source(SourceState::Failed);
             return Err(err);
         }
@@ -605,7 +614,7 @@ impl Session {
                 if let Ok((hash, list)) = msg::decode_answer_sources2(&p.payload) {
                     let n = list
                         .iter()
-                        .filter(|s| self.e.add_source(&hash, s.client_id, s.port, None))
+                        .filter(|s| self.e.add_source(&hash, s, None))
                         .count();
                     tracing::debug!("{} gave {n} new sources", self.addr);
                 }
@@ -919,10 +928,12 @@ impl Session {
         } else {
             SourceState::Idle
         };
+        // eMule/aMule count a file asked again within ~10 minutes as a bad request and ban
+        // after a few, so never come back sooner than that.
         let retry = if self.dl == Dl::Queued {
             REASK
         } else {
-            Duration::from_secs(60)
+            MIN_REQUEST_TIME
         };
         self.end_download(state, retry);
         let mut st = self.e.state();

@@ -1,12 +1,34 @@
-//! Kademlia (Kad 2) node.
+//! The Kad node: UDP I/O, bootstrap, lookups for searches, sources and
+//! publishing, and answering other nodes (routing, a small index, firewall checks).
 
-use openmule_proto::Md4Hash;
-use openmule_proto::msg::SearchQuery;
+use std::collections::{HashMap, VecDeque};
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::time::{Duration, Instant};
+
+use openmule_kad::nodes_dat::{self, Contact};
+use openmule_kad::packet::{self as kp, KadMsg, tags as kt};
+use openmule_kad::routing::{Lookup, RoutingTable};
+use openmule_kad::{K, KadId};
+use openmule_proto::crypt::{self, KadKey};
+use openmule_proto::io::Writer;
+use openmule_proto::msg::{self, FileEntry, SearchQuery};
+use openmule_proto::packet::Packet;
+use openmule_proto::tag::{Tag, TagValue};
+use openmule_proto::{Md4Hash, OLD_MAX_FILE_SIZE};
 use serde::Serialize;
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
 
-use crate::Engine;
+use crate::{Engine, Event, SearchResult, util};
+
+const FIND_VALUE: u8 = 0x02;
+const STORE: u8 = 0x04;
+const FIND_NODE: u8 = 0x0B;
+const LOOKUP_TIME: Duration = Duration::from_secs(45);
+/// eMule republishes sources and keywords every 5 hours.
+const REPUBLISH: Duration = Duration::from_secs(5 * 3600);
+const INDEX_MAX_PER_KEY: usize = 200;
+const INDEX_MAX_KEYS: usize = 5000;
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct KadStatus {
@@ -14,6 +36,7 @@ pub struct KadStatus {
     pub connected: bool,
     pub firewalled: bool,
     pub contacts: usize,
+    pub alive: usize,
 }
 
 #[derive(Debug)]
@@ -25,10 +48,847 @@ pub enum Cmd {
     Save,
 }
 
-pub async fn run(e: Engine, _udp: UdpSocket, mut rx: mpsc::UnboundedReceiver<Cmd>) {
-    while let Some(c) = rx.recv().await {
-        if let Cmd::Search(id, _) = c {
-            e.add_results(id, [], true);
+enum Action {
+    FindNode,
+    Keyword { search: u32, expr: Vec<u8> },
+    Sources { file: Md4Hash, size: u64 },
+    PublishSource { size: u64 },
+    PublishKeyword { entries: Vec<kp::Answer> },
+}
+
+struct Job {
+    lookup: Lookup,
+    action: Action,
+    answers: usize,
+}
+
+pub fn to_md4(id: &KadId) -> Md4Hash {
+    Md4Hash(id.0.to_be_bytes())
+}
+
+fn wire(id: &KadId) -> [u8; 16] {
+    let mut w = Writer::new();
+    id.write(&mut w);
+    w.into_inner().try_into().expect("16 bytes")
+}
+
+/// Words a file is published under: lower-case, at least 3 bytes, deduplicated.
+pub fn keywords(name: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for w in name
+        .split(|c: char| !c.is_alphanumeric())
+        .map(str::to_lowercase)
+    {
+        if w.len() >= 3 && !out.contains(&w) {
+            out.push(w);
         }
+    }
+    out.truncate(30);
+    out
+}
+
+struct Node {
+    e: Engine,
+    sock: UdpSocket,
+    me: KadId,
+    secret: u32,
+    table: RoutingTable,
+    jobs: Vec<Job>,
+    /// Who we sent a `KADEMLIA2_REQ` to, by address (answers carry no sender ID).
+    asked: HashMap<SocketAddrV4, KadId>,
+    hellos: HashMap<SocketAddrV4, (Option<KadId>, Instant)>,
+    index: HashMap<KadId, Vec<(KadId, Vec<Tag>, Instant)>>,
+    published: HashMap<KadId, Instant>,
+    publish_queue: VecDeque<(KadId, Action)>,
+    seeds: Vec<Contact>,
+}
+
+fn load_identity(dir: &std::path::Path) -> (KadId, u32) {
+    let p = dir.join("kad.dat");
+    if let Ok(b) = std::fs::read(&p)
+        && b.len() == 20
+    {
+        let id = u128::from_be_bytes(b[..16].try_into().expect("16"));
+        return (
+            KadId(id),
+            u32::from_le_bytes(b[16..].try_into().expect("4")),
+        );
+    }
+    let b: [u8; 20] = util::random_bytes();
+    let _ = std::fs::write(&p, b);
+    (
+        KadId(u128::from_be_bytes(b[..16].try_into().expect("16"))),
+        u32::from_le_bytes(b[16..].try_into().expect("4")),
+    )
+}
+
+pub async fn run(e: Engine, sock: UdpSocket, mut rx: mpsc::UnboundedReceiver<Cmd>) {
+    let enabled = e.cfg().kad;
+    e.state().kad.enabled = enabled;
+    if !enabled {
+        // Keep the channel drained so callers never block; searches finish at once.
+        while let Some(c) = rx.recv().await {
+            if let Cmd::Search(id, _) = c {
+                e.add_results(id, [], true);
+            }
+        }
+        return;
+    }
+    let dir = e.cfg().data_dir.clone();
+    let (me, secret) = load_identity(&dir);
+    let mut node = Node {
+        e: e.clone(),
+        sock,
+        me,
+        secret,
+        table: RoutingTable::new(me),
+        jobs: Vec::new(),
+        asked: HashMap::new(),
+        hellos: HashMap::new(),
+        index: HashMap::new(),
+        published: HashMap::new(),
+        publish_queue: VecDeque::new(),
+        seeds: Vec::new(),
+    };
+    let nodes = std::fs::read(dir.join("nodes.dat")).ok();
+    let nodes = match nodes {
+        Some(d) => Some(d),
+        None => {
+            let url = e.cfg().nodes_dat_url.clone();
+            match crate::http::get(&url).await {
+                Ok(d) => Some(d),
+                Err(err) => {
+                    e.log("warn", format!("Kad: could not download nodes.dat: {err}"));
+                    None
+                }
+            }
+        }
+    };
+    if let Some(d) = nodes {
+        node.load_nodes(&d);
+    }
+    let mut buf = vec![0u8; 8192];
+    let mut tick = tokio::time::interval(Duration::from_millis(500));
+    let mut shutdown = e.shutdown.subscribe();
+    let mut n: u64 = 0;
+    loop {
+        tokio::select! {
+            r = node.sock.recv_from(&mut buf) => {
+                if let Ok((len, SocketAddr::V4(from))) = r {
+                    let data = buf[..len].to_vec();
+                    node.receive(&data, from).await;
+                }
+            }
+            c = rx.recv() => match c {
+                Some(c) => node.command(c).await,
+                None => return,
+            },
+            _ = tick.tick() => {
+                n += 1;
+                node.tick(n).await;
+            }
+            _ = shutdown.changed() => {
+                node.save();
+                return;
+            }
+        }
+    }
+}
+
+impl Node {
+    fn load_nodes(&mut self, data: &[u8]) {
+        match nodes_dat::parse(data) {
+            Ok(n) => {
+                let count = n.contacts.len();
+                if n.bootstrap {
+                    self.seeds = n.contacts;
+                } else {
+                    for c in n.contacts {
+                        self.table.add(c, false);
+                    }
+                }
+                tracing::info!("Kad: loaded {count} contacts");
+            }
+            Err(err) => self.e.log("warn", format!("Kad: bad nodes.dat: {err}")),
+        }
+    }
+
+    fn save(&self) {
+        let alive: Vec<Contact> = self
+            .table
+            .entries()
+            .filter(|e| e.alive())
+            .map(|e| e.contact.clone())
+            .collect();
+        if alive.len() >= 10 {
+            let _ = util::write_atomic(
+                &self.e.cfg().data_dir.join("nodes.dat"),
+                &nodes_dat::serialize(&alive),
+            );
+        }
+    }
+
+    fn verify_key(&self, ip: Ipv4Addr) -> u32 {
+        crypt::udp_verify_key(self.secret, u32::from(ip))
+    }
+
+    /// Sends `msg`, obfuscated for contacts that support it (Kad v6+).
+    async fn send(&self, to: SocketAddrV4, contact: Option<&Contact>, msg: &KadMsg) {
+        let Ok(p) = msg.encode() else { return };
+        let mut bytes = (if p.payload.len() > 200 { p.pack() } else { p }).encode_udp();
+        if let Some(c) = contact.filter(|c| c.version >= 6) {
+            let receiver = c.udp_key.map_or(0, |(k, _)| k);
+            let [marker, r1, r2] = util::random_bytes();
+            bytes = crypt::encrypt_kad(
+                &bytes,
+                &KadKey::NodeId(wire(&c.id)),
+                receiver,
+                self.verify_key(*to.ip()),
+                marker,
+                u16::from_le_bytes([r1, r2]),
+            );
+        }
+        let _ = self.sock.send_to(&bytes, to).await;
+    }
+
+    fn contact_at(&self, addr: SocketAddrV4) -> Option<Contact> {
+        self.table
+            .by_addr(*addr.ip(), addr.port())
+            .map(|e| e.contact.clone())
+    }
+
+    async fn hello(&mut self, to: SocketAddrV4, contact: Option<&Contact>) {
+        let h = kp::my_hello(
+            self.me,
+            self.e.tcp_port,
+            self.e.udp_port,
+            false,
+            self.firewalled(),
+            false,
+        );
+        self.hellos
+            .insert(to, (contact.map(|c| c.id), Instant::now()));
+        self.send(to, contact, &KadMsg::HelloReq(h)).await;
+    }
+
+    fn firewalled(&self) -> bool {
+        // shortcut: derived from the server ID and UPnP instead of Kad's own TCP firewall
+        // check (FIREWALLED2_REQ round-trips); implement those for Kad-only users.
+        let st = self.e.state();
+        !(st.server.as_ref().is_some_and(|s| s.high_id) || st.port_mapped == Some(true))
+    }
+
+    async fn receive(&mut self, data: &[u8], from: SocketAddrV4) {
+        if self.e.state().ip_filter.lookup(*from.ip()).is_some() {
+            return;
+        }
+        let Some(d) = crypt::decrypt_kad(data, wire(&self.me), self.verify_key(*from.ip())) else {
+            return;
+        };
+        let Ok(p) = Packet::decode_udp(&d.packet).and_then(Packet::unpack) else {
+            return;
+        };
+        let msg = match KadMsg::decode(&p) {
+            Ok(m) => m,
+            Err(_) => return,
+        };
+        let valid_receiver = d.key.is_some() && d.receiver_key == self.verify_key(*from.ip());
+        let sender_key = (d.sender_key != 0).then_some((d.sender_key, Ipv4Addr::UNSPECIFIED));
+        let known = self.contact_at(from);
+        if let Some(c) = &known {
+            self.table.seen(&c.id);
+            if let (Some(k), Some(entry)) = (sender_key, self.table.get_mut(&c.id)) {
+                entry.contact.udp_key = Some(k);
+            }
+        }
+        match msg {
+            KadMsg::BootstrapReq => {
+                let contacts = self.table.closest(
+                    &KadId(util::random_u32() as u128 * 0x1_0000_0001_0000_0001),
+                    20,
+                );
+                let res = KadMsg::BootstrapRes {
+                    id: self.me,
+                    tcp_port: self.e.tcp_port,
+                    version: openmule_kad::KADEMLIA_VERSION,
+                    contacts,
+                };
+                self.send(from, known.as_ref(), &res).await;
+            }
+            KadMsg::BootstrapRes {
+                id,
+                tcp_port,
+                version,
+                contacts,
+            } => {
+                self.add(
+                    Contact {
+                        id,
+                        ip: *from.ip(),
+                        udp_port: from.port(),
+                        tcp_port,
+                        version,
+                        udp_key: sender_key,
+                        verified: valid_receiver,
+                    },
+                    true,
+                );
+                for c in contacts {
+                    self.table.add(c, false);
+                }
+            }
+            KadMsg::HelloReq(h) => {
+                let c = Contact {
+                    id: h.id,
+                    ip: *from.ip(),
+                    udp_port: from.port(),
+                    tcp_port: h.tcp_port,
+                    version: h.version,
+                    udp_key: sender_key,
+                    verified: valid_receiver,
+                };
+                if !h.udp_firewalled() {
+                    self.add(c.clone(), true);
+                }
+                let me = kp::my_hello(
+                    self.me,
+                    self.e.tcp_port,
+                    self.e.udp_port,
+                    false,
+                    self.firewalled(),
+                    false,
+                );
+                self.send(from, Some(&c), &KadMsg::HelloRes(me)).await;
+            }
+            KadMsg::HelloRes(h) => {
+                self.hellos.remove(&from);
+                let c = Contact {
+                    id: h.id,
+                    ip: *from.ip(),
+                    udp_port: from.port(),
+                    tcp_port: h.tcp_port,
+                    version: h.version,
+                    udp_key: sender_key,
+                    verified: valid_receiver,
+                };
+                if !h.udp_firewalled() {
+                    self.add(c.clone(), true);
+                }
+                if h.wants_ack() {
+                    self.send(from, Some(&c), &KadMsg::HelloResAck { id: self.me })
+                        .await;
+                }
+            }
+            KadMsg::Req {
+                kind,
+                target,
+                receiver,
+            } => {
+                if receiver == self.me {
+                    let contacts = self.table.closest(&target, usize::from(kind).min(K * 2));
+                    self.send(from, known.as_ref(), &KadMsg::Res { target, contacts })
+                        .await;
+                }
+            }
+            KadMsg::Res { target, contacts } => self.on_res(from, target, contacts).await,
+            KadMsg::SearchRes {
+                target, answers, ..
+            } => self.on_search_res(target, answers),
+            KadMsg::PublishRes { target, .. } => {
+                if let Some(j) = self.jobs.iter_mut().find(|j| j.lookup.target == target) {
+                    j.answers += 1;
+                }
+            }
+            KadMsg::Ping => {
+                self.send(
+                    from,
+                    known.as_ref(),
+                    &KadMsg::Pong {
+                        udp_port: from.port(),
+                    },
+                )
+                .await
+            }
+            KadMsg::PublishSourceReq {
+                target,
+                source,
+                tags,
+            } => {
+                let mut tags = tags;
+                // Store the publisher's real address, as eMule does.
+                tags.retain(|t| t.id_of() != Some(kt::SOURCEIP));
+                tags.push(Tag::id(kt::SOURCEIP, TagValue::U32(u32::from(*from.ip()))));
+                let load = self.store(target, source, tags);
+                self.send(from, known.as_ref(), &KadMsg::PublishRes { target, load })
+                    .await;
+            }
+            KadMsg::PublishKeyReq { target, entries } => {
+                let mut load = 0;
+                for (file, tags) in entries.into_iter().take(150) {
+                    load = self.store(target, file, tags);
+                }
+                self.send(from, known.as_ref(), &KadMsg::PublishRes { target, load })
+                    .await;
+            }
+            KadMsg::SearchKeyReq { target, .. } | KadMsg::SearchSourceReq { target, .. } => {
+                // shortcut: keyword expressions are not evaluated; all entries for the
+                // keyword are returned and the searcher filters them (as it does anyway).
+                let answers: Vec<kp::Answer> = self
+                    .index
+                    .get(&target)
+                    .map(|v| {
+                        v.iter()
+                            .take(50)
+                            .map(|(id, t, _)| (*id, t.clone()))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if !answers.is_empty() {
+                    self.send(
+                        from,
+                        known.as_ref(),
+                        &KadMsg::SearchRes {
+                            sender: self.me,
+                            target,
+                            answers,
+                        },
+                    )
+                    .await;
+                }
+            }
+            KadMsg::Firewalled2Req { tcp_port, .. } => {
+                // Test the requester's TCP port and tell it the IP we see.
+                let addr = SocketAddrV4::new(*from.ip(), tcp_port);
+                let ok = tokio::time::timeout(
+                    Duration::from_secs(5),
+                    tokio::net::TcpStream::connect(addr),
+                )
+                .await
+                .is_ok_and(|r| r.is_ok());
+                if ok {
+                    self.send(
+                        from,
+                        known.as_ref(),
+                        &KadMsg::FirewalledRes { ip: *from.ip() },
+                    )
+                    .await;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn add(&mut self, c: Contact, seen: bool) {
+        let fresh = self.table.add(c, seen);
+        if fresh {
+            self.update_status();
+        }
+    }
+
+    fn store(&mut self, key: KadId, id: KadId, tags: Vec<Tag>) -> u8 {
+        if !self.index.contains_key(&key) && self.index.len() >= INDEX_MAX_KEYS {
+            return 100;
+        }
+        let v = self.index.entry(key).or_default();
+        v.retain(|(x, _, _)| *x != id);
+        if v.len() >= INDEX_MAX_PER_KEY {
+            v.remove(0);
+        }
+        v.push((id, tags, Instant::now()));
+        ((v.len() * 100) / INDEX_MAX_PER_KEY).min(100) as u8
+    }
+
+    async fn on_res(&mut self, from: SocketAddrV4, target: KadId, contacts: Vec<Contact>) {
+        let Some(id) = self.asked.remove(&from) else {
+            return;
+        };
+        let fresh: Vec<Contact> = contacts
+            .into_iter()
+            .filter(|c| c.version >= 2 && !c.ip.is_unspecified())
+            .collect();
+        for c in &fresh {
+            self.table.add(c.clone(), false);
+        }
+        let Some(j) = self.jobs.iter_mut().find(|j| j.lookup.target == target) else {
+            return;
+        };
+        if !j.lookup.on_response(&id, fresh) {
+            return;
+        }
+        let msg = match &j.action {
+            Action::FindNode => return,
+            Action::Keyword { expr, .. } => KadMsg::SearchKeyReq {
+                target,
+                start: 0,
+                expr: Some(expr.clone()),
+            },
+            Action::Sources { size, .. } => KadMsg::SearchSourceReq {
+                target,
+                start: 0,
+                size: *size,
+            },
+            Action::PublishSource { size } => {
+                let ty = if *size > OLD_MAX_FILE_SIZE { 4 } else { 1 };
+                let tags = vec![
+                    Tag::id(kt::SOURCETYPE, TagValue::U8(ty)),
+                    Tag::id(kt::SOURCEPORT, TagValue::U16(self.e.tcp_port)),
+                    Tag::id(kt::SOURCEUPORT, TagValue::U16(self.e.udp_port)),
+                    size_tag(*size),
+                    // Crypt layer supported + requested.
+                    Tag::id(kt::ENCRYPTION, TagValue::U8(0b011)),
+                ];
+                KadMsg::PublishSourceReq {
+                    target,
+                    source: KadId::from_md4(&self.e.user_hash),
+                    tags,
+                }
+            }
+            Action::PublishKeyword { entries } => KadMsg::PublishKeyReq {
+                target,
+                entries: entries.clone(),
+            },
+        };
+        let c = self.table.get_mut(&id).map(|e| e.contact.clone());
+        self.send(from, c.as_ref(), &msg).await;
+    }
+
+    fn on_search_res(&mut self, target: KadId, answers: Vec<kp::Answer>) {
+        let Some(j) = self.jobs.iter_mut().find(|j| j.lookup.target == target) else {
+            return;
+        };
+        j.answers += answers.len();
+        match &j.action {
+            Action::Keyword { search, .. } => {
+                let results: Vec<SearchResult> = answers
+                    .into_iter()
+                    .filter_map(|(id, tags)| {
+                        SearchResult::from_entry(&FileEntry {
+                            hash: to_md4(&id),
+                            client_id: 0,
+                            port: 0,
+                            tags,
+                        })
+                    })
+                    .collect();
+                self.e.add_results(*search, results, false);
+            }
+            Action::Sources { file, .. } => {
+                let file = *file;
+                let mut n = 0;
+                for (id, tags) in answers {
+                    let ty = kp::tag_u64(&tags, kt::SOURCETYPE).unwrap_or(0);
+                    let ip = kp::tag_u64(&tags, kt::SOURCEIP).map(|v| Ipv4Addr::from(v as u32));
+                    let port = kp::tag_u64(&tags, kt::SOURCEPORT).map(|v| v as u16);
+                    // Types 1 and 4 are directly reachable; firewalled ones (3, 5, 6)
+                    // need a buddy or a Kad callback.
+                    // shortcut: firewalled Kad sources are skipped; add buddy/callback support later.
+                    if let (true, Some(ip), Some(port)) = (ty == 1 || ty == 4, ip, port) {
+                        // A source's Kad answer ID is its user hash.
+                        let src = msg::SourceAddr {
+                            client_id: msg::ip_to_id(ip),
+                            port,
+                            user_hash: Some(id.to_md4()),
+                            crypt: kp::tag_u64(&tags, kt::ENCRYPTION).unwrap_or(0) as u8 & 0x07,
+                        };
+                        if !self.e.add_source(&file, &src, None) {
+                            continue;
+                        }
+                        n += 1;
+                    }
+                }
+                if n > 0 {
+                    tracing::debug!("Kad: {n} new sources for {file}");
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn start(&mut self, target: KadId, kind: u8, action: Action) {
+        if self.jobs.iter().any(|j| j.lookup.target == target) {
+            return;
+        }
+        let seeds = self.table.closest(&target, 50);
+        self.jobs.push(Job {
+            lookup: Lookup::new(target, kind, seeds),
+            action,
+            answers: 0,
+        });
+    }
+
+    async fn command(&mut self, c: Cmd) {
+        match c {
+            Cmd::Search(id, q) => {
+                let words = q.keywords();
+                let Some(word) = words
+                    .iter()
+                    .filter(|w| w.len() >= 3)
+                    .max_by_key(|w| w.len())
+                    .or(words.first())
+                else {
+                    self.e.add_results(id, [], true);
+                    return;
+                };
+                let target = KadId::from_keyword(word);
+                // A newer search for the same keyword replaces the old one.
+                if let Some(j) = self.jobs.iter().position(|j| j.lookup.target == target) {
+                    if let Action::Keyword { search, .. } = self.jobs[j].action {
+                        self.e.add_results(search, [], true);
+                    }
+                    self.jobs.remove(j);
+                }
+                self.start(
+                    target,
+                    FIND_VALUE,
+                    Action::Keyword {
+                        search: id,
+                        expr: q.encode_expr(true),
+                    },
+                );
+            }
+            Cmd::FindSources(file, size) => self.start(
+                KadId::from_md4(&file),
+                FIND_VALUE,
+                Action::Sources { file, size },
+            ),
+            Cmd::Publish => self.queue_publish(),
+            Cmd::Bootstrap(data) => {
+                self.load_nodes(&data);
+                self.bootstrap().await;
+            }
+            Cmd::Save => self.save(),
+        }
+    }
+
+    /// Queues source + keyword publishing for files not published recently.
+    fn queue_publish(&mut self) {
+        if self.firewalled() {
+            return; // nobody could connect to the sources we would publish
+        }
+        let now = Instant::now();
+        let files: Vec<(Md4Hash, String, u64)> = self
+            .e
+            .state()
+            .shared
+            .values()
+            .map(|f| (f.hash, f.name.clone(), f.size))
+            .collect();
+        let mut by_word: HashMap<String, Vec<kp::Answer>> = HashMap::new();
+        for (hash, name, size) in &files {
+            let id = KadId::from_md4(hash);
+            if self
+                .published
+                .get(&id)
+                .is_none_or(|t| now.duration_since(*t) > REPUBLISH)
+            {
+                self.published.insert(id, now);
+                self.publish_queue
+                    .push_back((id, Action::PublishSource { size: *size }));
+            }
+            for w in keywords(name) {
+                let mut tags = vec![
+                    Tag::id(kt::FILENAME, TagValue::Str(name.clone())),
+                    size_tag(*size),
+                    Tag::id(kt::SOURCES, TagValue::U32(1)),
+                ];
+                let ty = msg::file_type(name);
+                if !ty.is_empty() {
+                    tags.push(Tag::id(kt::FILETYPE, TagValue::Str(ty.into())));
+                }
+                by_word.entry(w).or_default().push((id, tags));
+            }
+        }
+        for (w, entries) in by_word {
+            let key = KadId::from_keyword(&w);
+            if self
+                .published
+                .get(&key)
+                .is_none_or(|t| now.duration_since(*t) > REPUBLISH)
+            {
+                self.published.insert(key, now);
+                self.publish_queue
+                    .push_back((key, Action::PublishKeyword { entries }));
+            }
+        }
+    }
+
+    async fn bootstrap(&mut self) {
+        let mut targets: Vec<Contact> = self.table.closest(&self.me, 30);
+        if targets.len() < 10 {
+            targets.extend(self.seeds.iter().take(40).cloned());
+        }
+        for c in targets {
+            let addr = SocketAddrV4::new(c.ip, c.udp_port);
+            self.hello(addr, Some(&c)).await;
+        }
+        for c in self.seeds.iter().take(3).cloned().collect::<Vec<_>>() {
+            self.send(
+                SocketAddrV4::new(c.ip, c.udp_port),
+                Some(&c),
+                &KadMsg::BootstrapReq,
+            )
+            .await;
+        }
+    }
+
+    fn update_status(&mut self) {
+        let (contacts, alive) = (self.table.len(), self.table.alive());
+        let firewalled = self.firewalled();
+        let changed = {
+            let mut st = self.e.state();
+            let was = st.kad.connected;
+            st.kad = KadStatus {
+                enabled: true,
+                connected: alive >= 3,
+                firewalled,
+                contacts,
+                alive,
+            };
+            was != (alive >= 3)
+        };
+        if changed {
+            self.e.emit(Event::Kad {
+                connected: alive >= 3,
+                contacts,
+                firewalled,
+            });
+            if alive >= 3 {
+                self.e
+                    .log("info", format!("Kad connected ({alive} live contacts)"));
+                self.start(self.me, FIND_NODE, Action::FindNode);
+            }
+        }
+    }
+
+    async fn tick(&mut self, n: u64) {
+        if n == 1 || (self.table.alive() < 3 && n.is_multiple_of(60)) {
+            self.bootstrap().await;
+        }
+        // Lost hellos count as failures.
+        let now = Instant::now();
+        let lost: Vec<(SocketAddrV4, Option<KadId>)> = self
+            .hellos
+            .iter()
+            .filter(|(_, (_, t))| now.duration_since(*t) > Duration::from_secs(10))
+            .map(|(a, (id, _))| (*a, *id))
+            .collect();
+        for (a, id) in lost {
+            self.hellos.remove(&a);
+            if let Some(id) = id {
+                self.table.failed(&id);
+            }
+        }
+        // Drive lookups.
+        let mut sends = Vec::new();
+        let mut finished = Vec::new();
+        for (i, j) in self.jobs.iter_mut().enumerate() {
+            let (next, lost) = j.lookup.step();
+            for id in lost {
+                self.table.failed(&id);
+            }
+            for c in next {
+                sends.push((c, j.lookup.kind, j.lookup.target));
+            }
+            let enough = match j.action {
+                Action::Keyword { .. } => j.answers >= 300,
+                Action::Sources { .. } => j.answers >= 100,
+                Action::PublishSource { .. } | Action::PublishKeyword { .. } => {
+                    j.lookup.acted.len() >= K
+                }
+                Action::FindNode => false,
+            };
+            if enough
+                || j.lookup.started.elapsed() > LOOKUP_TIME
+                || (j.lookup.exhausted() && j.lookup.started.elapsed() > Duration::from_secs(5))
+            {
+                finished.push(i);
+            }
+        }
+        for (c, kind, target) in sends {
+            let addr = SocketAddrV4::new(c.ip, c.udp_port);
+            self.asked.insert(addr, c.id);
+            self.send(
+                addr,
+                Some(&c),
+                &KadMsg::Req {
+                    kind,
+                    target,
+                    receiver: c.id,
+                },
+            )
+            .await;
+        }
+        for i in finished.into_iter().rev() {
+            let j = self.jobs.remove(i);
+            if let Action::Keyword { search, .. } = j.action {
+                self.e.add_results(search, [], true);
+            }
+        }
+        // Publishing: one new store lookup per second, a few at a time.
+        if n.is_multiple_of(2) && self.table.alive() >= 3 {
+            let active = self
+                .jobs
+                .iter()
+                .filter(|j| {
+                    matches!(
+                        j.action,
+                        Action::PublishSource { .. } | Action::PublishKeyword { .. }
+                    )
+                })
+                .count();
+            if active < 5
+                && let Some((target, action)) = self.publish_queue.pop_front()
+            {
+                self.start(target, STORE, action);
+            }
+        }
+        if n.is_multiple_of(120) {
+            // Keep the table fresh: ping some quiet contacts, refresh a random region.
+            for c in self.table.stale(Duration::from_secs(15 * 60), 10) {
+                self.hello(SocketAddrV4::new(c.ip, c.udp_port), Some(&c))
+                    .await;
+            }
+            self.start(
+                KadId(u128::from(util::random_u32()) << 96 | u128::from(util::random_u32())),
+                FIND_NODE,
+                Action::FindNode,
+            );
+            let cutoff = Instant::now() - REPUBLISH;
+            self.index.retain(|_, v| {
+                v.retain(|(_, _, t)| *t > cutoff);
+                !v.is_empty()
+            });
+        }
+        if n.is_multiple_of(1200) {
+            self.save();
+            self.queue_publish();
+        }
+        if n.is_multiple_of(10) {
+            self.update_status();
+        }
+    }
+}
+
+fn size_tag(size: u64) -> Tag {
+    Tag::id(
+        kt::FILESIZE,
+        if size > u64::from(u32::MAX) {
+            TagValue::U64(size)
+        } else {
+            TagValue::U32(size as u32)
+        },
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keyword_split() {
+        assert_eq!(
+            keywords("The.Big-File (2024) v1.mp4"),
+            ["the", "big", "file", "2024", "mp4"]
+        );
     }
 }
