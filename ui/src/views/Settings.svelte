@@ -1,0 +1,114 @@
+<script lang="ts">
+  import { get, put } from "../lib/api";
+  import { act, fail, toast } from "../lib/state.svelte";
+  import Switch from "../lib/Switch.svelte";
+  import type { Config } from "../lib/types";
+
+  let cfg = $state<Config | null>(null);
+  let saved = $state("");
+  let shared = $state("");
+
+  async function load() {
+    try {
+      cfg = await get<Config>("/config");
+      shared = cfg.shared_dirs.join("\n");
+      saved = JSON.stringify(cfg);
+    } catch (e) { fail(e); }
+  }
+  load();
+
+  const dirty = $derived(cfg != null && (JSON.stringify({ ...cfg, shared_dirs: lines(shared) }) !== saved));
+
+  function lines(t: string) {
+    return t.split("\n").map((l) => l.trim()).filter(Boolean);
+  }
+
+  // Bandwidth presets in KB/s (0 = unlimited).
+  const presets: [string, number, number][] = [
+    ["Use all my bandwidth", 0, 0],
+    ["Keep my connection usable", 0, 500],
+    ["Light (night mode)", 2000, 100],
+  ];
+
+  async function save(e: SubmitEvent) {
+    e.preventDefault();
+    if (!cfg) return;
+    const body = { ...cfg, shared_dirs: lines(shared) };
+    const r = await act(() => put<{ restart_required: boolean }>("/config", body));
+    if (r) {
+      toast(r.restart_required ? "Saved. Restart openmule to use the new ports or API address." : "Settings saved");
+      load();
+    }
+  }
+</script>
+
+<main class="content">
+  <section class="pane">
+    <div class="pagehead"><div><h1>Settings</h1><p>The defaults suit most people. Changes apply right away unless noted.</p></div></div>
+    {#if cfg}
+      <form class="grid" onsubmit={save}>
+        <div class="panel grid">
+          <h2>General</h2>
+          <div class="form">
+            <label class="field"><span>Your name on the network</span><input class="input" bind:value={cfg.nick} /></label>
+          </div>
+          <Switch bind:checked={cfg.auto_connect} label="Connect on start" hint="Log in to an eD2K server and join Kad when openmule starts." />
+        </div>
+
+        <div class="panel grid">
+          <h2>Sharing and folders</h2>
+          <label class="field"><span>Shared folders (one per line)</span>
+            <textarea class="input" rows="4" bind:value={shared} placeholder="/home/me/Shared"></textarea>
+            <small>Finished downloads (Incoming) are always shared. Avoid sharing your whole home folder.</small>
+          </label>
+          <div class="form">
+            <label class="field"><span>Finished downloads (Incoming)</span><input class="input" bind:value={cfg.incoming_dir} /></label>
+            <label class="field"><span>Downloads in progress (Temp)</span><input class="input" bind:value={cfg.temp_dir} /></label>
+          </div>
+        </div>
+
+        <div class="panel grid">
+          <h2>Bandwidth</h2>
+          <div class="chips">
+            {#each presets as [label, down, up] (label)}
+              <button type="button" class="chip" class:on={cfg.max_download_kbps === down && cfg.max_upload_kbps === up}
+                onclick={() => { cfg!.max_download_kbps = down; cfg!.max_upload_kbps = up; }}>{label}</button>
+            {/each}
+          </div>
+          <div class="form">
+            <label class="field"><span>Download limit (KB/s, 0 = none)</span><input class="input" type="number" min="0" bind:value={cfg.max_download_kbps} /></label>
+            <label class="field"><span>Upload limit (KB/s, 0 = none)</span><input class="input" type="number" min="0" bind:value={cfg.max_upload_kbps} /></label>
+            <label class="field"><span>Upload slots</span><input class="input" type="number" min="1" bind:value={cfg.upload_slots} /></label>
+            <label class="field"><span>Max connections</span><input class="input" type="number" min="10" bind:value={cfg.max_connections} /></label>
+          </div>
+        </div>
+
+        <div class="panel grid">
+          <h2>Connection</h2>
+          <Switch bind:checked={cfg.upnp} label="Open ports on the router automatically" hint="UPnP. Gives you a High ID, so more people can send you files." />
+          <Switch bind:checked={cfg.obfuscation} label="Hide my traffic from simple filters" hint="Protocol obfuscation, as in eMule and aMule." />
+          <Switch bind:checked={cfg.kad} label="Use the Kad network" hint="Serverless search and sources. Needs a restart to turn on or off." />
+          <div class="form">
+            <label class="field"><span>TCP port</span><input class="input" type="number" min="1" max="65535" bind:value={cfg.tcp_port} /><small>Needs a restart</small></label>
+            <label class="field"><span>UDP port</span><input class="input" type="number" min="1" max="65535" bind:value={cfg.udp_port} /><small>Needs a restart</small></label>
+          </div>
+        </div>
+
+        <details class="panel">
+          <summary style="cursor:pointer;font-weight:600">Advanced</summary>
+          <div class="form" style="margin-top:14px">
+            <label class="field"><span>Server list URL</span><input class="input" bind:value={cfg.server_met_url} /></label>
+            <label class="field"><span>Kad bootstrap (nodes.dat) URL</span><input class="input" bind:value={cfg.nodes_dat_url} /></label>
+            <label class="field"><span>Remote access address</span><input class="input" bind:value={cfg.api_bind} /><small>127.0.0.1 keeps it local. Other addresses require the access token. Needs a restart.</small></label>
+            <label class="field"><span>Data folder</span><input class="input" value={cfg.data_dir} readonly /></label>
+          </div>
+        </details>
+
+        <div class="row" style="position:sticky;bottom:0;padding:8px 0;background:var(--bg)">
+          <button class="btn primary" type="submit" disabled={!dirty}>Save changes</button>
+          {#if dirty}<button class="btn ghost" type="button" onclick={load}>Discard</button>{/if}
+        </div>
+      </form>
+    {/if}
+  </section>
+</main>

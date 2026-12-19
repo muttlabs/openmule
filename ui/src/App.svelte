@@ -1,0 +1,129 @@
+<script lang="ts">
+  import { onMount } from "svelte";
+  import Icon from "./lib/Icon.svelte";
+  import Logo from "./lib/Logo.svelte";
+  import { rate } from "./lib/format";
+  import { act, addOrSearch, app, go, start, type View } from "./lib/state.svelte";
+  import { post } from "./lib/api";
+  import Login from "./views/Login.svelte";
+  import Transfers from "./views/Transfers.svelte";
+  import Search from "./views/Search.svelte";
+  import Library from "./views/Library.svelte";
+  import Network from "./views/Network.svelte";
+  import Stats from "./views/Stats.svelte";
+  import Settings from "./views/Settings.svelte";
+
+  const nav: [View, string][] = [
+    ["transfers", "Transfers"], ["search", "Search"], ["library", "Library"],
+    ["network", "Network"], ["stats", "Statistics"],
+  ];
+
+  let input = $state("");
+  let box: HTMLInputElement | undefined = $state();
+  let menuOpen = $state(false);
+  let theme = $state(localStorage.getItem("openmule.theme") ?? "auto");
+
+  $effect(() => {
+    const dark = theme === "dark" || (theme === "auto" && matchMedia("(prefers-color-scheme: dark)").matches);
+    document.documentElement.dataset.theme = dark ? "dark" : "light";
+    localStorage.setItem("openmule.theme", theme);
+  });
+
+  const s = $derived(app.status);
+  const ed2k = $derived(
+    !s ? null : s.server ? (s.server.high_id ? "eD2K High ID" : "eD2K Low ID") : s.server_connecting ? "eD2K connecting" : "eD2K offline",
+  );
+  const kad = $derived(
+    !s || !s.kad.enabled ? null : s.kad.connected ? (s.kad.firewalled ? "Kad firewalled" : "Kad open") : "Kad connecting",
+  );
+
+  onMount(() => {
+    start();
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        box?.focus();
+      }
+    };
+    // Paste a link anywhere (outside text fields) to add it.
+    const onPaste = (e: ClipboardEvent) => {
+      const t = e.target as HTMLElement;
+      if (t.closest("input, textarea")) return;
+      const text = e.clipboardData?.getData("text") ?? "";
+      if (/^(ed2k|magnet):/i.test(text.trim())) addOrSearch(text);
+    };
+    addEventListener("keydown", onKey);
+    addEventListener("paste", onPaste);
+    return () => { removeEventListener("keydown", onKey); removeEventListener("paste", onPaste); };
+  });
+
+  function submit(e: SubmitEvent) {
+    e.preventDefault();
+    addOrSearch(input);
+    input = "";
+  }
+
+  function navigate(v: View) {
+    menuOpen = false;
+    go(v);
+  }
+</script>
+
+{#if app.authorized === false || (app.offline && !app.status)}
+  <Login offline={app.authorized !== false} />
+{:else}
+  <div class="app">
+    <nav class="nav" class:open={menuOpen} aria-label="Main">
+      <div class="brand"><Logo /><b>openmule</b></div>
+      {#each nav as [id, label] (id)}
+        <a href={`#/${id}`} aria-current={app.view === id ? "page" : undefined} onclick={(e) => { e.preventDefault(); navigate(id); }}>
+          <Icon name={id} />{label}
+          {#if id === "transfers" && s?.downloads}<span class="count">{s.downloads}</span>{/if}
+          {#if id === "library" && s?.shared_files}<span class="count">{s.shared_files.toLocaleString()}</span>{/if}
+        </a>
+      {/each}
+      <div class="spacer"></div>
+      <a href="#/settings" aria-current={app.view === "settings" ? "page" : undefined} onclick={(e) => { e.preventDefault(); navigate("settings"); }}>
+        <Icon name="settings" />Settings
+      </a>
+      <div class="meters">
+        <div class="meter"><span class="dir down">↓</span><strong>{rate(s?.download_rate ?? 0)}</strong><small>{s ? `${s.connections} connection${s.connections === 1 ? "" : "s"}` : "…"}</small></div>
+        <div class="meter"><span class="dir up">↑</span><strong>{rate(s?.upload_rate ?? 0)}</strong><small>{s ? `${s.shared_files} file${s.shared_files === 1 ? "" : "s"} shared` : "…"}</small></div>
+        <div class="netstate">
+          {#if app.offline}<span class="pill warn">Daemon unreachable</span>{/if}
+          {#if ed2k}<span class="pill" class:ed2k={s?.server?.high_id} class:warn={!s?.server?.high_id}>{ed2k}</span>{/if}
+          {#if kad}<span class="pill" class:kad={s?.kad.connected && !s?.kad.firewalled} class:warn={!s?.kad.connected || s?.kad.firewalled}>{kad}</span>{/if}
+        </div>
+      </div>
+    </nav>
+    <div class="main">
+      <header class="topbar">
+        <button class="icon-btn menu-btn" aria-label="Menu" onclick={() => (menuOpen = !menuOpen)}><Icon name="menu" /></button>
+        <form class="addbox" onsubmit={submit}>
+          <Icon name="plus" />
+          <label class="sr-only" for="addbox">Add a link or search</label>
+          <input id="addbox" bind:this={box} bind:value={input} placeholder="Paste an ed2k link, or type to search…" autocomplete="off" />
+          <kbd>⌘K</kbd>
+        </form>
+        <div class="right">
+          <button class="icon-btn" aria-label="Pause all downloads" title="Pause all downloads"
+            onclick={() => act(() => post("/downloads/pause-all"), "All downloads paused")}><Icon name="pause" /></button>
+          <button class="icon-btn" aria-label="Switch theme" title="Theme: {theme}"
+            onclick={() => (theme = theme === "auto" ? "dark" : theme === "dark" ? "light" : "auto")}>
+            <Icon name={theme === "dark" ? "moon" : "sun"} />
+          </button>
+        </div>
+      </header>
+      {#if app.view === "transfers"}<Transfers />
+      {:else if app.view === "search"}<Search />
+      {:else if app.view === "library"}<Library />
+      {:else if app.view === "network"}<Network />
+      {:else if app.view === "stats"}<Stats />
+      {:else}<Settings />{/if}
+    </div>
+  </div>
+{/if}
+
+<div class="toasts" aria-live="polite">
+  {#each app.toasts as t (t.id)}<div class="toast" class:error={t.error}>{t.text}</div>{/each}
+</div>

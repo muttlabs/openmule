@@ -1,0 +1,56 @@
+// Mirrors the JSON of openmule-core's API views (crates/openmule-core/src/lib.rs).
+
+export interface Issue { code: string; message: string; fix: string }
+export interface ConnectedServer {
+  address: string; name: string; client_id: number; high_id: boolean;
+  flags: number; users: number; files: number;
+}
+export interface KadStatus { enabled: boolean; connected: boolean; firewalled: boolean; contacts: number; alive: number }
+export interface Status {
+  version: string; nick: string; user_hash: string; tcp_port: number; udp_port: number;
+  server: ConnectedServer | null; server_connecting: boolean; kad: KadStatus;
+  download_rate: number; upload_rate: number; downloaded_total: number; uploaded_total: number;
+  shared_files: number; downloads: number; connections: number; issues: Issue[];
+}
+export type DlStatus = "downloading" | "paused" | "completing" | "complete" | "error";
+export type SourceState = "idle" | "connecting" | "asking" | "queued" | "downloading" | "no_needed_parts" | "failed";
+export interface SourceView { address: string; state: SourceState; software: string; queue_rank: number; available_parts: number | null }
+export interface Download {
+  hash: string; name: string; size: number; completed: number; progress: number; status: DlStatus;
+  rate: number; eta_secs: number | null; sources: number; active_sources: number; queued_sources: number;
+  /** One char per part: '#' complete, '-' partly downloaded, ' ' missing. */
+  parts: string; corrupted_parts: number; error: string | null; link: string; hint: string | null;
+  source_list?: SourceView[];
+}
+export interface SearchResult {
+  hash: string; name: string; size: number; sources: number; complete_sources: number; file_type: string;
+  artist?: string | null; album?: string | null; title?: string | null; length?: number | null;
+  bitrate?: number | null; codec?: string | null; known: boolean;
+}
+export interface Search { id: number; text: string; running: boolean; more: boolean; results: SearchResult[] }
+export interface SearchSummary { id: number; text: string; results: number }
+export interface SharedFile { hash: string; name: string; size: number; uploaded: number; requests: number; accepted: number; link: string }
+export interface Upload {
+  nick: string; software: string; address: string; file: string; file_name: string;
+  transferred: number; waiting_secs: number; rank: number;
+}
+export interface Uploads { active: Upload[]; waiting: Upload[] }
+export interface Server { address: string; name: string; description: string; users: number; files: number; failures: number; connected: boolean }
+export interface LogEntry { time: number; level: string; message: string }
+export interface Config {
+  nick: string; tcp_port: number; udp_port: number; data_dir: string; temp_dir: string; incoming_dir: string;
+  shared_dirs: string[]; max_upload_kbps: number; max_download_kbps: number; upload_slots: number;
+  max_connections: number; obfuscation: boolean; auto_connect: boolean; kad: boolean; upnp: boolean;
+  server_met_url: string; nodes_dat_url: string; api_bind: string; api_token: string; web_dir: string;
+}
+export type EngineEvent =
+  | { type: "log"; level: string; message: string }
+  | { type: "server"; connected: boolean; name: string; high_id: boolean }
+  | { type: "kad"; connected: boolean; contacts: number; firewalled: boolean }
+  | { type: "search"; id: number; results: number; running: boolean }
+  | { type: "download_added"; hash: string; name: string }
+  | { type: "download_completed"; hash: string; name: string }
+  | { type: "download_removed"; hash: string }
+  | { type: "library"; files: number }
+  | { type: "stats"; download_rate: number; upload_rate: number }
+  | { type: "message"; from: string; text: string };

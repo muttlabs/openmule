@@ -1,0 +1,39 @@
+const UNITS = ["B", "KB", "MB", "GB", "TB"];
+
+export function bytes(n: number): string {
+  let i = 0;
+  while (n >= 1024 && i < UNITS.length - 1) { n /= 1024; i++; }
+  return `${i === 0 ? n : n.toFixed(n < 10 ? 2 : n < 100 ? 1 : 0)} ${UNITS[i]}`;
+}
+
+export const rate = (n: number) => (n > 0 ? `${bytes(n)}/s` : "–");
+
+export function duration(secs: number): string {
+  if (secs < 60) return "under a minute";
+  const m = Math.round(secs / 60);
+  if (m < 60) return `${m} min`;
+  const h = Math.floor(m / 60);
+  if (h < 48) return `${h} h ${m % 60} min`;
+  return `${Math.round(h / 24)} days`;
+}
+
+const TYPES: Record<string, [string, string]> = {
+  video: ["video", "avi mkv mp4 m4v mov wmv flv webm mpg mpeg ogm ts vob"],
+  audio: ["audio", "mp3 flac ogg opus wav m4a aac wma ape"],
+  disk: ["disk", "iso img bin cue nrg dmg"],
+  doc: ["doc", "pdf epub mobi doc docx txt odt rtf cbr cbz djvu"],
+  archive: ["archive", "zip rar 7z gz bz2 xz tar tgz"],
+};
+
+/** File-type badge: [css class, short label]. */
+export function ftype(name: string): [string, string] {
+  const ext = name.includes(".") ? name.split(".").pop()!.toLowerCase() : "";
+  for (const [cls, exts] of Object.values(TYPES)) {
+    if (exts.split(" ").includes(ext)) return [cls, ext.toUpperCase().slice(0, 4)];
+  }
+  return ["archive", ext ? ext.toUpperCase().slice(0, 4) : "FILE"];
+}
+
+export function copy(text: string): Promise<void> {
+  return navigator.clipboard.writeText(text);
+}

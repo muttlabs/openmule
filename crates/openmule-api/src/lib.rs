@@ -76,6 +76,8 @@ pub fn router(e: Engine, web_dir: PathBuf) -> Router {
         .route("/searches/{id}/more", post(search_more))
         .route("/downloads", get(downloads).post(add_download))
         .route("/downloads/clear-completed", post(clear_completed))
+        .route("/downloads/pause-all", post(|s| all(s, false)))
+        .route("/downloads/resume-all", post(|s| all(s, true)))
         .route("/downloads/{hash}", get(download).delete(cancel))
         .route("/downloads/{hash}/{action}", post(download_action))
         .route(
@@ -368,6 +370,22 @@ async fn download_action(
     } else {
         Err(bad("not possible in the current state"))
     }
+}
+
+/// Pauses or resumes every download.
+async fn all(State(a): State<App>, resume: bool) -> ApiResult {
+    let n =
+        a.e.downloads()
+            .iter()
+            .filter(|d| {
+                if resume {
+                    a.e.resume(&d.hash)
+                } else {
+                    a.e.pause(&d.hash)
+                }
+            })
+            .count();
+    ok(json!({ "changed": n }))
 }
 
 async fn clear_completed(State(a): State<App>) -> ApiResult {

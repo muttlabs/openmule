@@ -1,0 +1,138 @@
+// App-wide reactive state: polled status, live events, toasts and the current view.
+import { ApiError, events, get, post } from "./api";
+import type { EngineEvent, Status } from "./types";
+
+export type View = "transfers" | "search" | "library" | "network" | "stats" | "settings";
+const VIEWS: View[] = ["transfers", "search", "library", "network", "stats", "settings"];
+
+interface Toast { id: number; text: string; error: boolean }
+
+function viewFromHash(): View {
+  const v = location.hash.replace(/^#\/?/, "").split("?")[0] as View;
+  return VIEWS.includes(v) ? v : "transfers";
+}
+
+export const app = $state({
+  view: viewFromHash(),
+  status: null as Status | null,
+  /** null until the first status call; false when the daemon asks for a token. */
+  authorized: null as boolean | null,
+  offline: false,
+  toasts: [] as Toast[],
+  /** Last two minutes of transfer rates, one sample per second. */
+  history: [] as { down: number; up: number }[],
+  /** A search typed into the top bar, handed to the Search view. */
+  pendingSearch: "",
+  /** Bumped by SSE events so views can refresh without waiting for their poll. */
+  tick: 0,
+});
+
+/** `#/search?q=words` deep-links a search. */
+function readHash() {
+  app.view = viewFromHash();
+  const q = new URLSearchParams(location.hash.split("?")[1] ?? "").get("q");
+  if (q) app.pendingSearch = q;
+}
+readHash();
+window.addEventListener("hashchange", readHash);
+
+export function go(v: View) {
+  location.hash = `/${v}`;
+}
+
+let toastId = 0;
+export function toast(text: string, error = false) {
+  const id = ++toastId;
+  app.toasts.push({ id, text, error });
+  setTimeout(() => (app.toasts = app.toasts.filter((t) => t.id !== id)), error ? 7000 : 4000);
+}
+
+export function fail(e: unknown) {
+  toast(e instanceof Error ? e.message : String(e), true);
+}
+
+/** Runs an API action and reports its outcome as a toast. */
+export async function act<T>(fn: () => Promise<T>, done?: string | ((r: T) => string)): Promise<T | undefined> {
+  try {
+    const r = await fn();
+    if (done) toast(typeof done === "string" ? done : done(r));
+    app.tick++;
+    return r;
+  } catch (e) {
+    fail(e);
+  }
+}
+
+/** Adds any link (file, server, server list, nodes list) or searches for text. */
+export async function addOrSearch(input: string) {
+  const text = input.trim();
+  if (!text) return;
+  if (/^(ed2k|magnet):/i.test(text) || /^https?:\/\/.+\.(met|dat)$/i.test(text)) {
+    const lines = text.split(/\s+/).filter((l) => /^(ed2k|magnet|https?):/i.test(l));
+    for (const link of lines) {
+      await act(() => post<{ message: string }>("/links", { link }), (r) => r.message);
+    }
+  } else {
+    app.pendingSearch = text;
+    go("search");
+  }
+}
+
+async function refreshStatus() {
+  try {
+    app.status = await get<Status>("/status");
+    app.authorized = true;
+    app.offline = false;
+    app.history.push({ down: app.status.download_rate, up: app.status.upload_rate });
+    if (app.history.length > 120) app.history.shift();
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 401) app.authorized = false;
+    else app.offline = true;
+  }
+}
+
+let stopEvents: (() => void) | null = null;
+
+function onEvent(e: EngineEvent) {
+  switch (e.type) {
+    case "download_completed":
+      toast(`Download complete: ${e.name}`);
+      notify("Download complete", e.name);
+      break;
+    case "message":
+      toast(`${e.from}: ${e.text}`);
+      break;
+    case "log":
+      if (e.level === "warn" || e.level === "error") toast(e.message, e.level === "error");
+      break;
+  }
+  if (e.type !== "stats" && e.type !== "log") app.tick++;
+}
+
+function notify(title: string, body: string) {
+  if ("Notification" in window && Notification.permission === "granted" && document.hidden) {
+    new Notification(title, { body, icon: "./favicon.svg" });
+  }
+}
+
+let timer: ReturnType<typeof setInterval> | undefined;
+
+export async function start() {
+  clearInterval(timer);
+  stopEvents?.();
+  await refreshStatus();
+  if (app.authorized === false) return;
+  timer = setInterval(refreshStatus, 1000);
+  stopEvents = events(onEvent);
+  if ("Notification" in window && Notification.permission === "default") {
+    // Asked once, on the first user gesture, as browsers require.
+    window.addEventListener("pointerdown", () => Notification.requestPermission(), { once: true });
+  }
+}
+
+/** Polls `fn` every `ms` while mounted, and again whenever an event bumps `app.tick`. */
+export function poll(fn: () => Promise<void>, ms = 1500): () => void {
+  fn();
+  const t = setInterval(fn, ms);
+  return () => clearInterval(t);
+}
