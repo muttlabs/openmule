@@ -1598,9 +1598,7 @@ pub(crate) async fn resolve(host: &str, port: u16) -> Option<Ipv4Addr> {
         })
 }
 
-/// Free bytes on the file system holding `path` (best effort, Unix `df`-free).
-fn free_space(_path: &std::path::Path) -> Option<u64> {
-    // shortcut: no portable free-space API in std; wire up statvfs/GetDiskFreeSpaceEx when
-    // we accept a small platform crate.
-    None
+/// Free bytes on the file system holding `path` (best effort).
+fn free_space(path: &std::path::Path) -> Option<u64> {
+    fs4::available_space(path).ok()
 }
