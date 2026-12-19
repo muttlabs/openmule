@@ -20,7 +20,7 @@ export interface Download {
   rate: number; eta_secs: number | null; sources: number; active_sources: number; queued_sources: number;
   /** One char per part: '#' complete, '-' partly downloaded, ' ' missing. */
   parts: string; corrupted_parts: number; error: string | null; link: string; hint: string | null;
-  priority: Priority; priority_now: Priority; preview: boolean;
+  priority: Priority; priority_now: Priority; preview: boolean; category: string;
   source_list?: SourceView[];
 }
 export interface SearchResult {
@@ -48,7 +48,9 @@ export interface Config {
   shared_dirs: string[]; max_upload_kbps: number; max_download_kbps: number; upload_slots: number;
   max_connections: number; obfuscation: boolean; auto_connect: boolean; kad: boolean; upnp: boolean;
   server_met_url: string; nodes_dat_url: string; api_bind: string; api_token: string; web_dir: string; proxy: string;
+  categories: Category[];
 }
+export interface Category { name: string; incoming_dir: string }
 export type EngineEvent =
   | { type: "log"; level: string; message: string }
   | { type: "server"; connected: boolean; name: string; high_id: boolean }

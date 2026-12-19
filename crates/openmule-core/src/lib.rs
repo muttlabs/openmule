@@ -298,6 +298,7 @@ pub struct DownloadView {
     pub priority_now: Priority,
     /// Downloading in order for preview.
     pub preview: bool,
+    pub category: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1314,6 +1315,18 @@ impl Engine {
         Ok(())
     }
 
+    /// Puts a download in a category ("" = none); it must exist in the config.
+    pub fn set_category(&self, hash: &Md4Hash, category: &str) -> Result<(), String> {
+        if !category.is_empty() && !self.cfg().categories.iter().any(|c| c.name == category) {
+            return Err(format!("no category named {category:?}"));
+        }
+        let mut st = self.state();
+        let d = st.downloads.get_mut(hash).ok_or("unknown download")?;
+        d.category = category.to_owned();
+        d.dirty = true;
+        Ok(())
+    }
+
     /// Upload priority of a shared file; saved in known.met.
     pub fn set_upload_priority(&self, hash: &Md4Hash, p: Priority) -> Result<(), String> {
         {
@@ -1405,6 +1418,16 @@ impl Engine {
             (c.shared_dirs.clone(), c.temp_dir.clone())
         };
         dirs.push(self.cfg().incoming_dir.clone());
+        // Category folders hold finished downloads, so they are shared too.
+        dirs.extend(
+            self.cfg()
+                .categories
+                .iter()
+                .map(|c| c.incoming_dir.clone())
+                .filter(|d| !d.as_os_str().is_empty()),
+        );
+        dirs.sort();
+        dirs.dedup();
         let files = tokio::task::spawn_blocking({
             let dirs = dirs.clone();
             move || library::list_files(&dirs, &temp)
@@ -1504,7 +1527,27 @@ impl Engine {
     // ------------------------------------------------------------ settings
 
     /// Applies new settings; most take effect immediately, ports after a restart.
-    pub fn update_config(&self, new: Config) -> std::io::Result<bool> {
+    pub fn update_config(&self, mut new: Config) -> std::io::Result<bool> {
+        for c in &mut new.categories {
+            c.name = c.name.trim().to_owned();
+        }
+        let mut names: Vec<_> = new.categories.iter().map(|c| c.name.as_str()).collect();
+        names.sort_unstable();
+        if names.iter().any(|n| n.is_empty()) || names.windows(2).any(|w| w[0] == w[1]) {
+            return Err(std::io::Error::other(
+                "category names must be unique and not empty",
+            ));
+        }
+        // Downloads in a removed category fall back to none.
+        {
+            let mut st = self.state();
+            for d in st.downloads.values_mut() {
+                if !d.category.is_empty() && !new.categories.iter().any(|c| c.name == d.category) {
+                    d.category.clear();
+                    d.dirty = true;
+                }
+            }
+        }
         let restart = {
             let mut c = self.cfg();
             let restart = new.tcp_port != c.tcp_port
@@ -1868,7 +1911,7 @@ impl Engine {
 
     /// Moves a verified download to the incoming folder and shares it.
     pub(crate) fn complete(&self, hash: &Md4Hash) {
-        let Some((data, name, size, parts)) = ({
+        let Some((data, name, size, parts, category)) = ({
             let mut st = self.state();
             st.downloads.get_mut(hash).map(|d| {
                 d.status = Status::Completing;
@@ -1877,12 +1920,14 @@ impl Engine {
                     d.name.clone(),
                     d.size,
                     d.part_hashes.clone(),
+                    d.category.clone(),
                 )
             })
         }) else {
             return;
         };
-        let incoming = self.cfg().incoming_dir.clone();
+        let incoming = self.cfg().incoming_for(&category);
+        let _ = std::fs::create_dir_all(&incoming);
         let dest = download::unique_path(&incoming, &name);
         let moved = std::fs::rename(&data, &dest)
             .or_else(|_| std::fs::copy(&data, &dest).and_then(|_| std::fs::remove_file(&data)));
@@ -1994,6 +2039,7 @@ fn download_view(d: &Download) -> DownloadView {
         priority: d.priority,
         priority_now: d.priority.download(d.sources.len()),
         preview: d.preview,
+        category: d.category.clone(),
     }
 }
 

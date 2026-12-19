@@ -141,6 +141,12 @@ pub fn tools() -> Vec<Value> {
             &["hash", "preview"],
         ),
         tool(
+            "set_category",
+            "Put a download in a category (\"\" = none). Categories and their folders are in the config.",
+            json!({ "hash": hash, "category": { "type": "string" } }),
+            &["hash", "category"],
+        ),
+        tool(
             "add_link",
             "Handle any ed2k:// link: file (download), server (add), serverlist or nodeslist (import).",
             json!({ "link": { "type": "string" } }),
@@ -201,6 +207,14 @@ pub async fn call(e: &Engine, name: &str, a: &Value) -> Result<Value, String> {
                 .and_then(Value::as_bool)
                 .ok_or("preview is required")?;
             e.set_preview(&parse_hash(a)?, on)?;
+            Ok(json!({ "ok": true }))
+        }
+        "set_category" => {
+            let c = a
+                .get("category")
+                .and_then(Value::as_str)
+                .ok_or("category is required")?;
+            e.set_category(&parse_hash(a)?, c)?;
             Ok(json!({ "ok": true }))
         }
         "search" => {

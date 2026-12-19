@@ -65,6 +65,18 @@
             <label class="field"><span>Finished downloads (Incoming)</span><input class="input" bind:value={cfg.incoming_dir} /></label>
             <label class="field"><span>Downloads in progress (Temp)</span><input class="input" bind:value={cfg.temp_dir} /></label>
           </div>
+          <div class="grid" style="gap:8px">
+            <span style="font-weight:600">Categories</span>
+            <small class="muted">Group downloads. A category can send its finished files to its own folder, which is shared too.</small>
+            {#each cfg.categories as c, i (i)}
+              <div class="row" style="gap:8px">
+                <input class="input" style="flex:1" placeholder="Name" aria-label="Category name" bind:value={c.name} />
+                <input class="input" style="flex:2" placeholder="Folder (empty = Incoming)" aria-label="Category folder" bind:value={c.incoming_dir} />
+                <button type="button" class="btn ghost danger" onclick={() => cfg!.categories.splice(i, 1)}>Remove</button>
+              </div>
+            {/each}
+            <div><button type="button" class="btn" onclick={() => cfg!.categories.push({ name: "", incoming_dir: "" })}>Add category</button></div>
+          </div>
         </div>
 
         <div class="panel grid">

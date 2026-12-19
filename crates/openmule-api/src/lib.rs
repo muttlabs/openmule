@@ -87,6 +87,10 @@ pub fn router(e: Engine, web_dir: PathBuf) -> Router {
             "/downloads/{hash}/preview",
             axum::routing::put(download_preview),
         )
+        .route(
+            "/downloads/{hash}/category",
+            axum::routing::put(download_category),
+        )
         .route("/downloads/{hash}/{action}", post(download_action))
         .route(
             "/library",
@@ -272,6 +276,21 @@ async fn download_preview(
     Json(b): Json<PreviewBody>,
 ) -> ApiResult {
     a.e.set_preview(&hash(&h)?, b.preview).map_err(bad)?;
+    ok(json!({ "ok": true }))
+}
+
+#[derive(Deserialize)]
+struct CategoryBody {
+    category: String,
+}
+
+/// `{"category": "Movies"}` ("" = none); categories are edited in the config.
+async fn download_category(
+    State(a): State<App>,
+    Path(h): Path<String>,
+    Json(b): Json<CategoryBody>,
+) -> ApiResult {
+    a.e.set_category(&hash(&h)?, &b.category).map_err(bad)?;
     ok(json!({ "ok": true }))
 }
 

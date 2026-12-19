@@ -46,6 +46,26 @@ pub struct Config {
     pub web_dir: PathBuf,
     /// Outgoing proxy: `socks5://[user:pass@]host:port` or `http://…` ("" = direct).
     pub proxy: String,
+    /// Download categories, each optionally with its own finished-files folder.
+    pub categories: Vec<Category>,
+}
+
+/// A download category; `incoming_dir` empty = the normal incoming folder.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Category {
+    pub name: String,
+    #[serde(default)]
+    pub incoming_dir: PathBuf,
+}
+
+impl Config {
+    /// Where finished downloads of `category` go.
+    pub fn incoming_for(&self, category: &str) -> PathBuf {
+        self.categories
+            .iter()
+            .find(|c| c.name == category && !c.incoming_dir.as_os_str().is_empty())
+            .map_or_else(|| self.incoming_dir.clone(), |c| c.incoming_dir.clone())
+    }
 }
 
 impl Default for Config {
@@ -73,6 +93,7 @@ impl Default for Config {
             api_token: String::new(),
             web_dir: PathBuf::from("ui/dist"),
             proxy: String::new(),
+            categories: Vec::new(),
         }
     }
 }

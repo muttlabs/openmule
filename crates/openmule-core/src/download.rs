@@ -11,7 +11,10 @@ use std::time::Instant;
 
 use openmule_proto::hash::{hash_from_parts, part_hash_count};
 use openmule_proto::opcodes::ft;
-use openmule_proto::tag::{Tag, TagValue};
+use openmule_proto::tag::{Tag, TagName, TagValue};
+
+/// part.met tag with the category name (eMule keeps unknown named tags).
+const CATEGORY_TAG: &[u8] = b"openmule_category";
 use openmule_proto::{EMBLOCKSIZE, Md4Hash, PARTSIZE};
 use openmule_storage::part_met::{self, PartMet};
 use serde::Serialize;
@@ -127,6 +130,8 @@ pub struct Download {
     /// Fetch the first and last parts, then the rest in order, so the file
     /// can be previewed (played) while it downloads.
     pub preview: bool,
+    /// Category name ("" = none).
+    pub category: String,
 }
 
 impl Download {
@@ -337,6 +342,12 @@ impl Download {
             Tag::id(ft::DLPRIORITY, TagValue::U8(self.priority.to_met())),
         ];
         let mut tags = tags;
+        if !self.category.is_empty() {
+            tags.push(Tag::new(
+                TagName::Str(CATEGORY_TAG.into()),
+                TagValue::Str(self.category.clone()),
+            ));
+        }
         if self.preview {
             tags.push(Tag::id(ft::DL_PREVIEW, TagValue::U32(1)));
         }
@@ -411,6 +422,13 @@ impl Download {
             d.status = Status::Paused;
         }
         let tag = |id| met.tags.iter().find(|t| t.id_of() == Some(id));
+        d.category = met
+            .tags
+            .iter()
+            .find(|t| t.name == TagName::Str(CATEGORY_TAG.into()))
+            .and_then(Tag::as_str)
+            .unwrap_or_default()
+            .to_owned();
         d.preview = tag(ft::DL_PREVIEW)
             .and_then(Tag::as_u64)
             .is_some_and(|v| v & 1 != 0);
@@ -449,6 +467,7 @@ impl Download {
             verifying: Vec::new(),
             priority: Priority::Auto,
             preview: false,
+            category: String::new(),
         }
     }
 }
@@ -534,10 +553,12 @@ mod tests {
         // Writing the end part completes part 1.
         assert_eq!(d.write(PARTSIZE, &[0; 1000]).unwrap(), [1]);
         d.priority = Priority::High;
+        d.category = "Movies".into();
         d.save().unwrap();
         let again = Download::load(&d.met_path).unwrap();
         assert_eq!(again.size, size);
         assert_eq!(again.priority, Priority::High);
+        assert_eq!(again.category, "Movies");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -6,7 +6,7 @@
   import Icon from "../lib/Icon.svelte";
   import Notes from "../lib/Notes.svelte";
   import Priority from "../lib/Priority.svelte";
-  import type { Download, Uploads } from "../lib/types";
+  import type { Config, Download, Uploads } from "../lib/types";
 
   type Tab = "downloading" | "uploading" | "waiting" | "completed";
   let tab = $state<Tab>("downloading");
@@ -15,9 +15,14 @@
   let selected = $state<string | null>(null);
   let detail = $state<Download | null>(null);
 
+  let cats = $state<string[]>([]);
+  let cat = $state<string | null>(null);
+  get<Config>("/config").then((c) => (cats = c.categories.map((x) => x.name)), () => {});
+
   const done = (d: Download) => d.status === "complete";
-  const active = $derived(downloads.filter((d) => !done(d)));
-  const completed = $derived(downloads.filter(done));
+  const shown = $derived(cat === null ? downloads : downloads.filter((d) => d.category === cat));
+  const active = $derived(shown.filter((d) => !done(d)));
+  const completed = $derived(shown.filter(done));
   const totalRate = $derived(active.reduce((n, d) => n + d.rate, 0));
   const left = $derived(active.reduce((n, d) => n + (d.size - d.completed), 0));
 
@@ -95,6 +100,13 @@
       <button role="tab" aria-selected={tab === "completed"} onclick={() => (tab = "completed")}>Completed<span class="n">{completed.length}</span></button>
     </div>
 
+    {#if cats.length && (tab === "downloading" || tab === "completed")}
+      <div class="chips" style="margin-bottom:10px" aria-label="Category">
+        <button class="chip" class:on={cat === null} onclick={() => (cat = null)}>All</button>
+        {#each cats as c (c)}<button class="chip" class:on={cat === c} onclick={() => (cat = c)}>{c}</button>{/each}
+        <button class="chip" class:on={cat === ""} onclick={() => (cat = "")}>No category</button>
+      </div>
+    {/if}
     {#if tab === "downloading" || tab === "completed"}
       {@const list = tab === "downloading" ? active : completed}
       {#if list.length === 0}
@@ -168,6 +180,12 @@
         <dt>Speed</dt><dd>{rate(d.rate)}</dd>
         <dt>Sources</dt><dd>{d.active_sources} sending, {d.queued_sources} queued, {d.sources} known</dd>
         {#if d.status !== "complete"}<dt>Priority</dt><dd><Priority path={`/downloads/${d.hash}/priority`} value={d.priority} now={d.priority_now} /></dd>{/if}
+        {#if d.status !== "complete" && cats.length}<dt>Category</dt><dd>
+          <select class="input" style="width:auto" aria-label="Category" value={d.category}
+            onchange={(e) => act(() => put(`/downloads/${d.hash}/category`, { category: e.currentTarget.value }), "Category changed")}>
+            <option value="">None</option>
+            {#each cats as c (c)}<option value={c}>{c}</option>{/each}
+          </select></dd>{/if}
         {#if d.status !== "complete"}<dt>Order</dt><dd><label title="Gets the first and last parts first, then the rest in order, so you can start playing it early."><input type="checkbox" checked={d.preview} onchange={(e) => act(() => put(`/downloads/${d.hash}/preview`, { preview: e.currentTarget.checked }), e.currentTarget.checked ? "Downloading in order for preview" : "Back to rarest parts first")} /> In order, for preview</label></dd>{/if}
         <dt>Hash</dt><dd style="font-family:ui-monospace,monospace;font-size:11.5px">{d.hash}</dd>
       </dl>
