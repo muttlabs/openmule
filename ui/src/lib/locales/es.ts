@@ -44,7 +44,7 @@ export default {
   "e.g. NAS": "p. ej. NAS",
   Connections: "Conexiones",
   "Connected to {where}.": "Conectado a {where}.",
-  "this computer's openmule": "el openmule de este equipo",
+  "this computer's openmule": "este equipo",
   "Switch to another openmule, for example one on a NAS or a server.": "Cambia a otro openmule, por ejemplo uno en un NAS o un servidor.",
   "This computer": "Este equipo",
   "Forget {name}": "Olvidar {name}",

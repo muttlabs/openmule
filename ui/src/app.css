@@ -377,9 +377,54 @@ table.list.mini th { position: static; }
 table.list td small { margin-left: 4px; }
 @media (max-width: 860px) {
   .filter { width: 140px; }
-  table.list th:first-child { width: 52% !important; }
-  table.list th.st { width: 30% !important; }
-  table.list th.sp { width: 18% !important; }
+  table.list th:first-child { width: 60% !important; }
+  table.list th.st { width: 40% !important; }
   .inspector { position: fixed; inset: 0; max-height: none; z-index: 30; background: var(--surface); }
   .keys { display: none !important; }
 }
+
+/* ---------- consistency pass ---------- */
+/* The shell never scrolls as a whole: only the panes inside it do. */
+html, body { overflow: hidden; overscroll-behavior: none; }
+.app > * { min-height: 0; }
+.main { min-height: 0; overflow: hidden; }
+/* One height for every single-line control so fields, selects and buttons line up. */
+:root { --control: 34px; --control-s: 28px; }
+.input, select.input, .btn, .addbox { height: var(--control); }
+.input, select.input { padding: 0 10px; line-height: calc(var(--control) - 2px); }
+textarea.input { height: auto; padding: 7px 10px; line-height: 1.5; }
+select.input { appearance: none; -webkit-appearance: none; padding-right: 30px; background-repeat: no-repeat; background-position: right 10px center; background-size: 10px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%2393a0b4' stroke-width='1.6' stroke-linecap='round'/%3E%3C/svg%3E"); }
+.btn { padding: 0 12px; justify-content: center; white-space: nowrap; }
+.btn.small, .icon-btn.small { height: var(--control-s); }
+.btn.small { padding: 0 10px; }
+.icon-btn { width: var(--control); height: var(--control); }
+.icon-btn.small { width: var(--control-s); }
+.filter { height: var(--control-s); }
+/* Visually hidden inputs (switches, .sr-only) are absolutely positioned: keep them inside
+   their scrolling pane, or they stretch the whole page and let it scroll. */
+.switch, .pane, .main, .grid-wrap, .inspector-body { position: relative; }
+/* Fields in a form row share row tracks, so a label that wraps does not push its input
+   below its neighbours'. */
+.form { align-items: start; }
+@supports (grid-template-rows: subgrid) {
+  .form > .field { grid-row: span 3; grid-template-rows: subgrid; row-gap: 5px; }
+  .form { row-gap: 9px; }
+}
+.form > .field > span { align-self: end; }
+/* Long content never widens a panel or a page header beyond the window. */
+.grid { grid-template-columns: minmax(0, 1fr); }
+.row, .pagehead, .pagehead .actions, .toolbar { flex-wrap: wrap; }
+.pagehead > div:first-child { min-width: 0; flex: 1 1 260px; }
+/* Hints read the same everywhere. */
+.panel small, .row > small { color: var(--muted); font-size: 12.5px; }
+/* Settings' save bar reaches the pane's edges, so nothing shows below or beside it. */
+.savebar { position: sticky; bottom: -22px; margin: 0 -24px -22px; padding: 10px 24px; background: var(--bg); border-top: 1px solid var(--line); z-index: 2; }
+@media (max-width: 860px) { .savebar { bottom: -16px; margin: 0 -12px -16px; padding: 10px 12px; } }
+@media (max-width: 1180px) { .keys { display: none !important; } }
+table.list .status { max-width: none; display: inline; }
+.kv4 { align-items: center; }
+/* Stat tiles: values sit on one line across the row even when a label wraps. */
+.stats > .stat { display: grid; grid-template-rows: 1fr auto; }
+.stats > .stat small { align-self: start; }
+.kv dd { white-space: nowrap; }

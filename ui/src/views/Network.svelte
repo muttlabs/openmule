@@ -81,7 +81,7 @@
 
     <div class="pagehead"><div><h2 style="margin:0;font:600 16px var(--font-ui)">{t("Servers")}</h2></div>
       <form class="actions" onsubmit={addServer}>
-        <input class="input" bind:value={address} placeholder={t("host:port or server.met URL")} aria-label={t("Server address or list URL")} />
+        <input class="input" style="width:280px" bind:value={address} placeholder={t("host:port or server.met URL")} aria-label={t("Server address or list URL")} />
         <button class="btn" type="submit">{t("Add")}</button>
       </form>
     </div>

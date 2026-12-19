@@ -189,8 +189,8 @@
       {:else}<Settings />{/if}
       <footer class="statusbar" role="status">
         {#if app.offline}<span class="pill warn">{t("Daemon unreachable")}</span>{/if}
-        {#if ed2k}<span><i class="dot" style:--c={s?.server?.high_id ? "var(--ed2k)" : "var(--queued)"}></i>{ed2k}{#if s?.server} · {s.server.name}{/if}</span>{/if}
-        {#if kad}<span><i class="dot" style:--c={s?.kad.connected && !s?.kad.firewalled ? "var(--kad)" : "var(--queued)"}></i>{kad}{#if s?.kad.connected} · {t("{n} contacts", { n: s.kad.contacts.toLocaleString(lang) })}{/if}</span>{/if}
+        {#if ed2k}<span><i class="dot" style:--c={s?.server?.high_id ? "var(--ed2k)" : "var(--queued)"}></i><span>{ed2k}{#if s?.server}<span class="hide-sm">{" · "}{s.server.name}</span>{/if}</span></span>{/if}
+        {#if kad}<span><i class="dot" style:--c={s?.kad.connected && !s?.kad.firewalled ? "var(--kad)" : "var(--queued)"}></i><span>{kad}{#if s?.kad.connected}<span class="hide-sm">{" · "}{t("{n} contacts", { n: s.kad.contacts.toLocaleString(lang) })}</span>{/if}</span></span>{/if}
         {#if s?.update}<a href={s.update.url} target={desktop ? undefined : "_blank"} rel="noopener">{t("openmule {v} is out", { v: s.update.version })}</a>{/if}
         <span class="grow"></span>
         <span class="num" title={t("Download speed")}>↓ {rate(s?.download_rate ?? 0)}</span>

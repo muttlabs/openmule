@@ -115,7 +115,7 @@
           </div>
           <div class="row" style="gap:8px">
             <label class="sr-only" for="conn-name">{t("Name for this connection")}</label>
-            <input id="conn-name" class="input" style="max-width:220px" placeholder={t("Name for this connection")} bind:value={connName} />
+            <input id="conn-name" class="input" style="width:260px" placeholder={t("Name for this connection")} bind:value={connName} />
             <button type="button" class="btn" disabled={!connName.trim()} onclick={rememberThis}>{t("Remember this connection")}</button>
           </div>
         </div>
@@ -216,7 +216,7 @@
           </div>
         </details>
 
-        <div class="row" style="position:sticky;bottom:0;padding:8px 0;background:var(--bg)">
+        <div class="row savebar">
           <button class="btn primary" type="submit" disabled={!dirty}>{t("Save changes")}</button>
           {#if dirty}<button class="btn ghost" type="button" onclick={load}>{t("Discard")}</button>{/if}
         </div>

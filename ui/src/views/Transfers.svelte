@@ -148,10 +148,10 @@
       <div class="grid-wrap grow">
         <table class="list">
           <thead><tr>
-            <th style="width:32%">{t("Name")}</th><th class="num hide-sm" style="width:8%">{t("Size")}</th>
-            <th class="hide-sm" style="width:17%">{t("Progress")}</th><th class="num sp" style="width:9%">{t("Speed")}</th>
-            <th class="num hide-sm" style="width:7%">{t("Sources")}</th><th class="hide-md" style="width:8%">{t("Priority")}</th>
-            <th class="st" style="width:11%">{t("Status")}</th><th class="num hide-md" style="width:8%">{t("Remaining")}</th>
+            <th style="width:30%">{t("Name")}</th><th class="num hide-sm" style="width:8%">{t("Size")}</th>
+            <th class="hide-sm" style="width:15%">{t("Progress")}</th><th class="num hide-sm" style="width:8%">{t("Speed")}</th>
+            <th class="num hide-sm" style="width:7%">{t("Sources")}</th><th class="hide-md" style="width:9%">{t("Priority")}</th>
+            <th class="st" style="width:15%">{t("Status")}</th><th class="num hide-md" style="width:8%">{t("Remaining")}</th>
           </tr></thead>
           <tbody>
             {#each list as d (d.hash)}
@@ -161,7 +161,7 @@
                 <td><div class="name"><span class="ftype {cls}">{label}</span><span class="t" title={d.name}>{d.name}</span></div></td>
                 <td class="num hide-sm">{bytes(d.size)}</td>
                 <td class="hide-sm"><div class="meter-cell"><div class="bar" class:off={d.status === "paused"}><i style:width={`${d.progress * 100}%`}></i></div><span class="num">{Math.floor(d.progress * 100)} %</span></div></td>
-                <td class="num">{rate(d.rate)}</td>
+                <td class="num hide-sm">{rate(d.rate)}</td>
                 <td class="num hide-sm">{d.active_sources}<span class="muted">/{d.sources}</span></td>
                 <td class="hide-md" title={d.priority === "auto" ? t("Auto ({p})", { p: t(PRIO[d.priority_now]) }) : undefined}>{#if d.status !== "complete"}{t(PRIO[d.priority_now])}{#if d.priority === "auto"} <small class="muted">{t("auto")}</small>{/if}{/if}</td>
                 <td><span class="status {sc}" title={d.hint ? t(d.hint) : st}>{st}</span></td>
@@ -230,9 +230,9 @@
           </div>
           <dl class="kv4">
             <dt>{t("Progress")}</dt><dd>{(d.progress * 100).toLocaleString(lang, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} % · {t("{done} of {size}", { done: bytes(d.completed), size: bytes(d.size) })}</dd>
-            <dt>{t("Remaining")}</dt><dd>{bytes(d.size - d.completed)}{#if d.eta_secs != null && d.rate > 0} · {t("about {time}", { time: duration(d.eta_secs) })}{/if}</dd>
+            <dt>{t("Remaining")}</dt><dd>{bytes(d.size - d.completed)}{#if d.eta_secs != null && d.rate > 0}{" · "}{t("about {time}", { time: duration(d.eta_secs) })}{/if}</dd>
             <dt>{t("Sources")}</dt><dd>{t("{a} sending, {q} queued, {k} known", { a: d.active_sources, q: d.queued_sources, k: d.sources })}</dd>
-            <dt>{t("Parts")}</dt><dd>{t("{done} of {total} complete", { done: [...d.parts].filter((c) => c === "#").length, total: d.parts.length })}{#if d.corrupted_parts} · {t("Corrupt parts downloaded again: {n}", { n: d.corrupted_parts })}{/if}</dd>
+            <dt>{t("Parts")}</dt><dd>{t("{done} of {total} complete", { done: [...d.parts].filter((c) => c === "#").length, total: d.parts.length })}{#if d.corrupted_parts}{" · "}{t("Corrupt parts downloaded again: {n}", { n: d.corrupted_parts })}{/if}</dd>
             {#if d.status !== "complete"}
               <dt>{t("Priority")}</dt><dd><Priority path={`/downloads/${d.hash}/priority`} value={d.priority} now={d.priority_now} /></dd>
               {#if cats.length}<dt>{t("Category")}</dt><dd>
