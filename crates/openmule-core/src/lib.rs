@@ -695,13 +695,19 @@ impl Engine {
 
     /// Opens an outgoing TCP connection, through the configured proxy if any.
     pub async fn dial(&self, addr: SocketAddrV4) -> std::io::Result<tokio::net::TcpStream> {
-        let (via, bind) = (self.cfg().proxy.clone(), self.cfg().bind_ip());
+        let (via, bind) = {
+            let c = self.cfg();
+            (c.proxy.clone(), c.bind_ip())
+        };
         proxy::connect(&via, bind, &addr.ip().to_string(), addr.port()).await
     }
 
     /// Downloads `url`, through the configured proxy if any.
     pub async fn fetch(&self, url: &str) -> std::io::Result<Vec<u8>> {
-        let (via, bind) = (self.cfg().proxy.clone(), self.cfg().bind_ip());
+        let (via, bind) = {
+            let c = self.cfg();
+            (c.proxy.clone(), c.bind_ip())
+        };
         http::request_via(&via, bind, "GET", url, &[], &[]).await
     }
 
