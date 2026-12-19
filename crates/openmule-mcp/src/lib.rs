@@ -347,3 +347,46 @@ pub async fn call(e: &Engine, name: &str, a: &Value) -> Result<Value, String> {
         _ => Err(format!("unknown tool: {name}")),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tools_are_well_formed() {
+        let tools = tools();
+        let mut names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
+        assert_eq!(names.len(), tools.len(), "every tool has a name");
+        for t in &tools {
+            assert!(t["description"].as_str().is_some_and(|d| !d.is_empty()));
+            let schema = &t["inputSchema"];
+            assert_eq!(schema["type"], "object");
+            // Every required argument is declared.
+            for r in schema["required"].as_array().into_iter().flatten() {
+                assert!(
+                    schema["properties"].get(r.as_str().unwrap()).is_some(),
+                    "{t}"
+                );
+            }
+        }
+        names.sort_unstable();
+        let n = names.len();
+        names.dedup();
+        assert_eq!(names.len(), n, "tool names are unique");
+        assert!(names.contains(&"get_status"));
+    }
+
+    #[test]
+    fn arguments_are_validated() {
+        let a = json!({ "q": "", "n": 3, "hash": "31d6cfe0d16ae931b73c59d7e0c089c0" });
+        assert_eq!(arg_str(&a, "q"), None);
+        assert_eq!(arg_str(&a, "n"), None);
+        assert_eq!(arg_str(&a, "missing"), None);
+        assert!(parse_hash(&a).is_ok());
+        assert_eq!(parse_hash(&json!({})).unwrap_err(), "hash is required");
+        assert_eq!(
+            parse_hash(&json!({ "hash": "xyz" })).unwrap_err(),
+            "invalid hash"
+        );
+    }
+}

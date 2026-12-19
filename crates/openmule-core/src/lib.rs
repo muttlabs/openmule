@@ -2276,3 +2276,55 @@ pub(crate) async fn resolve(host: &str, port: u16) -> Option<Ipv4Addr> {
 fn free_space(path: &std::path::Path) -> Option<u64> {
     fs4::available_space(path).ok()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn result(size: u64, file_type: &str) -> SearchResult {
+        SearchResult {
+            hash: Md4Hash::default(),
+            name: "x".into(),
+            size,
+            sources: 1,
+            complete_sources: 0,
+            file_type: file_type.into(),
+            artist: None,
+            album: None,
+            title: None,
+            length: None,
+            bitrate: None,
+            codec: None,
+            known: false,
+        }
+    }
+
+    #[test]
+    fn query_filters_apply_locally() {
+        let any = SearchQuery::default();
+        assert!(matches_query(&any, &result(5, "")));
+        let q = SearchQuery {
+            min_size: Some(10),
+            max_size: Some(20),
+            file_type: Some("Video".into()),
+            ..SearchQuery::default()
+        };
+        assert!(matches_query(&q, &result(10, "video")));
+        assert!(matches_query(&q, &result(20, "Video")));
+        assert!(!matches_query(&q, &result(9, "Video")));
+        assert!(!matches_query(&q, &result(21, "Video")));
+        assert!(!matches_query(&q, &result(15, "Audio")));
+        let empty_type = SearchQuery {
+            file_type: Some(String::new()),
+            ..SearchQuery::default()
+        };
+        assert!(matches_query(&empty_type, &result(1, "Audio")));
+    }
+
+    #[test]
+    fn version_string_is_dotted() {
+        let v = version_string();
+        assert_eq!(v.split('.').count(), 3, "{v}");
+        assert!(v.split('.').all(|p| p.parse::<u32>().is_ok()), "{v}");
+    }
+}

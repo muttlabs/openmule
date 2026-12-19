@@ -179,3 +179,30 @@ fn known_aich(k: &KnownFile) -> Option<AichHash> {
         .and_then(Tag::as_str)
         .and_then(|s| s.parse().ok())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn list_files_skips_hidden_and_excluded() {
+        let root = std::env::temp_dir().join(format!("om-lib-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let temp = root.join("temp");
+        for d in [root.join("a/b"), root.join(".hidden"), temp.clone()] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        for f in [
+            "one.txt",
+            "a/b/two.txt",
+            ".dot",
+            ".hidden/x.txt",
+            "temp/001.part",
+        ] {
+            std::fs::write(root.join(f), b"x").unwrap();
+        }
+        let got = list_files(&[root.clone(), root.clone()], &temp);
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(got, vec![root.join("a/b/two.txt"), root.join("one.txt")]);
+    }
+}

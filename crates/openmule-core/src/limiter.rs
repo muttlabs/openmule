@@ -46,3 +46,32 @@ impl Limiter {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn unlimited_never_waits() {
+        let l = Limiter::new(0);
+        let t = tokio::time::Instant::now();
+        l.acquire(10_000_000).await;
+        assert_eq!(t.elapsed(), Duration::ZERO);
+    }
+
+    #[tokio::test]
+    async fn limited_paces_to_rate() {
+        // 10 kB/s, empty bucket: 2 kB needs about 200 ms.
+        let l = Limiter::new(10_000);
+        let t = Instant::now();
+        l.acquire(2_000).await;
+        let e = t.elapsed();
+        assert!(e >= Duration::from_millis(150), "{e:?}");
+        assert!(e < Duration::from_secs(2), "{e:?}");
+        // Lifting the limit takes effect immediately.
+        l.set_rate(0);
+        let t = Instant::now();
+        l.acquire(1 << 30).await;
+        assert!(t.elapsed() < Duration::from_millis(50));
+    }
+}

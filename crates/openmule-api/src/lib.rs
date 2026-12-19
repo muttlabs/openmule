@@ -746,4 +746,39 @@ mod tests {
         assert_eq!(granted(&c, None, false), None);
         assert_eq!(granted(&c, Some("ro"), false), Some(Scope::Read));
     }
+
+    #[test]
+    fn token_only_for_remote_binds() {
+        let mut c = Config {
+            api_bind: "127.0.0.1:4711".into(),
+            ..Config::default()
+        };
+        assert_eq!(ensure_token(&mut c), None);
+        c.api_bind = "localhost:4711".into();
+        assert_eq!(ensure_token(&mut c), None);
+        c.api_bind = "0.0.0.0:4711".into();
+        let t = ensure_token(&mut c).expect("remote bind gets a token");
+        assert_eq!(t.len(), 48);
+        assert!(t.bytes().all(|b| b.is_ascii_hexdigit()));
+        // An existing token is kept.
+        assert_eq!(ensure_token(&mut c), None);
+        assert_eq!(c.api_token, t);
+    }
+
+    #[test]
+    fn constant_eq_compares_whole_values() {
+        assert!(constant_eq(b"abc", b"abc"));
+        assert!(!constant_eq(b"abc", b"abd"));
+        assert!(!constant_eq(b"abc", b"ab"));
+        assert!(constant_eq(b"", b""));
+    }
+
+    #[test]
+    fn hashes_parse_or_fail_as_bad_request() {
+        assert!(hash("31d6cfe0d16ae931b73c59d7e0c089c0").is_ok());
+        assert!(matches!(
+            hash("zz"),
+            Err(ApiError(StatusCode::BAD_REQUEST, _))
+        ));
+    }
 }
