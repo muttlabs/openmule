@@ -171,7 +171,7 @@
         <h2 style="word-break:break-word">{d.name}</h2>
         <button class="icon-btn close" aria-label={t("Close details")} onclick={() => { selected = null; detail = null; }}><Icon name="close" /></button>
       </div>
-      {#if d.hint || d.error}<p class="muted" style="margin:0">{d.error ?? d.hint}</p>{/if}
+      {#if d.hint || d.error}<p class="muted" style="margin:0">{d.error ?? t(d.hint ?? "")}</p>{/if}
       <Trail parts={d.parts} big max={48} />
       <dl class="kv">
         <dt>{t("Progress")}</dt><dd>{(d.progress * 100).toFixed(1)}% · {t("{done} of {size}", { done: bytes(d.completed), size: bytes(d.size) })}</dd>

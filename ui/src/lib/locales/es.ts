@@ -359,4 +359,8 @@ export default {
   "Good quality, correct name…": "Buena calidad, nombre correcto…",
   "Download complete": "Descarga completada",
   "Cannot reach openmule. Is it running?": "No se puede contactar con openmule. ¿Está en marcha?",
+  "1 connection": "1 conexión",
+  // Status hints sent by the engine (lib.rs, download_view)
+  "Connecting to sources…": "Conectando con las fuentes…",
+  "Looking for sources: nobody sharing this file has been found yet. It can take a while for rare files.": "Buscando fuentes: aún no se ha encontrado a nadie que comparta este archivo. Con archivos raros puede tardar.",
 } satisfies Record<string, string>;

@@ -112,7 +112,7 @@
         <Icon name="settings" />{t("Settings")}
       </a>
       <div class="meters">
-        <div class="meter"><span class="dir down">↓</span><strong>{rate(s?.download_rate ?? 0)}</strong><small>{s ? `${s.connections} connection${s.connections === 1 ? "" : "s"}` : "…"}</small></div>
+        <div class="meter"><span class="dir down">↓</span><strong>{rate(s?.download_rate ?? 0)}</strong><small>{s ? (s.connections === 1 ? t("1 connection") : t("{n} connections", { n: s.connections })) : "…"}</small></div>
         <div class="meter"><span class="dir up">↑</span><strong>{rate(s?.upload_rate ?? 0)}</strong><small>{s ? (s.shared_files === 1 ? t("1 file shared") : t("{n} files shared", { n: s.shared_files })) : "…"}</small></div>
         <div class="netstate">
           {#if app.offline}<span class="pill warn">{t("Daemon unreachable")}</span>{/if}
