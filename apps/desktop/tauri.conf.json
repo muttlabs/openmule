@@ -1,0 +1,25 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "openmule",
+  "identifier": "org.openmule.desktop",
+  "build": {
+    "frontendDist": "../../ui/dist",
+    "devUrl": "http://localhost:5173",
+    "beforeBuildCommand": "npm --prefix ../../ui run build"
+  },
+  "app": {
+    "windows": [],
+    "security": { "csp": null }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": ["icons/icon.png"],
+    "category": "Utility",
+    "shortDescription": "eD2K and Kad file sharing",
+    "licenseFile": "../../LICENSE"
+  },
+  "plugins": {
+    "deep-link": { "desktop": { "schemes": ["ed2k"] } }
+  }
+}

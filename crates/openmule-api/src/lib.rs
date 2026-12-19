@@ -109,11 +109,14 @@ pub fn router(e: Engine, web_dir: PathBuf) -> Router {
 
 /// Serves until the engine shuts down.
 pub async fn serve(e: Engine) -> std::io::Result<()> {
-    let (bind, web_dir) = {
-        let c = e.cfg();
-        (c.api_bind.clone(), c.web_dir.clone())
-    };
+    let bind = e.cfg().api_bind.clone();
     let listener = tokio::net::TcpListener::bind(&bind).await?;
+    serve_on(e, listener).await
+}
+
+/// Serves the API on a listener the caller bound (the desktop app picks a free port).
+pub async fn serve_on(e: Engine, listener: tokio::net::TcpListener) -> std::io::Result<()> {
+    let web_dir = e.cfg().web_dir.clone();
     e.log(
         "info",
         format!("API listening on http://{}", listener.local_addr()?),

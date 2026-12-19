@@ -7,7 +7,11 @@ const KEY_TOKEN = "openmule.token";
 
 export const conn = {
   /** Base URL of the daemon; empty means the page's own origin. */
-  get url(): string { return localStorage.getItem(KEY_URL) ?? ""; },
+  /** Base URL of the daemon; empty means the page's own origin. The desktop app injects
+   * the address of its embedded engine as `window.__OPENMULE_URL__`. */
+  get url(): string {
+    return localStorage.getItem(KEY_URL) || (window as { __OPENMULE_URL__?: string }).__OPENMULE_URL__ || "";
+  },
   get token(): string { return localStorage.getItem(KEY_TOKEN) ?? ""; },
   save(url: string, token: string) {
     localStorage.setItem(KEY_URL, url.replace(/\/+$/, ""));

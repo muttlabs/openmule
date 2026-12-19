@@ -1,0 +1,167 @@
+//! openmule desktop app: the web UI in a native window, the engine running in-process.
+//!
+//! On start it runs the engine with the user's settings and serves the API on loopback;
+//! the window loads the bundled UI and talks to that API. If another openmule (for
+//! example `openmuled`) already holds the ports, the window attaches to it instead.
+//! The UI's connection screen can point it at a remote openmuled as well.
+//!
+//! Closing the window keeps openmule running in the tray, like eMule and aMule.
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use openmule_core::{Config, Engine};
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri_plugin_deep_link::DeepLinkExt;
+
+/// The engine this window controls, when it runs in-process.
+struct Local(Option<Engine>);
+
+fn main() {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_env("OPENMULE_LOG")
+                .unwrap_or_else(|_| "info".into()),
+        )
+        .init();
+    let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+    let (engine, url) = rt.block_on(start_engine());
+    tauri::async_runtime::set(rt.handle().clone());
+
+    tauri::Builder::default()
+        // A second launch (e.g. a clicked ed2k:// link on Windows/Linux) hands its
+        // arguments to this instance instead.
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _| {
+            for a in argv.iter().filter(|a| a.starts_with("ed2k://")) {
+                add_link(app, a);
+            }
+            show(app);
+        }))
+        .plugin(tauri_plugin_deep_link::init())
+        .manage(Local(engine))
+        .setup(move |app| {
+            #[cfg(any(windows, target_os = "linux"))]
+            let _ = app.deep_link().register_all();
+            let handle = app.handle().clone();
+            app.deep_link().on_open_url(move |event| {
+                for u in event.urls() {
+                    add_link(&handle, u.as_str());
+                }
+            });
+            // Links passed on the command line at first launch.
+            for a in std::env::args().filter(|a| a.starts_with("ed2k://")) {
+                add_link(app.handle(), &a);
+            }
+            let init = format!("window.__OPENMULE_URL__ = {:?};", url);
+            WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+                .title("openmule")
+                .inner_size(1280.0, 820.0)
+                .min_inner_size(380.0, 500.0)
+                .initialization_script(&init)
+                .build()?;
+            tray(app.handle())?;
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.hide();
+            }
+        })
+        .build(tauri::generate_context!())
+        .expect("error while building openmule")
+        .run(|app, event| {
+            // Save part files and unmap router ports however the app ends.
+            if let RunEvent::Exit = event
+                && let Some(e) = app.state::<Local>().0.clone()
+            {
+                tauri::async_runtime::block_on(e.shutdown());
+            }
+        });
+}
+
+/// Starts the engine and its API on loopback. Returns the API base URL for the UI.
+async fn start_engine() -> (Option<Engine>, String) {
+    let mut cfg = match Config::load(None) {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::error!("config error: {e}; using defaults");
+            Config::default()
+        }
+    };
+    let configured = cfg.api_bind.clone();
+    if openmule_api::ensure_token(&mut cfg).is_some() {
+        let _ = cfg.save();
+    }
+    match Engine::start(cfg).await {
+        Ok(e) => {
+            // The configured address (it may be reachable remotely), else any free loopback port.
+            let listener = match tokio::net::TcpListener::bind(&configured).await {
+                Ok(l) => l,
+                Err(_) => tokio::net::TcpListener::bind("127.0.0.1:0")
+                    .await
+                    .expect("loopback listener"),
+            };
+            let port = listener.local_addr().map(|a| a.port()).unwrap_or(0);
+            tokio::spawn(openmule_api::serve_on(e.clone(), listener));
+            (Some(e), format!("http://127.0.0.1:{port}"))
+        }
+        Err(err) => {
+            // Most likely openmuled already runs with these ports: attach to it.
+            tracing::warn!("engine not started ({err}); attaching to {configured}");
+            let addr = configured.replace("0.0.0.0:", "127.0.0.1:");
+            (None, format!("http://{addr}"))
+        }
+    }
+}
+
+fn add_link(app: &AppHandle, link: &str) {
+    let Some(e) = app.state::<Local>().0.clone() else {
+        return;
+    };
+    let link = link.to_owned();
+    tauri::async_runtime::spawn(async move {
+        match e.add_link(&link).await {
+            Ok(msg) => e.log("info", msg),
+            Err(err) => e.log("warn", format!("Could not add the link: {err}")),
+        }
+    });
+}
+
+fn show(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+
+fn tray(app: &AppHandle) -> tauri::Result<()> {
+    let open = MenuItem::with_id(app, "open", "Open openmule", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&open, &quit])?;
+    TrayIconBuilder::with_id("main")
+        .icon(app.default_window_icon().cloned().expect("app icon"))
+        .tooltip("openmule")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, ev| match ev.id().as_ref() {
+            "open" => show(app),
+            "quit" => {
+                app.exit(0);
+            }
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, ev| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                ..
+            } = ev
+            {
+                show(tray.app_handle());
+            }
+        })
+        .build(app)?;
+    Ok(())
+}
