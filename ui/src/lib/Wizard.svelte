@@ -4,11 +4,12 @@
   import { act, app } from "./state.svelte";
   import type { Config } from "./types";
 
-  let { done }: { done: () => void } = $props();
+  let { done, start = 0 }: { done: () => void; start?: number } = $props();
   type Profile = { path: string; client: string };
   type Report = { identity: boolean; credits: number; servers: number; known_files: number; shared_dirs: number; downloads: number; restart_required: boolean; notes: string[] };
 
-  let step = $state(0);
+  // svelte-ignore state_referenced_locally
+  let step = $state(start);
   let cfg = $state<Config | null>(null);
   let shared = $state("");
   let profiles = $state<Profile[]>([]);
@@ -49,6 +50,7 @@
       <p>Bring your credits, servers, already hashed files, shared folders and unfinished downloads. Close the other client first.</p>
       <label><input type="checkbox" bind:checked={identity} /> Keep my identity (others keep the credits they gave me; needs a restart)</label>
       <label><input type="checkbox" bind:checked={downloads} /> Move my unfinished downloads here</label>
+      {#if !profiles.length}<p class="muted">No eMule or aMule profile found on this computer.</p>{/if}
       {#each profiles as p (p.path)}
         <div class="row" style="gap:8px"><span style="flex:1"><b>{p.client}</b> <span class="muted">{p.path}</span></span>
           <button class="btn" disabled={busy || !!report} onclick={() => importProfile(p)}>Import</button></div>

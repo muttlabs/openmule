@@ -3,11 +3,13 @@
   import { copy } from "../lib/format";
   import { act, fail, toast } from "../lib/state.svelte";
   import Switch from "../lib/Switch.svelte";
+  import Wizard from "../lib/Wizard.svelte";
   import type { Config } from "../lib/types";
 
   let cfg = $state<Config | null>(null);
   let saved = $state("");
   let shared = $state("");
+  let importing = $state(false);
 
   async function load() {
     try {
@@ -69,6 +71,8 @@
             <label class="field"><span>Your name on the network</span><input class="input" bind:value={cfg.nick} /></label>
           </div>
           <Switch bind:checked={cfg.auto_connect} label="Connect on start" hint="Log in to an eD2K server and join Kad when openmule starts." />
+          <div class="row"><button type="button" class="btn" onclick={() => (importing = true)}>Import from eMule or aMule…</button>
+            <small>Credits, servers, hashed files, shared folders and unfinished downloads.</small></div>
         </div>
 
         <div class="panel grid">
@@ -161,3 +165,5 @@
     {/if}
   </section>
 </main>
+
+{#if importing}<Wizard start={1} done={() => { importing = false; load(); }} />{/if}
