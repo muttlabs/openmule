@@ -89,6 +89,12 @@ async fn download_between_two_engines() {
     let got = std::fs::read(cb.incoming_dir.join("sample.bin")).unwrap();
     assert_eq!(hash::hash_reader(&got[..]).unwrap().file, expected);
     assert!(alice.status().uploaded_total >= data.len() as u64);
+    // Both proved their identities to each other (Secure User Identification).
+    wait_for("secure identification", 10, || {
+        alice.state().ident.get(&bob.user_hash) == Some(&true)
+            && bob.state().ident.get(&alice.user_hash) == Some(&true)
+    })
+    .await;
     // Bob now shares the finished file.
     wait_for("bob to share", 30, || {
         bob.library().iter().any(|f| f.file.hash == expected)

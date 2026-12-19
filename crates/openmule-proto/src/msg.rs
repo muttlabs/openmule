@@ -127,6 +127,8 @@ pub struct HelloInfo {
     pub server: (Ipv4Addr, u16),
     /// eMule-style version: (major, minor, update).
     pub version: (u32, u32, u32),
+    /// We have an RSA identity (Secure User Identification v1 + v2).
+    pub secure_ident: bool,
 }
 
 impl HelloInfo {
@@ -137,7 +139,8 @@ impl HelloInfo {
         // extended requests, multipacket) is announced as unsupported so peers fall back
         // to the plain request sequence.
         let udp_ver = if self.udp_port != 0 { 4 << 24 } else { 0 };
-        let misc1 = 1 << 28 | udp_ver | 1 << 4 | 1 << 2;
+        let sui = if self.secure_ident { 3 << 16 } else { 0 };
+        let misc1 = 1 << 28 | udp_ver | sui | 1 << 4 | 1 << 2;
         // MiscOptions2: SX2, crypt layer supported + requested, large files, Kad version.
         let misc2 = 1 << 10 | 1 << 8 | 1 << 7 | 1 << 4 | 0x0A;
         let (ma, mi, up) = self.version;
@@ -232,6 +235,10 @@ impl PeerHello {
     }
     pub fn udp_version(&self) -> u32 {
         self.misc1 >> 24 & 0xF
+    }
+    /// Secure User Identification support: bit 0 = v1, bit 1 = v2.
+    pub fn secure_ident(&self) -> u32 {
+        self.misc1 >> 16 & 0xF
     }
     /// Human-readable client software, e.g. "eMule 0.72", "aMule 3.2.0".
     pub fn software(&self) -> String {
@@ -821,6 +828,7 @@ mod tests {
             nick: "openmule user".into(),
             server: (Ipv4Addr::new(5, 6, 7, 8), 4661),
             version: (0, 1, 0),
+            secure_ident: true,
         }
     }
 

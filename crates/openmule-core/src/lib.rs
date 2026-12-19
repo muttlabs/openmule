@@ -14,6 +14,7 @@ pub mod nat;
 pub mod peer;
 pub mod reask;
 pub mod server;
+pub mod sui;
 pub mod upload;
 pub mod util;
 
@@ -331,6 +332,8 @@ pub struct State {
     pub log: VecDeque<LogEntry>,
     pub kad: kad::KadStatus,
     pub port_mapped: Option<bool>,
+    /// Secure identification results by user hash: `false` = pending or failed.
+    pub ident: HashMap<Md4Hash, bool>,
     /// Our public IP as Kad nodes report it.
     pub kad_ip: Option<Ipv4Addr>,
     /// A firewalled node we offered to be a buddy for: (IP, user hash, when).
@@ -342,7 +345,12 @@ pub struct State {
 }
 
 impl State {
+    /// Credit score ratio; clients that support secure identification only get
+    /// their credits once they proved their identity.
     pub fn ratio(&self, user: &Md4Hash) -> f32 {
+        if self.ident.get(user).is_some_and(|ok| !ok) {
+            return 1.0;
+        }
         self.credits.get(user).map_or(1.0, Credit::score_ratio)
     }
 
@@ -388,6 +396,8 @@ pub struct Inner {
     pub shutdown: watch::Sender<bool>,
     pub tcp_port: u16,
     pub udp_port: u16,
+    /// Our RSA identity for Secure User Identification (`None` if it could not load).
+    pub sui: Option<sui::Identity>,
     next_sid: AtomicU64,
 }
 
@@ -474,7 +484,15 @@ impl Engine {
         let (server_tx, server_rx) = mpsc::unbounded_channel();
         let (kad_tx, kad_rx) = mpsc::unbounded_channel();
         let (shutdown, _) = watch::channel(false);
+        let identity = match sui::Identity::load(&cfg.data_dir) {
+            Ok(i) => Some(i),
+            Err(err) => {
+                tracing::warn!("secure identification disabled: {err}");
+                None
+            }
+        };
         let e = Engine(Arc::new(Inner {
+            sui: identity,
             up_limit: Limiter::new(u64::from(cfg.max_upload_kbps) * 1024),
             down_limit: Limiter::new(u64::from(cfg.max_download_kbps) * 1024),
             cfg: Mutex::new(cfg),
@@ -499,6 +517,7 @@ impl Engine {
                 log: VecDeque::new(),
                 kad: kad::KadStatus::default(),
                 kad_ip: None,
+                ident: HashMap::new(),
                 buddy_pending: None,
                 buddy_serving: None,
                 buddy: None,
@@ -607,6 +626,7 @@ impl Engine {
             nick,
             server,
             version: VERSION,
+            secure_ident: self.sui.is_some(),
         }
     }
 

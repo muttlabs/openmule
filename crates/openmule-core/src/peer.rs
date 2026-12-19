@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use openmule_proto::io::Reader;
 use openmule_proto::msg::{self, PeerHello, RequestParts, SendingPart};
 use openmule_proto::opcodes::{client as op, emule, proto};
+use crate::sui;
 use openmule_proto::packet::Packet;
 use openmule_proto::{Md4Hash, PARTSIZE};
 use tokio::net::{TcpListener, TcpStream};
@@ -205,6 +206,12 @@ struct Session {
     up_handle: Option<(PathBuf, File)>,
     deadline: tokio::time::Instant,
     buddy: Option<Buddy>,
+    /// Secure identification: the challenge we sent, the one we must sign, what the
+    /// peer asked for, and its public key.
+    sui_sent: u32,
+    sui_recv: u32,
+    sui_want: u8,
+    peer_key: Vec<u8>,
 }
 
 impl Session {
@@ -229,6 +236,10 @@ impl Session {
             up_handle: None,
             deadline: tokio::time::Instant::now() + IDLE,
             buddy: None,
+            sui_sent: 0,
+            sui_recv: 0,
+            sui_want: 0,
+            peer_key: Vec::new(),
         }
     }
 
@@ -260,6 +271,7 @@ impl Session {
             .state()
             .uploads
             .attach(&self.peer.user_hash, self.sid, crypt);
+        self.sui_start(&mut wr).await?;
         let res = self.main(&mut rd, &mut wr, &mut rx).await;
         tracing::debug!(
             "session with {} ({}) ended: {res:?}",
@@ -421,6 +433,54 @@ impl Session {
         !st.uploads.is_active(self.sid)
             && !st.uploads.waiting.iter().any(|w| w.sid == Some(self.sid))
             && self.up_file.is_none()
+    }
+
+    /// Asks the peer to prove its identity once both hellos are through.
+    async fn sui_start(&mut self, wr: &mut ConnWriter) -> io::Result<()> {
+        if self.e.sui.is_none() || self.peer.secure_ident() == 0 {
+            return Ok(());
+        }
+        let user = self.peer.user_hash;
+        let want = {
+            let mut st = self.e.state();
+            let key = st.credits.get(&user).map(|c| c.public_key.clone()).unwrap_or_default();
+            st.ident.entry(user).or_insert(false);
+            if key.is_empty() {
+                sui::KEY_AND_SIGNATURE_NEEDED
+            } else {
+                self.peer_key = key;
+                sui::SIGNATURE_NEEDED
+            }
+        };
+        self.sui_sent = crate::util::random_u32() | 1;
+        let mut b = vec![want];
+        b.extend_from_slice(&self.sui_sent.to_le_bytes());
+        wr.send(&Packet::new(proto::EMULE, emule::SECIDENTSTATE, b)).await
+    }
+
+    /// Sends our signature once we have both the peer's challenge and its key.
+    async fn sui_sign(&mut self, wr: &mut ConnWriter) -> io::Result<()> {
+        let Some(id) = &self.e.sui else { return Ok(()) };
+        if self.sui_want == 0 || self.sui_recv == 0 || self.peer_key.is_empty() {
+            return Ok(());
+        }
+        // eMule signs v1 unless the peer only supports v2.
+        let ip = (self.peer.secure_ident() & 1 == 0).then(|| {
+            let ours = self.e.state().our_id();
+            if ours != 0 && !msg::is_low_id(ours) {
+                (ours, sui::CIP_LOCAL)
+            } else {
+                (msg::ip_to_id(*self.addr.ip()), sui::CIP_REMOTE)
+            }
+        });
+        let sig = id.sign(&self.peer_key, self.sui_recv, ip);
+        self.sui_want = 0;
+        let mut b = vec![sig.len() as u8];
+        b.extend_from_slice(&sig);
+        if let Some((_, kind)) = ip {
+            b.push(kind);
+        }
+        wr.send(&Packet::new(proto::EMULE, emule::SIGNATURE, b)).await
     }
 
     fn uploading(&self) -> bool {
@@ -624,6 +684,69 @@ impl Session {
                     tracing::debug!("buddy callback: connecting to {ip}:{port}");
                     self.e.connect_to(SocketAddrV4::new(ip, port));
                 }
+            }
+            (proto::EMULE, emule::SECIDENTSTATE) if p.payload.len() == 5 => {
+                self.sui_want = p.payload[0];
+                self.sui_recv = u32::from_le_bytes(p.payload[1..5].try_into().unwrap());
+                if self.sui_want == sui::KEY_AND_SIGNATURE_NEEDED
+                    && let Some(id) = &self.e.sui
+                {
+                    let mut b = vec![id.public.len() as u8];
+                    b.extend_from_slice(&id.public);
+                    wr.send(&Packet::new(proto::EMULE, emule::PUBLICKEY, b)).await?;
+                }
+                self.sui_sign(wr).await?;
+            }
+            (proto::EMULE, emule::PUBLICKEY) => {
+                let n = p.payload.first().copied().unwrap_or(0) as usize;
+                if n + 1 != p.payload.len() || !(9..=sui::MAX_KEY_LEN).contains(&n) {
+                    return Ok(());
+                }
+                let key = p.payload[1..].to_vec();
+                let user = self.peer.user_hash;
+                let ok = {
+                    let mut st = self.e.state();
+                    let c = st.credit(user);
+                    if c.public_key.is_empty() {
+                        c.public_key = key.clone();
+                    }
+                    c.public_key == key
+                };
+                if ok {
+                    self.peer_key = key;
+                    self.sui_sign(wr).await?;
+                } else {
+                    // Someone else's user hash: never trust it with credits.
+                    tracing::debug!("{} sent a public key that does not match its hash", self.addr);
+                    self.e.state().ident.insert(user, false);
+                }
+            }
+            (proto::EMULE, emule::SIGNATURE) => {
+                let n = p.payload.first().copied().unwrap_or(0) as usize;
+                let v2 = self.peer.secure_ident() & 2 != 0;
+                let kind = if n + 1 == p.payload.len() {
+                    None
+                } else if n + 2 == p.payload.len() && v2 {
+                    p.payload.last().copied()
+                } else {
+                    return Ok(());
+                };
+                let (Some(id), false, true) = (&self.e.sui, self.peer_key.is_empty(), self.sui_sent != 0)
+                else {
+                    return Ok(());
+                };
+                let ip = match kind {
+                    Some(sui::CIP_LOCAL) => Some((msg::ip_to_id(*self.addr.ip()), sui::CIP_LOCAL)),
+                    Some(k) => {
+                        let ours = self.e.state().public_ip().map_or(0, msg::ip_to_id);
+                        Some((ours, k))
+                    }
+                    None => None,
+                };
+                let ok = sui::verify(&self.peer_key, &p.payload[1..=n], &id.public, self.sui_sent, ip);
+                self.sui_sent = 0; // one signature per challenge
+                tracing::debug!("secure identification of {}: {}", self.peer.nick, if ok { "ok" } else { "failed" });
+                self.e.state().ident.insert(self.peer.user_hash, ok);
             }
             (proto::EMULE, emule::KAD_FWTCPCHECK_ACK) => {
                 let _ = self.e.kad_tx.send(crate::kad::Cmd::FwAck(*self.addr.ip()));
