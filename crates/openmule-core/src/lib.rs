@@ -1679,6 +1679,7 @@ impl Engine {
             let _ = self.kad_tx.send(kad::Cmd::SendUdp(to, bytes));
         }
         for (to, user, crypt, ..) in direct {
+            tracing::debug!("asking firewalled source {to} for a direct callback");
             let p = reask::direct_callback(self);
             let bytes = reask::wrap(self, &p, crypt.then_some(&user));
             let _ = self.kad_tx.send(kad::Cmd::SendUdp(to, bytes));

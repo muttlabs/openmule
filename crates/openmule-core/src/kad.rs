@@ -169,6 +169,9 @@ struct Node {
     udp_acks: HashSet<Ipv4Addr>,
     /// UDP checks still to ask for in the current round.
     udp_wanted: usize,
+    /// Nodes pinged to learn the UDP port our NAT maps us to, and the ports they saw.
+    pinged: HashSet<SocketAddrV4>,
+    seen_ports: Vec<u16>,
     /// TCP checks we are running for others.
     fw_serving: usize,
     buddy: OwnBuddy,
@@ -227,6 +230,8 @@ pub async fn run(e: Engine, sock: UdpSocket, mut rx: mpsc::UnboundedReceiver<Cmd
         udp_asked: HashSet::new(),
         udp_acks: HashSet::new(),
         udp_wanted: 0,
+        pinged: HashSet::new(),
+        seen_ports: Vec::new(),
         fw_serving: 0,
         buddy: OwnBuddy::None,
         // Give the firewall check time to settle first, as eMule does.
@@ -363,10 +368,20 @@ impl Node {
         !(st.server.as_ref().is_some_and(|s| s.high_id) || st.port_mapped == Some(true))
     }
 
+    /// The UDP port others reach us on, once two nodes reported the same one.
+    fn extern_port(&self) -> u16 {
+        self.seen_ports
+            .iter()
+            .find(|p| self.seen_ports.iter().filter(|q| q == p).count() >= 2)
+            .copied()
+            .unwrap_or(self.e.udp_port)
+    }
+
     fn ask_udp_check(&self, c: &Contact) {
         let mut w = Writer::new();
         w.u16(self.e.udp_port);
-        w.u16(0); // external port: unknown, same as internal
+        let ext = self.extern_port();
+        w.u16(if ext == self.e.udp_port { 0 } else { ext });
         w.u32(self.verify_key(c.ip));
         let req = Packet::new(
             openmule_proto::opcodes::proto::EMULE,
@@ -386,6 +401,14 @@ impl Node {
     /// Asks a few nodes to connect to our TCP port (KADEMLIA2_FIREWALLED2_REQ), and a
     /// few others, over TCP, to send a datagram to our UDP port (OP_FWCHECKUDPREQ).
     async fn check_firewall(&mut self) {
+        // Our UDP port as the outside sees it: two nodes must agree (eMule's rule).
+        self.pinged.clear();
+        self.seen_ports.clear();
+        for c in self.table.closest(&self.me, 20).into_iter().take(3) {
+            let to = SocketAddrV4::new(c.ip, c.udp_port);
+            self.pinged.insert(to);
+            self.send(to, Some(&c), &KadMsg::Ping).await;
+        }
         // UDP: a lookup towards a random ID brings in new nodes to ask (see on_res).
         self.udp_asked.clear();
         self.udp_acks.clear();
@@ -556,6 +579,14 @@ impl Node {
                     j.answers += 1;
                 }
             }
+            KadMsg::Pong { udp_port } => {
+                if self.pinged.remove(&from) && udp_port != 0 {
+                    self.seen_ports.push(udp_port);
+                    if self.extern_port() != self.e.udp_port {
+                        tracing::debug!("Kad: our UDP port is seen as {}", self.extern_port());
+                    }
+                }
+            }
             KadMsg::Ping => {
                 self.send(
                     from,
@@ -575,6 +606,10 @@ impl Node {
                 // Store the publisher's real address, as eMule does.
                 tags.retain(|t| t.id_of() != Some(kt::SOURCEIP));
                 tags.push(Tag::id(kt::SOURCEIP, TagValue::U32(u32::from(*from.ip()))));
+                if kp::tag_u64(&tags, kt::SOURCEUPORT).is_none_or(|p| p == 0) {
+                    tags.retain(|t| t.id_of() != Some(kt::SOURCEUPORT));
+                    tags.push(Tag::id(kt::SOURCEUPORT, TagValue::U16(from.port())));
+                }
                 let load = self.store(target, source, tags);
                 self.send(from, known.as_ref(), &KadMsg::PublishRes { target, load })
                     .await;
@@ -653,7 +688,7 @@ impl Node {
             KadMsg::FirewallUdp { error, port } => {
                 if self.udp_asked.contains(from.ip())
                     && error == 0
-                    && port == self.e.udp_port
+                    && (port == self.e.udp_port || port == self.extern_port())
                     && self.udp_acks.insert(*from.ip())
                 {
                     tracing::debug!(
@@ -783,6 +818,7 @@ impl Node {
         // Behind a TCP firewall our sources go out as direct-callback sources when our
         // UDP port is open, else with the buddy's address.
         let direct = self.firewalled() && self.udp_open();
+        let uport = self.extern_port();
         let via = match self.buddy {
             OwnBuddy::Up(b) if self.firewalled() && !direct => Some(b),
             _ => None,
@@ -819,7 +855,7 @@ impl Node {
                 let mut tags = vec![
                     Tag::id(kt::SOURCETYPE, TagValue::U8(ty)),
                     Tag::id(kt::SOURCEPORT, TagValue::U16(self.e.tcp_port)),
-                    Tag::id(kt::SOURCEUPORT, TagValue::U16(self.e.udp_port)),
+                    Tag::id(kt::SOURCEUPORT, TagValue::U16(uport)),
                     size_tag(*size),
                     // Crypt layer supported + requested.
                     Tag::id(kt::ENCRYPTION, TagValue::U8(0b011)),
