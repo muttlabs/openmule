@@ -302,7 +302,7 @@
             <Trail parts={d.parts} big max={80} />
             <div class="legend">
               <span style="--c:var(--part-done)">{t("Downloaded")}</span>
-              <span style="--c:var(--part-active)">{t("Partly downloaded")}</span>
+              <span style="--c:var(--part-active);--b:var(--part-done)">{t("Partly downloaded")}</span>
               <span style="--c:var(--part-none)">{t("Still missing")}</span>
             </div>
           </div>

@@ -18,7 +18,7 @@
   --part-avail: #9fc9c5;
   --part-rare: #e1b56c;
   --part-none: #d9dee6;
-  --part-active: #22b8a6;
+  --part-active: repeating-linear-gradient(135deg, var(--part-done) 0 2px, var(--part-none) 2px 4.5px); /* stripes: told apart by pattern, not only shade */
   --nav: #e6eaee;
   --nav-ink: #1b2230;
   --nav-sel: #0e7c7b;
@@ -50,7 +50,7 @@
   --part-avail: #2f6f6a;
   --part-rare: #8a6a35;
   --part-none: #2c3546;
-  --part-active: #5ae0cf;
+  --part-active: repeating-linear-gradient(135deg, var(--part-done) 0 2px, var(--part-none) 2px 4.5px); /* stripes: told apart by pattern, not only shade */
   --nav: #0f141d;
   --nav-ink: #cfd6e2;
   --nav-sel: #1f4c4a;
@@ -185,13 +185,13 @@ button, input, select { font: inherit; color: inherit; }
 .trail i.d { background: var(--part-done); }
 .trail i.a { background: var(--part-avail); }
 .trail i.r { background: var(--part-rare); }
-.trail i.x { background: var(--part-active); animation: none; box-shadow: 0 0 0 1px var(--part-active) inset; }
+.trail i.x { background: var(--part-active); animation: none; box-shadow: 0 0 0 1px var(--part-done) inset; }
 .trail.big { height: 26px; width: 100%; gap: 3px; }
 .trail.big i { border-radius: 4px; }
 .prog { display: grid; gap: 5px; }
 .prog small { color: var(--muted); font-size: 12px; }
 .legend { display: flex; gap: 14px; font-size: 12px; color: var(--muted); flex-wrap: wrap; }
-.legend span::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; background: var(--c); }
+.legend span::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; background: var(--c); box-shadow: 0 0 0 1px var(--b, transparent) inset; }
 
 /* ---------- drawer ---------- */
 .drawer { width: 340px; flex: none; border-left: 1px solid var(--line); background: var(--surface); padding: 22px; overflow: hidden; display: flex; flex-direction: column; gap: 18px; }
