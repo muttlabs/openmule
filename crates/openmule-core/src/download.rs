@@ -52,6 +52,13 @@ pub struct Source {
     pub failures: u32,
     /// Firewalled Kad source: its buddy's UDP address and buddy ID.
     pub buddy: Option<(SocketAddrV4, [u8; 16])>,
+    /// The source's eD2K UDP port and UDP version (reasks need both).
+    pub udp_port: u16,
+    pub udp_version: u32,
+    /// A UDP reask is waiting for its answer since then.
+    pub reask_sent: Option<Instant>,
+    /// UDP reasks to this source went unanswered: use TCP.
+    pub udp_failed: bool,
 }
 
 impl Source {
@@ -69,6 +76,10 @@ impl Source {
             parts: None,
             failures: 0,
             buddy: None,
+            udp_port: 0,
+            udp_version: 0,
+            reask_sent: None,
+            udp_failed: false,
         }
     }
 }

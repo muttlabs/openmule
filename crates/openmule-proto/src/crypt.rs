@@ -210,6 +210,61 @@ pub fn decrypt_kad(dgram: &[u8], own_id: [u8; 16], own_verify_key: u32) -> Optio
     None
 }
 
+fn ed2k_udp_rc4(receiver: &Md4Hash, sender_ip: std::net::Ipv4Addr, random: u16) -> Rc4 {
+    let mut d = Vec::with_capacity(23);
+    d.extend_from_slice(&receiver.0);
+    d.extend_from_slice(&sender_ip.octets());
+    d.push(MAGIC_UDP);
+    d.extend_from_slice(&random.to_le_bytes());
+    Rc4::new_no_discard(&Md5::digest(&d))
+}
+
+/// Obfuscates an eD2K client datagram (`C5 op payload`) for the client whose user hash
+/// is `receiver`; `sender_ip` is our public address. Marker and random come from the caller.
+pub fn encrypt_ed2k_udp(
+    packet: &[u8],
+    receiver: &Md4Hash,
+    sender_ip: std::net::Ipv4Addr,
+    marker: u8,
+    random: u16,
+) -> Vec<u8> {
+    let m = if is_udp_protocol(marker | 1) {
+        1
+    } else {
+        marker | 1
+    };
+    let mut out = Vec::with_capacity(packet.len() + 8);
+    out.push(m);
+    out.extend_from_slice(&random.to_le_bytes());
+    let start = out.len();
+    out.extend_from_slice(&MAGIC_UDP_SYNC_CLIENT.to_le_bytes());
+    out.push(0); // no padding
+    out.extend_from_slice(packet);
+    ed2k_udp_rc4(receiver, sender_ip, random).apply(&mut out[start..]);
+    out
+}
+
+/// De-obfuscates an eD2K client datagram sent to us (`own` = our user hash) from
+/// `sender_ip`. `None` if it is not one.
+pub fn decrypt_ed2k_udp(
+    dgram: &[u8],
+    own: &Md4Hash,
+    sender_ip: std::net::Ipv4Addr,
+) -> Option<Vec<u8>> {
+    if dgram.len() < 3 + 4 + 1 + 2 || is_udp_protocol(dgram[0]) {
+        return None;
+    }
+    let random = u16::from_le_bytes([dgram[1], dgram[2]]);
+    let mut rc4 = ed2k_udp_rc4(own, sender_ip, random);
+    let mut body = dgram[3..].to_vec();
+    rc4.apply(&mut body);
+    if u32::from_le_bytes(body[..4].try_into().expect("4 bytes")) != MAGIC_UDP_SYNC_CLIENT {
+        return None;
+    }
+    let pad = (body[4] & 0x0F) as usize;
+    body.get(5 + pad..).map(<[u8]>::to_vec)
+}
+
 /// eMule's per-IP verify key (`CPrefs::GetUDPVerifyKey`): derived from a
 /// private random secret so it can be checked without storing state.
 pub fn udp_verify_key(secret: u32, ip_host_order: u32) -> u32 {
@@ -222,6 +277,18 @@ pub fn udp_verify_key(secret: u32, ip_host_order: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ed2k_udp_roundtrip() {
+        let peer = Md4Hash::digest(b"peer");
+        let ip = std::net::Ipv4Addr::new(1, 2, 3, 4);
+        let pkt = [0xC5, 0x90, 1, 2, 3];
+        let enc = encrypt_ed2k_udp(&pkt, &peer, ip, 0xC4, 777);
+        assert!(!is_udp_protocol(enc[0]) && enc[0] & 1 == 1);
+        assert_eq!(decrypt_ed2k_udp(&enc, &peer, ip).unwrap(), pkt);
+        assert!(decrypt_ed2k_udp(&enc, &peer, std::net::Ipv4Addr::new(1, 2, 3, 5)).is_none());
+        assert!(decrypt_ed2k_udp(&pkt, &peer, ip).is_none());
+    }
 
     #[test]
     fn rc4_known_vector_after_discard_roundtrips() {

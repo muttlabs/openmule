@@ -132,10 +132,12 @@ pub struct HelloInfo {
 impl HelloInfo {
     fn tags(&self) -> Vec<Tag> {
         let udp = u32::from(self.kad_udp_port) << 16 | u32::from(self.udp_port);
-        // MiscOptions1: unicode, comments v1, shared files hidden. Everything else (AICH,
-        // UDP reasks, compression, SX1, extended requests, multipacket) is announced as
-        // unsupported so peers fall back to the plain request sequence.
-        let misc1 = 1 << 28 | 1 << 4 | 1 << 2;
+        // MiscOptions1: unicode, comments v1, shared files hidden, and UDP reasks
+        // (version 4) when we have a UDP port. Everything else (AICH, compression, SX1,
+        // extended requests, multipacket) is announced as unsupported so peers fall back
+        // to the plain request sequence.
+        let udp_ver = if self.udp_port != 0 { 4 << 24 } else { 0 };
+        let misc1 = 1 << 28 | udp_ver | 1 << 4 | 1 << 2;
         // MiscOptions2: SX2, crypt layer supported + requested, large files, Kad version.
         let misc2 = 1 << 10 | 1 << 8 | 1 << 7 | 1 << 4 | 0x0A;
         let (ma, mi, up) = self.version;

@@ -161,6 +161,8 @@ struct Session {
     avail: Option<Vec<bool>>,
     requested: Vec<Range<u64>>,
     asked_sources: bool,
+    /// Queued at the peer and kept there with UDP reasks.
+    udp_reask: bool,
     /// Set once our download role ended: close as soon as the peer needs nothing either.
     auto_close: bool,
     up_file: Option<Md4Hash>,
@@ -185,6 +187,7 @@ impl Session {
             avail: None,
             requested: Vec::new(),
             asked_sources: false,
+            udp_reask: false,
             auto_close: false,
             up_file: None,
             up_pending: VecDeque::new(),
@@ -276,11 +279,15 @@ impl Session {
             self.peer.supports_crypt(),
         );
         if let Some(f) = self.dl_file {
+            let (udp_port, udp_version) = (self.peer.udp_port, self.peer.udp_version());
             self.e.set_source(&f, self.addr, self.src_id, |s| {
                 s.software = software;
                 s.user_hash = Some(user);
                 s.obfuscation = crypt;
                 s.state = SourceState::Asking;
+                s.udp_port = udp_port;
+                s.udp_version = udp_version;
+                s.reask_sent = None;
             });
             self.ask_file(wr).await?;
         }
@@ -326,8 +333,13 @@ impl Session {
     }
 
     fn touch(&mut self) {
-        // While queued at the peer we wait for its slot on this connection.
-        let wait = if self.dl == Dl::Queued { REASK } else { IDLE };
+        // While queued at the peer we wait for its slot on this connection, unless UDP
+        // reasks keep our place.
+        let wait = if self.dl == Dl::Queued && !self.udp_reask {
+            REASK
+        } else {
+            IDLE
+        };
         self.deadline = tokio::time::Instant::now() + wait;
     }
 
@@ -632,12 +644,21 @@ impl Session {
                 };
                 if let Some(f) = self.dl_file {
                     self.dl = Dl::Queued;
+                    // With UDP reasks the connection can close; the uploader calls back.
+                    self.udp_reask = self.peer.udp_port != 0
+                        && self.peer.udp_version() >= 3
+                        && self.e.cfg().kad
+                        && self.e.state().reachable();
+                    let retry = if self.udp_reask {
+                        crate::reask::REASK
+                    } else {
+                        REASK
+                    };
                     self.e.set_source(&f, self.addr, self.src_id, |s| {
                         s.state = SourceState::Queued;
                         s.queue_rank = rank;
-                        s.next_try = Instant::now() + REASK;
+                        s.next_try = Instant::now() + retry;
                     });
-                    // Wait for the slot on this connection; the deadline is the reask time.
                     self.touch();
                 }
             }
@@ -1011,7 +1032,9 @@ impl Session {
         };
         // eMule/aMule count a file asked again within ~10 minutes as a bad request and ban
         // after a few, so never come back sooner than that.
-        let retry = if self.dl == Dl::Queued {
+        let retry = if self.dl == Dl::Queued && self.udp_reask {
+            crate::reask::REASK
+        } else if self.dl == Dl::Queued {
             REASK
         } else {
             MIN_REQUEST_TIME

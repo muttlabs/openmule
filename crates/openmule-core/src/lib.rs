@@ -12,6 +12,7 @@ pub mod library;
 pub mod limiter;
 pub mod nat;
 pub mod peer;
+pub mod reask;
 pub mod server;
 pub mod upload;
 pub mod util;
@@ -330,6 +331,8 @@ pub struct State {
     pub log: VecDeque<LogEntry>,
     pub kad: kad::KadStatus,
     pub port_mapped: Option<bool>,
+    /// Our public IP as Kad nodes report it.
+    pub kad_ip: Option<Ipv4Addr>,
 }
 
 impl State {
@@ -349,6 +352,21 @@ impl State {
 
     pub fn our_id(&self) -> u32 {
         self.server.as_ref().map_or(0, |s| s.client_id)
+    }
+
+    /// Our public IPv4 address, if a server (high ID) or Kad told us.
+    pub fn public_ip(&self) -> Option<Ipv4Addr> {
+        let id = self.our_id();
+        if id != 0 && !msg::is_low_id(id) {
+            return Some(msg::id_to_ip(id));
+        }
+        self.kad_ip
+    }
+
+    /// Other clients can open TCP connections to us.
+    pub fn reachable(&self) -> bool {
+        let id = self.our_id();
+        (id != 0 && !msg::is_low_id(id)) || (self.kad.connected && !self.kad.firewalled)
     }
 }
 
@@ -474,6 +492,7 @@ impl Engine {
                 ip_filter,
                 log: VecDeque::new(),
                 kad: kad::KadStatus::default(),
+                kad_ip: None,
                 port_mapped: None,
             }),
             events,
@@ -562,7 +581,8 @@ impl Engine {
             user_hash: self.user_hash,
             client_id: id,
             tcp_port: self.tcp_port,
-            udp_port: 0,
+            // One UDP socket serves Kad and eD2K client UDP, and it only runs with Kad.
+            udp_port: if self.cfg().kad { self.udp_port } else { 0 },
             kad_udp_port: if self.cfg().kad { self.udp_port } else { 0 },
             nick,
             server,
@@ -1382,13 +1402,40 @@ impl Engine {
         let mut connect = Vec::new();
         let mut callbacks = Vec::new();
         let mut kad_callbacks = Vec::new();
+        let mut reasks = Vec::new();
         for d in st.downloads.values_mut() {
             if d.status != Status::Downloading {
                 continue;
             }
+            let parts = d.part_status();
             for s in d.sources.values_mut() {
                 if budget == 0 {
                     break;
+                }
+                // Queued with a UDP-capable source: ask again over UDP, not TCP.
+                if s.state == SourceState::Queued
+                    && reachable
+                    && kad_up
+                    && !s.udp_failed
+                    && s.udp_port != 0
+                    && s.udp_version >= 3
+                    && !msg::is_low_id(s.client_id)
+                {
+                    match s.reask_sent {
+                        Some(t) if now.duration_since(t) > reask::ANSWER_TIME => {
+                            s.reask_sent = None;
+                            s.udp_failed = true; // fall through to TCP below
+                        }
+                        Some(_) => continue,
+                        None if s.next_try <= now => {
+                            s.reask_sent = Some(now);
+                            let to = SocketAddrV4::new(msg::id_to_ip(s.client_id), s.udp_port);
+                            let p = reask::ping(&d.hash, &parts, s.udp_version);
+                            reasks.push((to, p, s.obfuscation.then_some(s.user_hash).flatten()));
+                            continue;
+                        }
+                        None => continue,
+                    }
                 }
                 // A callback that never came: retry later like a failed connect.
                 if s.state == SourceState::Connecting
@@ -1447,6 +1494,10 @@ impl Engine {
             st.kad_callbacks.insert(*user, (*file, *id, now));
         }
         drop(st);
+        for (to, p, user) in reasks {
+            let bytes = reask::wrap(self, &p, user.as_ref());
+            let _ = self.kad_tx.send(kad::Cmd::SendUdp(to, bytes));
+        }
         for ((addr, buddy), _, file, _) in kad_callbacks {
             let _ = self.kad_tx.send(kad::Cmd::Callback { addr, buddy, file });
         }

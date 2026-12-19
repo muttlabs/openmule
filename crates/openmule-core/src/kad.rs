@@ -53,6 +53,8 @@ pub enum Cmd {
         udp: SocketAddrV4,
         ok: bool,
     },
+    /// Send a ready eD2K client datagram from our UDP socket.
+    SendUdp(SocketAddrV4, Vec<u8>),
     /// Ask a firewalled source's buddy to make the source connect to us.
     Callback {
         addr: SocketAddrV4,
@@ -339,6 +341,24 @@ impl Node {
         if self.e.state().ip_filter.lookup(*from.ip()).is_some() {
             return;
         }
+        // eD2K client datagrams (reasks) share this socket, plain or obfuscated.
+        let ed2k = if data.first() == Some(&openmule_proto::opcodes::proto::EMULE) {
+            Some(data.to_vec())
+        } else if data.first().is_some_and(|m| m & 1 == 1) {
+            crypt::decrypt_ed2k_udp(data, &self.e.user_hash, *from.ip())
+        } else {
+            None
+        };
+        if let Some(raw) = ed2k
+            && let Ok(p) = Packet::decode_udp(&raw)
+            && p.proto == openmule_proto::opcodes::proto::EMULE
+        {
+            if let Some((answer, user)) = crate::reask::on_packet(&self.e, from, &p) {
+                let bytes = crate::reask::wrap(&self.e, &answer, user.as_ref());
+                let _ = self.sock.send_to(&bytes, from).await;
+            }
+            return;
+        }
         let Some(d) = crypt::decrypt_kad(data, wire(&self.me), self.verify_key(*from.ip())) else {
             return;
         };
@@ -531,7 +551,7 @@ impl Node {
             }
             KadMsg::FirewalledRes { ip } => {
                 if self.fw_asked.contains_key(from.ip()) {
-                    tracing::debug!("Kad: {from} sees us as {ip}");
+                    self.e.state().kad_ip = Some(ip);
                 }
             }
             // Pre-0.49a nodes acknowledge the TCP check over UDP.
@@ -749,6 +769,9 @@ impl Node {
             }
             Cmd::Save => self.save(),
             Cmd::FwAck(ip) => self.fw_ack(ip),
+            Cmd::SendUdp(to, bytes) => {
+                let _ = self.sock.send_to(&bytes, to).await;
+            }
             Cmd::FwChecked { udp, ok } => {
                 self.fw_serving = self.fw_serving.saturating_sub(1);
                 if ok {
