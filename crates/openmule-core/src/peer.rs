@@ -512,6 +512,37 @@ impl Session {
                     None => msg::hash_packet(proto::EDONKEY, op::FILEREQANSNOFIL, &hash, &[]),
                 };
                 wr.send(&pkt).await?;
+                // Our comment and rating for the file, as eMule sends them (OP_FILEDESC).
+                let note = (pkt.opcode == op::REQFILENAMEANSWER)
+                    .then(|| self.e.state().my_notes.get(&hash).cloned())
+                    .flatten();
+                if let Some(n) = note {
+                    let mut b = vec![n.rating];
+                    b.extend_from_slice(&(n.comment.len() as u32).to_le_bytes());
+                    b.extend_from_slice(n.comment.as_bytes());
+                    wr.send(&Packet::new(proto::EMULE, emule::FILEDESC, b))
+                        .await?;
+                }
+            }
+            (proto::EMULE, emule::FILEDESC) => {
+                let Some(file) = self.dl_file else {
+                    return Ok(());
+                };
+                let mut r = Reader::new(&p.payload);
+                let rating = r.u8().map_err(invalid)?.min(5);
+                let len = (r.u32().map_err(invalid)? as usize).min(r.remaining());
+                let raw = r.bytes(len).map_err(invalid)?;
+                let comment: String = openmule_proto::tag::decode_str(raw)
+                    .chars()
+                    .take(crate::MAX_COMMENT)
+                    .collect();
+                let note = crate::Note {
+                    by: self.peer.nick.clone(),
+                    name: String::new(),
+                    rating,
+                    comment,
+                };
+                self.e.add_notes(&file, vec![note]);
             }
             (proto::EDONKEY, op::SETREQFILEID) => {
                 let hash = read_hash(&p.payload)?;

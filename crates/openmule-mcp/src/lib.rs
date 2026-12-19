@@ -117,6 +117,18 @@ pub fn tools() -> Vec<Value> {
             &[],
         ),
         tool(
+            "file_comments",
+            "Comments and ratings (0-5) others gave a file, from its sources and from Kad (looks them up, waits a few seconds).",
+            json!({ "hash": hash }),
+            &["hash"],
+        ),
+        tool(
+            "rate_file",
+            "Set our rating (0-5, 0 = none) and comment for a shared or downloading file.",
+            json!({ "hash": hash, "rating": { "type": "integer", "minimum": 0, "maximum": 5 }, "comment": { "type": "string" } }),
+            &["hash"],
+        ),
+        tool(
             "add_link",
             "Handle any ed2k:// link: file (download), server (add), serverlist or nodeslist (import).",
             json!({ "link": { "type": "string" } }),
@@ -143,6 +155,22 @@ fn to_value<T: serde::Serialize>(v: T) -> Value {
 pub async fn call(e: &Engine, name: &str, a: &Value) -> Result<Value, String> {
     match name {
         "get_status" => Ok(to_value(e.status())),
+        "file_comments" => {
+            let h = parse_hash(a)?;
+            if e.find_notes(&h) {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+            Ok(to_value(e.notes(&h)))
+        }
+        "rate_file" => {
+            let rating = a
+                .get("rating")
+                .and_then(Value::as_u64)
+                .unwrap_or(0)
+                .min(255) as u8;
+            e.set_note(&parse_hash(a)?, rating, arg_str(a, "comment").unwrap_or(""))?;
+            Ok(json!({ "ok": true }))
+        }
         "search" => {
             let mb = |k| {
                 a.get(k)

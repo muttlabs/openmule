@@ -45,6 +45,10 @@ pub struct KadStatus {
 pub enum Cmd {
     Search(u32, SearchQuery),
     FindSources(Md4Hash, u64),
+    /// Look up comments and ratings for a file (with its sources).
+    FindNotes(Md4Hash, u64),
+    /// Our comment/rating for a shared file changed: publish it again.
+    NotesChanged(Md4Hash),
     Publish,
     Bootstrap(Vec<u8>),
     Save,
@@ -81,10 +85,24 @@ const FW_RECHECK: Duration = Duration::from_secs(3600);
 
 enum Action {
     FindNode,
-    Keyword { search: u32, expr: Vec<u8> },
-    Sources { file: Md4Hash, size: u64 },
-    PublishSource { size: u64 },
-    PublishKeyword { entries: Vec<kp::Answer> },
+    Keyword {
+        search: u32,
+        expr: Vec<u8>,
+    },
+    /// `notes`: also ask for comments and ratings (they share the file's target).
+    Sources {
+        file: Md4Hash,
+        size: u64,
+        notes: bool,
+    },
+    /// `notes`: our comment/rating tags, published to the same nodes.
+    PublishSource {
+        size: u64,
+        notes: Vec<Tag>,
+    },
+    PublishKeyword {
+        entries: Vec<kp::Answer>,
+    },
     FindBuddy,
 }
 
@@ -561,6 +579,15 @@ impl Node {
                 self.send(from, known.as_ref(), &KadMsg::PublishRes { target, load })
                     .await;
             }
+            KadMsg::PublishNotesReq {
+                target,
+                source,
+                tags,
+            } => {
+                let load = self.store(notes_key(target), source, tags);
+                self.send(from, known.as_ref(), &KadMsg::PublishRes { target, load })
+                    .await;
+            }
             KadMsg::PublishKeyReq { target, entries } => {
                 let mut load = 0;
                 for (file, tags) in entries.into_iter().take(150) {
@@ -569,12 +596,19 @@ impl Node {
                 self.send(from, known.as_ref(), &KadMsg::PublishRes { target, load })
                     .await;
             }
-            KadMsg::SearchKeyReq { target, .. } | KadMsg::SearchSourceReq { target, .. } => {
+            KadMsg::SearchKeyReq { target, .. }
+            | KadMsg::SearchSourceReq { target, .. }
+            | KadMsg::SearchNotesReq { target, .. } => {
+                let key = if matches!(msg, KadMsg::SearchNotesReq { .. }) {
+                    notes_key(target)
+                } else {
+                    target
+                };
                 // shortcut: keyword expressions are not evaluated; all entries for the
                 // keyword are returned and the searcher filters them (as it does anyway).
                 let answers: Vec<kp::Answer> = self
                     .index
-                    .get(&target)
+                    .get(&key)
                     .map(|v| {
                         v.iter()
                             .take(50)
@@ -771,7 +805,7 @@ impl Node {
                 start: 0,
                 size: *size,
             },
-            Action::PublishSource { size } => {
+            Action::PublishSource { size, .. } => {
                 let large = *size > OLD_MAX_FILE_SIZE;
                 // Behind a firewall we are a "buddy" source (3, or 5 for large files):
                 // downloaders reach us through our buddy's UDP address.
@@ -818,8 +852,27 @@ impl Node {
                 }
             }
         };
+        let extra = match &j.action {
+            Action::Sources {
+                size, notes: true, ..
+            } => Some(KadMsg::SearchNotesReq {
+                target,
+                size: *size,
+            }),
+            Action::PublishSource { notes, .. } if !notes.is_empty() => {
+                Some(KadMsg::PublishNotesReq {
+                    target,
+                    source: self.me,
+                    tags: notes.clone(),
+                })
+            }
+            _ => None,
+        };
         let c = self.table.get_mut(&id).map(|e| e.contact.clone());
         self.send(from, c.as_ref(), &msg).await;
+        if let Some(m) = extra {
+            self.send(from, c.as_ref(), &m).await;
+        }
     }
 
     fn on_search_res(&mut self, target: KadId, answers: Vec<kp::Answer>) {
@@ -845,7 +898,23 @@ impl Node {
             Action::Sources { file, .. } => {
                 let file = *file;
                 let mut n = 0;
-                for (id, tags) in answers {
+                // Notes answers carry a rating or comment instead of a source type.
+                let (sources, notes): (Vec<_>, Vec<_>) = answers
+                    .into_iter()
+                    .partition(|(_, t)| kp::tag_u64(t, kt::SOURCETYPE).is_some());
+                let notes: Vec<crate::Note> = notes
+                    .into_iter()
+                    .map(|(_, t)| crate::Note {
+                        by: "Kad".into(),
+                        name: kp::tag_str(&t, kt::FILENAME).unwrap_or_default().into(),
+                        rating: kp::tag_u64(&t, kt::FILERATING).unwrap_or(0).min(5) as u8,
+                        comment: kp::tag_str(&t, kt::DESCRIPTION).unwrap_or_default().into(),
+                    })
+                    .collect();
+                if !notes.is_empty() {
+                    self.e.add_notes(&file, notes);
+                }
+                for (id, tags) in sources {
                     let ty = kp::tag_u64(&tags, kt::SOURCETYPE).unwrap_or(0);
                     let ip = kp::tag_u64(&tags, kt::SOURCEIP).map(|v| Ipv4Addr::from(v as u32));
                     let port = kp::tag_u64(&tags, kt::SOURCEPORT).map(|v| v as u16);
@@ -968,8 +1037,35 @@ impl Node {
             Cmd::FindSources(file, size) => self.start(
                 KadId::from_md4(&file),
                 FIND_VALUE,
-                Action::Sources { file, size },
+                Action::Sources {
+                    file,
+                    size,
+                    notes: false,
+                },
             ),
+            Cmd::FindNotes(file, size) => {
+                let target = KadId::from_md4(&file);
+                match self.jobs.iter_mut().find(|j| j.lookup.target == target) {
+                    Some(Job {
+                        action: Action::Sources { notes, .. },
+                        ..
+                    }) => *notes = true,
+                    Some(_) => {}
+                    None => self.start(
+                        target,
+                        FIND_VALUE,
+                        Action::Sources {
+                            file,
+                            size,
+                            notes: true,
+                        },
+                    ),
+                }
+            }
+            Cmd::NotesChanged(file) => {
+                self.published.remove(&KadId::from_md4(&file));
+                self.queue_publish();
+            }
             Cmd::Publish => self.queue_publish(),
             Cmd::Bootstrap(data) => {
                 self.load_nodes(&data);
@@ -1053,13 +1149,15 @@ impl Node {
             return; // nobody could connect to the sources we would publish
         }
         let now = Instant::now();
-        let files: Vec<(Md4Hash, String, u64)> = self
-            .e
-            .state()
-            .shared
-            .values()
-            .map(|f| (f.hash, f.name.clone(), f.size))
-            .collect();
+        let (files, my_notes) = {
+            let st = self.e.state();
+            let files: Vec<(Md4Hash, String, u64)> = st
+                .shared
+                .values()
+                .map(|f| (f.hash, f.name.clone(), f.size))
+                .collect();
+            (files, st.my_notes.clone())
+        };
         let mut by_word: HashMap<String, Vec<kp::Answer>> = HashMap::new();
         for (hash, name, size) in &files {
             let id = KadId::from_md4(hash);
@@ -1069,8 +1167,19 @@ impl Node {
                 .is_none_or(|t| now.duration_since(*t) > REPUBLISH)
             {
                 self.published.insert(id, now);
+                let notes = my_notes.get(hash).map_or_else(Vec::new, |n| {
+                    let mut t = vec![Tag::id(kt::FILENAME, TagValue::Str(name.clone()))];
+                    if n.rating > 0 {
+                        t.push(Tag::id(kt::FILERATING, TagValue::U8(n.rating)));
+                    }
+                    if !n.comment.is_empty() {
+                        t.push(Tag::id(kt::DESCRIPTION, TagValue::Str(n.comment.clone())));
+                    }
+                    t.push(size_tag(*size));
+                    t
+                });
                 self.publish_queue
-                    .push_back((id, Action::PublishSource { size: *size }));
+                    .push_back((id, Action::PublishSource { size: *size, notes }));
             }
             for w in keywords(name) {
                 let mut tags = vec![
@@ -1291,6 +1400,11 @@ impl Node {
             self.check_firewall().await;
         }
     }
+}
+
+/// Notes for a file live under its ID too; keep them apart from its sources in our index.
+fn notes_key(target: KadId) -> KadId {
+    KadId(target.0 ^ 0x4e4f_5445_5300_0000_0000_0000_0000_0000)
 }
 
 fn size_tag(size: u64) -> Tag {

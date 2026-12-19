@@ -29,7 +29,8 @@ export interface SearchResult {
 }
 export interface Search { id: number; text: string; running: boolean; more: boolean; results: SearchResult[] }
 export interface SearchSummary { id: number; text: string; results: number }
-export interface SharedFile { hash: string; name: string; size: number; uploaded: number; requests: number; accepted: number; link: string }
+export interface SharedFile { hash: string; name: string; size: number; uploaded: number; requests: number; accepted: number; link: string; rating: number; comment: string }
+export interface Note { by: string; name: string; rating: number; comment: string }
 export interface Upload {
   nick: string; software: string; address: string; file: string; file_name: string;
   transferred: number; waiting_secs: number; rank: number;

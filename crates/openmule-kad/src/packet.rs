@@ -15,10 +15,12 @@ pub mod tags {
     pub const FILENAME: u8 = 0x01;
     pub const FILESIZE: u8 = 0x02;
     pub const FILETYPE: u8 = 0x03;
+    pub const DESCRIPTION: u8 = 0x0B;
     pub const SOURCES: u8 = 0x15;
     pub const COMPLETE_SOURCES: u8 = 0x30;
     pub const PUBLISHINFO: u8 = 0x33;
     pub const KADMISCOPTIONS: u8 = 0xF2;
+    pub const FILERATING: u8 = 0xF7;
     pub const ENCRYPTION: u8 = 0xF3;
     pub const BUDDYHASH: u8 = 0xF8;
     pub const SERVERPORT: u8 = 0xFA;
@@ -97,6 +99,11 @@ pub enum KadMsg {
         start: u16,
         size: u64,
     },
+    /// Comments and ratings others published for a file.
+    SearchNotesReq {
+        target: KadId,
+        size: u64,
+    },
     SearchRes {
         sender: KadId,
         target: KadId,
@@ -107,6 +114,12 @@ pub enum KadMsg {
         entries: Vec<Answer>,
     },
     PublishSourceReq {
+        target: KadId,
+        source: KadId,
+        tags: Vec<Tag>,
+    },
+    /// Our comment/rating for a file; `source` is our Kad ID.
+    PublishNotesReq {
         target: KadId,
         source: KadId,
         tags: Vec<Tag>,
@@ -249,6 +262,10 @@ impl KadMsg {
                 start: r.u16()? & 0x7FFF,
                 size: r.u64()?,
             },
+            op::SEARCH_NOTES_REQ => KadMsg::SearchNotesReq {
+                target: KadId::read(&mut r)?,
+                size: r.u64()?,
+            },
             op::SEARCH_RES => {
                 let (sender, target) = (KadId::read(&mut r)?, KadId::read(&mut r)?);
                 let n = r.u16()?;
@@ -270,6 +287,11 @@ impl KadMsg {
                 KadMsg::PublishKeyReq { target, entries }
             }
             op::PUBLISH_SOURCE_REQ => KadMsg::PublishSourceReq {
+                target: KadId::read(&mut r)?,
+                source: KadId::read(&mut r)?,
+                tags: read_tags_u8(&mut r)?,
+            },
+            op::PUBLISH_NOTES_REQ => KadMsg::PublishNotesReq {
                 target: KadId::read(&mut r)?,
                 source: KadId::read(&mut r)?,
                 tags: read_tags_u8(&mut r)?,
@@ -380,6 +402,11 @@ impl KadMsg {
                 w.u16(*start).u64(*size);
                 op::SEARCH_SOURCE_REQ
             }
+            KadMsg::SearchNotesReq { target, size } => {
+                target.write(&mut w);
+                w.u64(*size);
+                op::SEARCH_NOTES_REQ
+            }
             KadMsg::SearchRes {
                 sender,
                 target,
@@ -412,6 +439,16 @@ impl KadMsg {
                 source.write(&mut w);
                 write_tags_u8(&mut w, tags)?;
                 op::PUBLISH_SOURCE_REQ
+            }
+            KadMsg::PublishNotesReq {
+                target,
+                source,
+                tags,
+            } => {
+                target.write(&mut w);
+                source.write(&mut w);
+                write_tags_u8(&mut w, tags)?;
+                op::PUBLISH_NOTES_REQ
             }
             KadMsg::PublishRes { target, load } => {
                 target.write(&mut w);
@@ -542,6 +579,18 @@ mod tests {
                 expr: Some(vec![1, 3, 0, b'a', b'b', b'c']),
             },
             KadMsg::Pong { udp_port: 4672 },
+            KadMsg::SearchNotesReq {
+                target: KadId(3),
+                size: 99,
+            },
+            KadMsg::PublishNotesReq {
+                target: KadId(3),
+                source: id,
+                tags: vec![Tag::id(
+                    tags::FILERATING,
+                    openmule_proto::tag::TagValue::U8(4),
+                )],
+            },
             KadMsg::FirewallUdp {
                 error: 0,
                 port: 4672,

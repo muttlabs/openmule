@@ -85,6 +85,8 @@ pub fn router(e: Engine, web_dir: PathBuf) -> Router {
             get(|State(a): State<App>| async move { ok(a.e.library()) }),
         )
         .route("/library/rescan", post(rescan))
+        .route("/library/{hash}/note", axum::routing::put(set_note))
+        .route("/notes/{hash}", get(notes).post(find_notes))
         .route(
             "/uploads",
             get(|State(a): State<App>| async move { ok(a.e.uploads()) }),
@@ -210,6 +212,37 @@ struct LinkBody {
 async fn add_link(State(a): State<App>, Json(b): Json<LinkBody>) -> ApiResult {
     let msg = a.e.add_link(&b.link).await.map_err(bad)?;
     ok(json!({ "message": msg }))
+}
+
+#[derive(Deserialize)]
+struct NoteBody {
+    #[serde(default)]
+    rating: u8,
+    #[serde(default)]
+    comment: String,
+}
+
+async fn set_note(
+    State(a): State<App>,
+    Path(h): Path<String>,
+    Json(b): Json<NoteBody>,
+) -> ApiResult {
+    a.e.set_note(&hash(&h)?, b.rating, &b.comment)
+        .map_err(bad)?;
+    ok(json!({ "ok": true }))
+}
+
+async fn notes(State(a): State<App>, Path(h): Path<String>) -> ApiResult {
+    ok(a.e.notes(&hash(&h)?))
+}
+
+/// Starts a Kad lookup for the file's comments; poll GET for the results.
+async fn find_notes(State(a): State<App>, Path(h): Path<String>) -> ApiResult {
+    if a.e.find_notes(&hash(&h)?) {
+        ok(json!({ "ok": true }))
+    } else {
+        Err(not_found())
+    }
 }
 
 async fn servers(State(a): State<App>) -> ApiResult {

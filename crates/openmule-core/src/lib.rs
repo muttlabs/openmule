@@ -292,6 +292,29 @@ pub struct SharedView {
     #[serde(flatten)]
     pub file: SharedFile,
     pub link: String,
+    /// Our own rating (0-5) and comment for the file.
+    #[serde(flatten)]
+    pub note: MyNote,
+}
+
+/// Longest comment eMule accepts (`MAXFILECOMMENTLEN`).
+pub const MAX_COMMENT: usize = 128;
+
+/// Our rating (0 = none, 1-5) and comment for a file; peers and Kad get them.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, serde::Deserialize)]
+pub struct MyNote {
+    pub rating: u8,
+    pub comment: String,
+}
+
+/// A comment/rating someone else gave a file: from a source (`by` = its nick) or Kad.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Note {
+    pub by: String,
+    /// The name the commenter has the file under (Kad notes only).
+    pub name: String,
+    pub rating: u8,
+    pub comment: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -322,6 +345,9 @@ pub struct State {
     pub next_search: u32,
     pub uploads: UploadQueue,
     pub credits: HashMap<Md4Hash, Credit>,
+    /// Our notes for files, and those others gave, by file hash.
+    pub my_notes: HashMap<Md4Hash, MyNote>,
+    pub notes: HashMap<Md4Hash, Vec<Note>>,
     pub sessions: HashMap<u64, SessionInfo>,
     /// Low-ID sources we asked the server to make call us: id -> file.
     pub callbacks: HashMap<u32, (Md4Hash, Instant)>,
@@ -465,6 +491,15 @@ impl Engine {
             .into_iter()
             .map(|c| (c.user_hash, c))
             .collect();
+        let my_notes: HashMap<String, MyNote> =
+            std::fs::read_to_string(cfg.data_dir.join("notes.toml"))
+                .ok()
+                .and_then(|t| toml::from_str(&t).ok())
+                .unwrap_or_default();
+        let my_notes = my_notes
+            .into_iter()
+            .filter_map(|(h, n)| Some((h.parse().ok()?, n)))
+            .collect();
         let ip_filter = std::fs::read_to_string(cfg.data_dir.join("ipfilter.dat"))
             .map(|t| IpFilter::parse(&t, openmule_storage::ipfilter::DEFAULT_LEVEL).0)
             .unwrap_or_default();
@@ -512,6 +547,8 @@ impl Engine {
                 next_search: 1,
                 uploads: UploadQueue::default(),
                 credits,
+                my_notes,
+                notes: HashMap::new(),
                 sessions: HashMap::new(),
                 callbacks: HashMap::new(),
                 kad_callbacks: HashMap::new(),
@@ -1190,10 +1227,76 @@ impl Engine {
                 })
                 .to_string(),
                 file: f.clone(),
+                note: st.my_notes.get(&f.hash).cloned().unwrap_or_default(),
             })
             .collect();
         v.sort_by_key(|a| a.file.name.to_lowercase());
         v
+    }
+
+    /// Sets our rating (0-5) and comment for a shared or downloading file; peers that
+    /// ask for the file and Kad get them. An empty note removes it.
+    pub fn set_note(&self, hash: &Md4Hash, rating: u8, comment: &str) -> Result<(), String> {
+        if rating > 5 {
+            return Err("rating must be 0 to 5".into());
+        }
+        let comment: String = comment.trim().chars().take(MAX_COMMENT).collect();
+        let text = {
+            let mut st = self.state();
+            if !st.shared.contains_key(hash) && !st.downloads.contains_key(hash) {
+                return Err("unknown file".into());
+            }
+            if rating == 0 && comment.is_empty() {
+                st.my_notes.remove(hash);
+            } else {
+                st.my_notes.insert(*hash, MyNote { rating, comment });
+            }
+            let by_hex: std::collections::BTreeMap<String, &MyNote> = st
+                .my_notes
+                .iter()
+                .map(|(h, n)| (h.to_string(), n))
+                .collect();
+            toml::to_string(&by_hex).map_err(|e| e.to_string())?
+        };
+        util::write_atomic(&self.cfg().data_dir.join("notes.toml"), text.as_bytes())
+            .map_err(|e| e.to_string())?;
+        let _ = self.kad_tx.send(kad::Cmd::NotesChanged(*hash));
+        Ok(())
+    }
+
+    /// Comments and ratings others gave a file so far.
+    pub fn notes(&self, hash: &Md4Hash) -> Vec<Note> {
+        self.state().notes.get(hash).cloned().unwrap_or_default()
+    }
+
+    /// Asks Kad for a file's comments and ratings; they arrive in [`Engine::notes`].
+    pub fn find_notes(&self, hash: &Md4Hash) -> bool {
+        let size = {
+            let st = self.state();
+            st.downloads
+                .get(hash)
+                .map(|d| d.size)
+                .or_else(|| st.shared.get(hash).map(|f| f.size))
+                .or_else(|| {
+                    st.searches
+                        .values()
+                        .flat_map(|s| s.results.iter())
+                        .find(|r| r.hash == *hash)
+                        .map(|r| r.size)
+                })
+        };
+        let Some(size) = size else { return false };
+        self.kad_tx.send(kad::Cmd::FindNotes(*hash, size)).is_ok()
+    }
+
+    pub(crate) fn add_notes(&self, file: &Md4Hash, new: Vec<Note>) {
+        let mut st = self.state();
+        let v = st.notes.entry(*file).or_default();
+        for n in new {
+            if (n.rating > 0 || !n.comment.is_empty()) && !v.contains(&n) && v.len() < 200 {
+                v.push(n);
+            }
+        }
     }
 
     pub fn hashing(&self) -> usize {

@@ -51,7 +51,7 @@ Classification used for openmule scope:
 | Disk-space protection, sparse files, write buffering | ✔ | ✔ | Important |
 | Endgame mode (request last blocks from several sources) | – | ✔ | Important |
 | Collections (`.emulecollection`) | ✔ | ✔ | Popular |
-| Comments & ratings per file (local, server, Kad notes) | ✔ | ✔ | Popular |
+| Comments & ratings per file (local, server, Kad notes) | ✔ | ✔ | Popular | Own note sent to peers (OP_FILEDESC) and published as Kad notes; others shown per file |
 | Archive recovery / preview of zip/rar | ✔ | – | Legacy (drop) |
 | Part file import from other clients (`PartFileConvert`) | ✔ | – | Popular (only eMule/aMule) |
 | Media metadata extraction (ffprobe / own parsers) | ✔ | ✔ | Popular |

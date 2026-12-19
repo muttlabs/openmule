@@ -66,6 +66,8 @@ async fn download_between_two_engines() {
     let bob = Engine::start(cb.clone()).await.unwrap();
     wait_for("alice to hash", 60, || alice.library().len() == 1).await;
     let link = alice.library()[0].link.clone();
+    alice.set_note(&expected, 4, "clean copy").unwrap();
+    assert_eq!(alice.library()[0].note.rating, 4);
     let with_source = format!("{link}|sources,127.0.0.1:{}|/", alice.tcp_port);
     bob.add_link(&with_source).await.unwrap();
 
@@ -95,6 +97,11 @@ async fn download_between_two_engines() {
             && bob.state().ident.get(&alice.user_hash) == Some(&true)
     })
     .await;
+    // Alice's rating and comment reached Bob with the file (OP_FILEDESC).
+    let notes = bob.notes(&expected);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert_eq!((notes[0].by.as_str(), notes[0].rating), ("alice", 4));
+    assert_eq!(notes[0].comment, "clean copy");
     // Bob now shares the finished file.
     wait_for("bob to share", 30, || {
         bob.library().iter().any(|f| f.file.hash == expected)

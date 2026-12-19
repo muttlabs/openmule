@@ -4,6 +4,7 @@
   import { act, app, fail, poll, toast } from "../lib/state.svelte";
   import Trail from "../lib/Trail.svelte";
   import Icon from "../lib/Icon.svelte";
+  import Notes from "../lib/Notes.svelte";
   import type { Download, Uploads } from "../lib/types";
 
   type Tab = "downloading" | "uploading" | "waiting" | "completed";
@@ -180,6 +181,7 @@
           </div>
         </div>
       {/if}
+      <Notes hash={d.hash} />
       <div class="actions">
         {#if d.status === "downloading"}<button class="btn" onclick={() => action(d, "pause")}>Pause</button>{/if}
         {#if d.status === "paused" || d.status === "error"}<button class="btn primary" onclick={() => action(d, "resume")}>Resume</button>{/if}
