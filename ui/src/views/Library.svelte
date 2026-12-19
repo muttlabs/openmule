@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { t } from "../lib/i18n";
+  import { lang, t } from "../lib/i18n";
   import { get, post } from "../lib/api";
   import { bytes, copy, ftype } from "../lib/format";
   import { act, app, fail, go, poll, toast } from "../lib/state.svelte";
@@ -55,7 +55,7 @@
 <main class="content">
   <section class="pane">
     <div class="pagehead">
-      <div><h1>{t("Library")}</h1><p>{t(files.length === 1 ? "1 shared file" : "{n} shared files", { n: files.length.toLocaleString() })} · {bytes(total)}. {t("Finished downloads are shared automatically.")}</p></div>
+      <div><h1>{t("Library")}</h1><p>{t(files.length === 1 ? "1 shared file" : "{n} shared files", { n: files.length.toLocaleString(lang) })} · {bytes(total)}. {t("Finished downloads are shared automatically.")}</p></div>
       <div class="actions">
         <button class="btn" onclick={() => go("settings")}>{t("Shared folders")}</button>
         <button class="btn" onclick={() => act(() => post("/library/rescan"), t("Rescanning shared folders"))}>{t("Rescan")}</button>

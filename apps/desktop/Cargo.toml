@@ -23,6 +23,7 @@ tauri = { version = "2", features = ["tray-icon", "image-png", "image-ico"] }
 tauri-plugin-deep-link = "2"
 tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 serde_json.workspace = true
+sys-locale = "0.3"
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true

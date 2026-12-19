@@ -89,7 +89,7 @@ export async function addOrSearch(input: string) {
   if (/^(ed2k|magnet):/i.test(text) || /^https?:\/\/.+\.(met|dat)$/i.test(text)) {
     const lines = text.split(/\s+/).filter((l) => /^(ed2k|magnet|https?):/i.test(l));
     for (const link of lines) {
-      await act(() => post<{ message: string }>("/links", { link }), (r) => r.message);
+      await act(() => post<{ message: string }>("/links", { link }), (r) => t(r.message));
     }
   } else {
     app.pendingSearch = text;
@@ -121,14 +121,14 @@ let stopEvents: (() => void) | null = null;
 function onEvent(e: EngineEvent) {
   switch (e.type) {
     case "download_completed":
-      toast(`Download complete: ${e.name}`);
+      toast(t("Download complete: {name}", { name: e.name }));
       notify(t("Download complete"), e.name);
       break;
     case "message":
       toast(`${e.from}: ${e.text}`);
       break;
     case "log":
-      if (e.level === "warn" || e.level === "error") toast(e.message, e.level === "error");
+      if (e.level === "warn" || e.level === "error") toast(t(e.message), e.level === "error");
       break;
   }
   if (e.type !== "stats" && e.type !== "log") { app.tick++; refreshLists(); }

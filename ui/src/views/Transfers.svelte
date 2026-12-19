@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { t } from "../lib/i18n";
+  import { lang, t } from "../lib/i18n";
   import { del, get, post, put } from "../lib/api";
   import { bytes, copy, duration, ftype, rate } from "../lib/format";
   import { act, app, fail, filterOf, poll, toast, type Filter } from "../lib/state.svelte";
@@ -47,7 +47,7 @@
   function statusText(d: Download): [string, string] {
     switch (d.status) {
       case "paused": return ["p", t("Paused")];
-      case "error": return ["bad", d.error ?? t("Error")];
+      case "error": return ["bad", d.error ? t(d.error) : t("Error")];
       case "completing": return ["dl", t("Finishing…")];
       case "complete": return ["done", t("Complete")];
     }
@@ -220,7 +220,7 @@
         {#if tab === "general"}
           <div class="col">
             <h2 title={d.name}>{d.name}</h2>
-            {#if d.hint || d.error}<p class="muted hint">{d.error ?? t(d.hint ?? "")}</p>{/if}
+            {#if d.hint || d.error}<p class="muted hint">{t(d.error ?? d.hint ?? "")}</p>{/if}
             <Trail parts={d.parts} big max={80} />
             <div class="legend">
               <span style="--c:var(--part-done)">{t("Downloaded")}</span>
@@ -229,7 +229,7 @@
             </div>
           </div>
           <dl class="kv4">
-            <dt>{t("Progress")}</dt><dd>{(d.progress * 100).toFixed(1)} % · {t("{done} of {size}", { done: bytes(d.completed), size: bytes(d.size) })}</dd>
+            <dt>{t("Progress")}</dt><dd>{(d.progress * 100).toLocaleString(lang, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} % · {t("{done} of {size}", { done: bytes(d.completed), size: bytes(d.size) })}</dd>
             <dt>{t("Remaining")}</dt><dd>{bytes(d.size - d.completed)}{#if d.eta_secs != null && d.rate > 0} · {t("about {time}", { time: duration(d.eta_secs) })}{/if}</dd>
             <dt>{t("Sources")}</dt><dd>{t("{a} sending, {q} queued, {k} known", { a: d.active_sources, q: d.queued_sources, k: d.sources })}</dd>
             <dt>{t("Parts")}</dt><dd>{t("{done} of {total} complete", { done: [...d.parts].filter((c) => c === "#").length, total: d.parts.length })}{#if d.corrupted_parts} · {t("Corrupt parts downloaded again: {n}", { n: d.corrupted_parts })}{/if}</dd>

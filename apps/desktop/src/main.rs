@@ -10,8 +10,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use openmule_core::{Config, Engine};
-use tauri::menu::{Menu, MenuItem};
 use tauri::image::Image;
+use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_deep_link::DeepLinkExt;
@@ -158,9 +158,21 @@ fn show(app: &AppHandle) {
     }
 }
 
+/// Tray menu texts in the system language (English unless it is Spanish).
+fn tray_texts() -> (&'static str, &'static str) {
+    match sys_locale::get_locale()
+        .as_deref()
+        .map(|l| &l[..l.len().min(2)])
+    {
+        Some("es") => ("Abrir openmule", "Salir"),
+        _ => ("Open openmule", "Quit"),
+    }
+}
+
 fn tray(app: &AppHandle) -> tauri::Result<()> {
-    let open = MenuItem::with_id(app, "open", "Open openmule", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+    let (open_text, quit_text) = tray_texts();
+    let open = MenuItem::with_id(app, "open", open_text, true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", quit_text, true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &quit])?;
     // Tray marks from design/openmule-brio: a template image macOS tints to the menu bar,
     // a light mark for the (usually dark) Windows taskbar and Linux panels.

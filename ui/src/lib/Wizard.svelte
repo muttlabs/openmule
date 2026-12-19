@@ -73,8 +73,8 @@
       <p>{t("Others reach you faster with open ports (a High ID). openmule asks your router to open them (UPnP, PCP or NAT-PMP).")}</p>
       <label><input type="checkbox" bind:checked={cfg.upnp} /> {t("Open ports on the router automatically")}</label>
       <p class="muted">{t("Ports: TCP {tcp}, UDP {udp}.", { tcp: cfg.tcp_port, udp: cfg.udp_port })}
-        {#if s?.server}Server: {s.server.high_id ? "High ID ✓" : "Low ID"}.{/if}
-        {#if s?.kad.connected}Kad: {s.kad.firewalled ? "firewalled" : "open ✓"}.{/if}
+        {#if s?.server}{t(s.server.high_id ? "Server: High ID ✓." : "Server: Low ID.")}{/if}
+        {#if s?.kad.connected}{t(s.kad.firewalled ? "Kad: firewalled." : "Kad: open ✓.")}{/if}
         {t("If you stay on Low ID, forward these ports on your router; the Network page explains how.")}</p>
       <div class="row"><button class="btn ghost" onclick={() => (step = 2)}>{t("Back")}</button><span style="flex:1"></span><button class="btn primary" onclick={finish}>{t("Finish")}</button></div>
     {/if}

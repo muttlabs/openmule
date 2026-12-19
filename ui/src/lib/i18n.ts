@@ -13,10 +13,42 @@ export const lang: string = (() => {
 })();
 document.documentElement.lang = lang;
 
-/** Translate `text`, filling `{name}` placeholders from `vars`. */
+/** Translate `text`, filling `{name}` placeholders from `vars`. Text that is not a key
+ *  (such as a message from the engine, "Downloading x.iso") is matched against the keys
+ *  that have placeholders, and their values are translated too. */
 export function t(text: string, vars: Record<string, string | number> = {}): string {
-  const s = dicts[lang]?.[text] ?? text;
+  const s = dicts[lang]?.[text] ?? (lang === "en" || Object.keys(vars).length ? text : matched(text));
   return s.replace(/\{(\w+)\}/g, (m, k) => (k in vars ? String(vars[k]) : m));
+}
+
+let templates: [RegExp, string[], string][] | null = null;
+const seen = new Map<string, string>();
+
+function matched(text: string): string {
+  if (seen.has(text)) return seen.get(text)!;
+  templates ??= Object.entries(dicts[lang] ?? {}).filter(([k]) => /\{\w+\}/.test(k)).map(([k, v]) => {
+    const names: string[] = [];
+    const re = k.split(/(\{\w+\})/).map((p) => {
+      const m = /^\{(\w+)\}$/.exec(p);
+      if (!m) return p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      names.push(m[1]);
+      return "(.*?)";
+    }).join("");
+    return [new RegExp(`^${re}$`, "s"), names, v];
+  });
+  let out = text;
+  for (const [re, names, v] of templates) {
+    const m = re.exec(text);
+    if (!m) continue;
+    out = v.replace(/\{(\w+)\}/g, (all, k) => {
+      const i = names.indexOf(k);
+      return i < 0 ? all : t(m[i + 1]);
+    });
+    break;
+  }
+  if (seen.size > 500) seen.clear();
+  seen.set(text, out);
+  return out;
 }
 
 export function setLanguage(l: string) {

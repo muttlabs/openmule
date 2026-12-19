@@ -13,7 +13,7 @@
   import Stats from "./views/Stats.svelte";
   import Settings from "./views/Settings.svelte";
   import Wizard from "./lib/Wizard.svelte";
-  import { t } from "./lib/i18n";
+  import { lang, t } from "./lib/i18n";
   import { get } from "./lib/api";
   import type { Config } from "./lib/types";
 
@@ -142,7 +142,7 @@
         <Icon name="queue" />{t("Waiting queue")}{#if app.uploads.waiting.length}<span class="count">{app.uploads.waiting.length}</span>{/if}
       </a>
       <a href="#/library" aria-current={app.view === "library" ? "page" : undefined} onclick={(e) => { e.preventDefault(); navigate("library"); }}>
-        <Icon name="library" />{t("Library")}{#if s?.shared_files}<span class="count">{s.shared_files.toLocaleString()}</span>{/if}
+        <Icon name="library" />{t("Library")}{#if s?.shared_files}<span class="count">{s.shared_files.toLocaleString(lang)}</span>{/if}
       </a>
       <h2>{t("Tools")}</h2>
       {#each tools as [id, label] (id)}
@@ -190,7 +190,7 @@
       <footer class="statusbar" role="status">
         {#if app.offline}<span class="pill warn">{t("Daemon unreachable")}</span>{/if}
         {#if ed2k}<span><i class="dot" style:--c={s?.server?.high_id ? "var(--ed2k)" : "var(--queued)"}></i>{ed2k}{#if s?.server} · {s.server.name}{/if}</span>{/if}
-        {#if kad}<span><i class="dot" style:--c={s?.kad.connected && !s?.kad.firewalled ? "var(--kad)" : "var(--queued)"}></i>{kad}{#if s?.kad.connected} · {t("{n} contacts", { n: s.kad.contacts.toLocaleString() })}{/if}</span>{/if}
+        {#if kad}<span><i class="dot" style:--c={s?.kad.connected && !s?.kad.firewalled ? "var(--kad)" : "var(--queued)"}></i>{kad}{#if s?.kad.connected} · {t("{n} contacts", { n: s.kad.contacts.toLocaleString(lang) })}{/if}</span>{/if}
         {#if s?.update}<a href={s.update.url} target={desktop ? undefined : "_blank"} rel="noopener">{t("openmule {v} is out", { v: s.update.version })}</a>{/if}
         <span class="grow"></span>
         <span class="num" title={t("Download speed")}>↓ {rate(s?.download_rate ?? 0)}</span>

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { t } from "../lib/i18n";
+  import { lang, t } from "../lib/i18n";
   import { bytes, rate } from "../lib/format";
   import { app } from "../lib/state.svelte";
 
@@ -18,7 +18,7 @@
     return { down: line("down"), up: line("up"), max };
   });
 
-  const ratio = $derived(s && s.downloaded_total > 0 ? (s.uploaded_total / s.downloaded_total).toFixed(2) : "–");
+  const ratio = $derived(s && s.downloaded_total > 0 ? (s.uploaded_total / s.downloaded_total).toLocaleString(lang, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : "–");
 </script>
 
 <main class="content">

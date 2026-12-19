@@ -56,7 +56,7 @@ export async function api<T = unknown>(method: string, path: string, body?: unkn
   }
   const text = await res.text();
   const data = text ? JSON.parse(text) : null;
-  if (!res.ok) throw new ApiError(res.status, data?.error ?? `HTTP ${res.status}`);
+  if (!res.ok) throw new ApiError(res.status, data?.error ? t(data.error) : `HTTP ${res.status}`);
   return data as T;
 }
 

@@ -1,20 +1,23 @@
+import { lang, t } from "./i18n";
+
 const UNITS = ["B", "KB", "MB", "GB", "TB"];
 
 export function bytes(n: number): string {
   let i = 0;
   while (n >= 1024 && i < UNITS.length - 1) { n /= 1024; i++; }
-  return `${i === 0 ? n : n.toFixed(n < 10 ? 2 : n < 100 ? 1 : 0)} ${UNITS[i]}`;
+  const d = i === 0 ? 0 : n < 10 ? 2 : n < 100 ? 1 : 0;
+  return `${n.toLocaleString(lang, { minimumFractionDigits: d, maximumFractionDigits: d })} ${UNITS[i]}`;
 }
 
 export const rate = (n: number) => (n > 0 ? `${bytes(n)}/s` : "–");
 
 export function duration(secs: number): string {
-  if (secs < 60) return "under a minute";
+  if (secs < 60) return t("under a minute");
   const m = Math.round(secs / 60);
   if (m < 60) return `${m} min`;
   const h = Math.floor(m / 60);
   if (h < 48) return `${h} h ${m % 60} min`;
-  return `${Math.round(h / 24)} days`;
+  return t("{n} days", { n: Math.round(h / 24) });
 }
 
 const TYPES: Record<string, [string, string]> = {

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "./i18n";
   // The part bar: one segment per part (grouped when a file has many parts).
   let { parts, big = false, max = 24 }: { parts: string; big?: boolean; max?: number } = $props();
 
@@ -13,6 +14,6 @@
   });
 </script>
 
-<div class="trail" class:big role="img" aria-label={`${[...parts].filter((c) => c === "#").length} of ${parts.length} parts complete`}>
+<div class="trail" class:big role="img" aria-label={t("{done} of {total} complete", { done: [...parts].filter((c) => c === "#").length, total: parts.length })}>
   {#each segs as c, i (i)}<i class={c}></i>{/each}
 </div>

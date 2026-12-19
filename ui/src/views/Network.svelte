@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { t } from "../lib/i18n";
+  import { lang, t } from "../lib/i18n";
   import { del, get, post } from "../lib/api";
   import { act, app, poll } from "../lib/state.svelte";
   import type { LogEntry, Server } from "../lib/types";
@@ -27,7 +27,7 @@
     address = "";
   }
 
-  const time = (t: number) => new Date(t * 1000).toLocaleTimeString();
+  const time = (t: number) => new Date(t * 1000).toLocaleTimeString(lang);
 </script>
 
 <main class="content">
@@ -39,7 +39,7 @@
     {#if s?.issues.length}
       <div class="issues">
         {#each s.issues as i (i.code)}
-          <div class="issue"><div><strong>{i.message}</strong><p>{i.fix}</p></div></div>
+          <div class="issue"><div><strong>{t(i.message)}</strong><p>{t(i.fix)}</p></div></div>
         {/each}
       </div>
     {/if}
@@ -51,7 +51,7 @@
           <div class="big-num" style="font-size:20px">{s.server.name || s.server.address}</div>
           <p class="muted" style="margin:6px 0 12px">
             {t(s.server.high_id ? "High ID: others can connect to you." : "Low ID: others cannot connect to you directly. Open the ports to get a High ID.")}
-            {t("{users} users, {files} files.", { users: s.server.users.toLocaleString(), files: s.server.files.toLocaleString() })}
+            {t("{users} users, {files} files.", { users: s.server.users.toLocaleString(lang), files: s.server.files.toLocaleString(lang) })}
           </p>
           <button class="btn" onclick={() => act(() => post("/servers/disconnect"), t("Disconnected"))}>{t("Disconnect")}</button>
         {:else}
@@ -92,8 +92,8 @@
           <tr class:sel={sv.connected}>
             <td><div class="name"><div><div class="t">{sv.name || sv.address}</div>{#if sv.description}<div class="sub">{sv.description}</div>{/if}</div></div></td>
             <td class="hide-sm muted">{sv.address}</td>
-            <td class="num">{sv.users ? sv.users.toLocaleString() : "–"}</td>
-            <td class="num hide-sm">{sv.files ? sv.files.toLocaleString() : "–"}</td>
+            <td class="num">{sv.users ? sv.users.toLocaleString(lang) : "–"}</td>
+            <td class="num hide-sm">{sv.files ? sv.files.toLocaleString(lang) : "–"}</td>
             <td class="num">
               {#if sv.connected}<span class="status dl">{t("Connected")}</span>
               {:else}
@@ -112,7 +112,7 @@
       <div class="row"><h2 style="margin:0">{t("Log")}</h2><button class="btn small ghost" style="margin-left:auto" onclick={() => (showLog = !showLog)}>{t(showLog ? "Hide" : "Show")}</button></div>
       {#if showLog}
         <div class="log" style="margin-top:10px">
-          {#each [...logs].reverse() as l, i (i)}<div class={l.level}><time>{time(l.time)}</time>{l.message}</div>{/each}
+          {#each [...logs].reverse() as l, i (i)}<div class={l.level}><time>{time(l.time)}</time>{t(l.message)}</div>{/each}
         </div>
       {/if}
     </div>
