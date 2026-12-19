@@ -479,6 +479,12 @@ impl Session {
                 ))
                 .await?;
             }
+            (proto::EMULE, emule::PUBLICIP_REQ) => {
+                // Tell the peer which address it connects from (eMule uses it behind NAT).
+                let ip = self.addr.ip().octets().to_vec();
+                wr.send(&Packet::new(proto::EMULE, emule::PUBLICIP_ANSWER, ip))
+                    .await?;
+            }
             (proto::EDONKEY, op::MESSAGE) => {
                 let mut r = Reader::new(&p.payload);
                 let text = openmule_proto::tag::decode_str(r.str16().map_err(invalid)?);
@@ -652,7 +658,9 @@ impl Session {
             .downloads
             .get(hash)
             .is_some_and(|d| d.sources.len() < 100);
-        if few && !self.asked_sources && self.peer.supports_sx2() {
+        // Only peers still downloading the file (partial status) keep a source list worth asking
+        // for; aMule 2.3.x and 3.2.0 drop the connection on SX2 requests for files they share complete.
+        if few && self.avail.is_some() && !self.asked_sources && self.peer.supports_sx2() {
             self.asked_sources = true;
             wr.send(&msg::request_sources2(hash)).await?;
         }

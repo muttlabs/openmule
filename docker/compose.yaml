@@ -1,0 +1,27 @@
+# Example: openmuled with the web UI on http://<host>:4680.
+# Publish 4662/tcp and 4672/udp on your router too, for a High ID.
+services:
+  openmule:
+    image: openmule:latest   # or build: ..
+    restart: unless-stopped
+    # Files are written as this user; match your NAS/share owner.
+    user: "1000:1000"
+    ports:
+      - "4662:4662/tcp"
+      - "4672:4672/udp"
+      - "4680:4680/tcp"
+    environment:
+      OPENMULE_NICK: "openmule user"
+      # Set a token to reach the web UI from other machines (one is generated otherwise
+      # and printed in the log on first start).
+      # OPENMULE_API_TOKEN: "change-me"
+      OPENMULE_SHARED_DIRS: "/data/shared"
+    volumes:
+      - ./config:/config
+      - ./temp:/data/temp
+      - ./incoming:/data/incoming
+      - ./shared:/data/shared:ro
+
+  # Routing all traffic through a VPN container instead: give openmule
+  #   network_mode: "service:vpn"
+  # and move its `ports:` to the vpn service.

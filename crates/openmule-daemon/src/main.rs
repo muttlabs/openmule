@@ -4,6 +4,7 @@
 //! openmuled [--config FILE] [--data-dir DIR]   run the service
 //! openmuled mcp [--url URL] [--token TOKEN]    MCP over stdio, proxied to a running openmuled
 //! openmuled print-config                       effective settings as TOML
+//! openmuled health                             exit 0 if the local service answers (container health checks)
 //! ```
 //! Every setting can also come from `OPENMULE_<KEY>` environment variables.
 
@@ -13,7 +14,7 @@ use openmule_core::{Config, Engine};
 
 fn usage() -> ! {
     eprintln!(
-        "usage: openmuled [--config FILE] [--data-dir DIR]\n       openmuled mcp [--url URL] [--token TOKEN]\n       openmuled print-config\n       openmuled --version"
+        "usage: openmuled [--config FILE] [--data-dir DIR]\n       openmuled mcp [--url URL] [--token TOKEN]\n       openmuled print-config\n       openmuled health\n       openmuled --version"
     );
     std::process::exit(2)
 }
@@ -38,7 +39,7 @@ fn main() {
                 println!("openmuled {}", openmule_core::version_string());
                 return;
             }
-            "mcp" | "print-config" if cmd.is_none() => cmd = Some(a),
+            "mcp" | "print-config" | "health" if cmd.is_none() => cmd = Some(a),
             _ => usage(),
         }
     }
@@ -59,6 +60,7 @@ fn main() {
                     2
                 }
             },
+            Some("health") => health(config, extra).await,
             _ => run(config, extra).await,
         }
     });
@@ -71,7 +73,8 @@ fn init_logging() {
     let json = std::env::var("OPENMULE_LOG_FORMAT").is_ok_and(|v| v == "json");
     let b = tracing_subscriber::fmt()
         .with_env_filter(filter)
-        .with_writer(std::io::stderr);
+        .with_writer(std::io::stderr)
+        .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()));
     if json { b.json().init() } else { b.init() }
 }
 
@@ -113,6 +116,24 @@ async fn run(config: Option<PathBuf>, extra: Vec<(String, String)>) -> i32 {
     }
     e.shutdown().await;
     0
+}
+
+/// Calls `/healthz` on the configured API address (a wildcard bind is reached via loopback).
+async fn health(config: Option<PathBuf>, extra: Vec<(String, String)>) -> i32 {
+    let Ok(cfg) = Config::load_with(config.as_deref(), extra) else {
+        return 2;
+    };
+    let addr = cfg
+        .api_bind
+        .replace("0.0.0.0:", "127.0.0.1:")
+        .replace("[::]:", "[::1]:");
+    match openmule_core::http::get(&format!("http://{addr}/healthz")).await {
+        Ok(_) => 0,
+        Err(e) => {
+            eprintln!("unhealthy: {e}");
+            1
+        }
+    }
 }
 
 async fn shutdown_signal() {

@@ -62,6 +62,12 @@ impl ConnReader {
 
 impl ConnWriter {
     pub async fn send(&mut self, p: &Packet) -> io::Result<()> {
+        tracing::trace!(
+            "-> {:#04x}/{:#04x} ({} bytes)",
+            p.proto,
+            p.opcode,
+            p.payload.len()
+        );
         self.raw(p.encode_tcp()).await
     }
 
