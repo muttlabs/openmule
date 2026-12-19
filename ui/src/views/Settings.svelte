@@ -37,6 +37,18 @@
 
   const dirty = $derived(cfg != null && (JSON.stringify({ ...cfg, shared_dirs: lines(shared) }) !== saved));
 
+  // Connection profiles: named limits to switch between from the top bar.
+  let profileName = $state("");
+  function saveProfile() {
+    if (!cfg || !profileName.trim()) return;
+    const p = { name: profileName.trim(), max_upload_kbps: cfg.max_upload_kbps, max_download_kbps: cfg.max_download_kbps,
+      upload_slots: cfg.upload_slots, max_connections: cfg.max_connections };
+    cfg.profiles = [...cfg.profiles.filter((x) => x.name !== p.name), p];
+    profileName = "";
+  }
+  const applyProfile = (p: Config["profiles"][number]) =>
+    Object.assign(cfg!, { max_upload_kbps: p.max_upload_kbps, max_download_kbps: p.max_download_kbps, upload_slots: p.upload_slots, max_connections: p.max_connections });
+
   function lines(t: string) {
     return t.split("\n").map((l) => l.trim()).filter(Boolean);
   }
@@ -112,6 +124,20 @@
             <label class="field"><span>Upload limit (KB/s, 0 = none)</span><input class="input" type="number" min="0" bind:value={cfg.max_upload_kbps} /></label>
             <label class="field"><span>Upload slots</span><input class="input" type="number" min="1" bind:value={cfg.upload_slots} /></label>
             <label class="field"><span>Max connections</span><input class="input" type="number" min="10" bind:value={cfg.max_connections} /></label>
+          </div>
+          <h3>Profiles</h3>
+          <small>Save these limits under a name, then switch from the top bar (for example “Night” or “Gaming”).</small>
+          {#each cfg.profiles as p, i (p.name)}
+            <div class="row" style="gap:8px">
+              <button type="button" class="chip" onclick={() => applyProfile(p)}>{p.name}</button>
+              <small style="flex:1">↓ {p.max_download_kbps || "∞"} · ↑ {p.max_upload_kbps || "∞"} KB/s · {p.upload_slots} slots · {p.max_connections} connections</small>
+              <button type="button" class="btn ghost danger" onclick={() => cfg!.profiles.splice(i, 1)}>Remove</button>
+            </div>
+          {/each}
+          <div class="row" style="gap:8px">
+            <label class="sr-only" for="profile-name">Profile name</label>
+            <input id="profile-name" class="input" style="max-width:220px" placeholder="Profile name" bind:value={profileName} />
+            <button type="button" class="btn" disabled={!profileName.trim()} onclick={saveProfile}>Save current limits as profile</button>
           </div>
         </div>
 

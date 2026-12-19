@@ -98,6 +98,7 @@ pub fn router(e: Engine, web_dir: PathBuf) -> Router {
             axum::routing::put(download_category),
         )
         .route("/downloads/{hash}/{action}", post(download_action))
+        .route("/profiles/{name}/use", post(use_profile))
         .route(
             "/library",
             get(|State(a): State<App>| async move { ok(a.e.library()) }),
@@ -376,6 +377,12 @@ async fn download_preview(
 #[derive(Deserialize)]
 struct CategoryBody {
     category: String,
+}
+
+/// Switch to a connection profile from the config (Control scope, like any limit toggle).
+async fn use_profile(State(a): State<App>, Path(name): Path<String>) -> ApiResult {
+    a.e.use_profile(&name).map_err(bad)?;
+    ok(json!({ "ok": true }))
 }
 
 /// `{"category": "Movies"}` ("" = none); categories are edited in the config.

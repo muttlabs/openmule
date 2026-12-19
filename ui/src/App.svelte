@@ -42,9 +42,21 @@
 
   // The first-run assistant, until the daemon's config says it was done.
   let setup = $state(false);
+  let cfg = $state<Config | null>(null);
+  let checked = false;
   $effect(() => {
-    if (app.authorized && app.status && !setup) get<Config>("/config").then((c) => (setup = !c.setup_done), () => {});
+    void app.view; // reload after Settings may have changed the profiles
+    if (app.authorized && app.status) get<Config>("/config").then((c) => {
+      cfg = c;
+      if (!checked) { checked = true; setup = !c.setup_done; }
+    }, () => {});
   });
+  // The profile whose limits are in use now, if any.
+  const profile = $derived(cfg?.profiles.find((p) => p.max_upload_kbps === cfg!.max_upload_kbps && p.max_download_kbps === cfg!.max_download_kbps
+    && p.upload_slots === cfg!.upload_slots && p.max_connections === cfg!.max_connections)?.name ?? "");
+  async function useProfile(name: string) {
+    if (await act(() => post(`/profiles/${encodeURIComponent(name)}/use`), `Using “${name}”`)) cfg = await get<Config>("/config");
+  }
 
   onMount(() => {
     start();
@@ -115,6 +127,14 @@
           <kbd>⌘K</kbd>
         </form>
         <div class="right">
+          {#if cfg?.profiles.length}
+            <label class="sr-only" for="profile">Connection profile</label>
+            <select id="profile" class="input" style="width:auto" title="Connection profile" value={profile}
+              onchange={(e) => useProfile(e.currentTarget.value)}>
+              {#if !profile}<option value="" disabled>Custom limits</option>{/if}
+              {#each cfg.profiles as p (p.name)}<option value={p.name}>{p.name}</option>{/each}
+            </select>
+          {/if}
           <button class="icon-btn" aria-label="Pause all downloads" title="Pause all downloads"
             onclick={() => act(() => post("/downloads/pause-all"), "All downloads paused")}><Icon name="pause" /></button>
           <button class="icon-btn" aria-label="Switch theme" title="Theme: {theme}"

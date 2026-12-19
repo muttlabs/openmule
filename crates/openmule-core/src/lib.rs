@@ -1430,6 +1430,22 @@ impl Engine {
     }
 
     /// Puts a download in a category ("" = none); it must exist in the config.
+    /// Switch to a connection profile: copy its limits into the config and save.
+    pub fn use_profile(&self, name: &str) -> Result<(), String> {
+        let mut c = self.cfg().clone();
+        let p = c
+            .profiles
+            .iter()
+            .find(|p| p.name == name)
+            .cloned()
+            .ok_or_else(|| format!("no profile named {name:?}"))?;
+        c.max_upload_kbps = p.max_upload_kbps;
+        c.max_download_kbps = p.max_download_kbps;
+        c.upload_slots = p.upload_slots;
+        c.max_connections = p.max_connections;
+        self.update_config(c).map(|_| ()).map_err(|e| e.to_string())
+    }
+
     pub fn set_category(&self, hash: &Md4Hash, category: &str) -> Result<(), String> {
         if !category.is_empty() && !self.cfg().categories.iter().any(|c| c.name == category) {
             return Err(format!("no category named {category:?}"));
@@ -1684,11 +1700,21 @@ impl Engine {
         for c in &mut new.categories {
             c.name = c.name.trim().to_owned();
         }
-        let mut names: Vec<_> = new.categories.iter().map(|c| c.name.as_str()).collect();
-        names.sort_unstable();
-        if names.iter().any(|n| n.is_empty()) || names.windows(2).any(|w| w[0] == w[1]) {
+        for p in &mut new.profiles {
+            p.name = p.name.trim().to_owned();
+        }
+        let unique = |mut names: Vec<&str>| {
+            names.sort_unstable();
+            !names.iter().any(|n| n.is_empty()) && !names.windows(2).any(|w| w[0] == w[1])
+        };
+        if !unique(new.categories.iter().map(|c| c.name.as_str()).collect()) {
             return Err(std::io::Error::other(
                 "category names must be unique and not empty",
+            ));
+        }
+        if !unique(new.profiles.iter().map(|p| p.name.as_str()).collect()) {
+            return Err(std::io::Error::other(
+                "profile names must be unique and not empty",
             ));
         }
         // Downloads in a removed category fall back to none.

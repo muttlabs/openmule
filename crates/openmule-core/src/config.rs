@@ -50,6 +50,8 @@ pub struct Config {
     pub bind_address: String,
     /// Download categories, each optionally with its own finished-files folder.
     pub categories: Vec<Category>,
+    /// Named bandwidth/connection settings to switch between, e.g. "Night".
+    pub profiles: Vec<Profile>,
     /// Extra API tokens with limited rights, e.g. read-only for a dashboard.
     pub api_tokens: Vec<ApiToken>,
     /// The first-run assistant was completed or skipped. Config files written
@@ -87,6 +89,16 @@ pub struct Category {
     pub name: String,
     #[serde(default)]
     pub incoming_dir: PathBuf,
+}
+
+/// A connection profile: the limits it sets when chosen.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Profile {
+    pub name: String,
+    pub max_upload_kbps: u32,
+    pub max_download_kbps: u32,
+    pub upload_slots: usize,
+    pub max_connections: usize,
 }
 
 impl Config {
@@ -132,6 +144,7 @@ impl Default for Config {
             bind_address: String::new(),
             categories: Vec::new(),
             api_tokens: Vec::new(),
+            profiles: Vec::new(),
             setup_done: false,
         }
     }
@@ -248,7 +261,10 @@ mod tests {
             ("OPENMULE_DATA_DIR".to_string(), "/config".to_string()),
         ];
         let c = Config::from_sources("nick = \"x\"\ntcp_port = 1", &env).unwrap();
-        assert!(c.setup_done, "old config files skip the first-run assistant");
+        assert!(
+            c.setup_done,
+            "old config files skip the first-run assistant"
+        );
         assert!(!Config::from_sources("", &[]).unwrap().setup_done);
         assert_eq!((c.nick.as_str(), c.tcp_port, c.kad), ("x", 5000, false));
         assert_eq!(c.shared_dirs, [PathBuf::from("/a"), PathBuf::from("/b")]);

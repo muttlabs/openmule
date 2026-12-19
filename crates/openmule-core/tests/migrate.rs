@@ -112,3 +112,38 @@ async fn imports_an_amule_profile() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn connection_profiles_switch_limits() {
+    let root = std::env::temp_dir().join(format!("openmule-profiles-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let mut cfg = config(&root);
+    cfg.profiles = vec![openmule_core::config::Profile {
+        name: "Night".into(),
+        max_upload_kbps: 100,
+        max_download_kbps: 2000,
+        upload_slots: 3,
+        max_connections: 50,
+    }];
+    let e = Engine::start(cfg).await.unwrap();
+    assert!(e.use_profile("Day").is_err());
+    e.use_profile("Night").unwrap();
+    let c = e.cfg().clone();
+    assert_eq!(
+        (
+            c.max_upload_kbps,
+            c.max_download_kbps,
+            c.upload_slots,
+            c.max_connections
+        ),
+        (100, 2000, 3, 50)
+    );
+    let mut dup = c.clone();
+    dup.profiles.push(dup.profiles[0].clone());
+    assert!(
+        e.update_config(dup).is_err(),
+        "duplicate profile names are refused"
+    );
+    e.shutdown().await;
+    let _ = std::fs::remove_dir_all(&root);
+}

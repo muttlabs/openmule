@@ -147,6 +147,12 @@ pub fn tools() -> Vec<Value> {
             &["hash", "category"],
         ),
         tool(
+            "use_profile",
+            "Switch to a named connection profile (bandwidth limits, slots, connections) from the config.",
+            json!({ "name": { "type": "string" } }),
+            &["name"],
+        ),
+        tool(
             "import_collection",
             "Download every file of an eMule collection (.emulecollection file as base64, or ed2k links one per line as text).",
             json!({ "data_base64": { "type": "string" }, "links": { "type": "string" } }),
@@ -229,6 +235,10 @@ pub async fn call(e: &Engine, name: &str, a: &Value) -> Result<Value, String> {
             e.set_category(&parse_hash(a)?, c)?;
             Ok(json!({ "ok": true }))
         }
+        "use_profile" => {
+            e.use_profile(arg_str(a, "name").ok_or("name is required")?)?;
+            Ok(json!({ "ok": true }))
+        }
         "import_collection" => {
             let data = match (arg_str(a, "data_base64"), arg_str(a, "links")) {
                 (Some(b), _) => openmule_core::util::from_base64(b)?,
@@ -241,11 +251,13 @@ pub async fn call(e: &Engine, name: &str, a: &Value) -> Result<Value, String> {
         "import_emule" => {
             let path = match arg_str(a, "path") {
                 Some(p) => std::path::PathBuf::from(p),
-                None => openmule_core::migrate::find_profiles()
-                    .into_iter()
-                    .next()
-                    .ok_or("no eMule or aMule profile found on this machine")?
-                    .path,
+                None => {
+                    openmule_core::migrate::find_profiles()
+                        .into_iter()
+                        .next()
+                        .ok_or("no eMule or aMule profile found on this machine")?
+                        .path
+                }
             };
             let flag = |k| a.get(k).and_then(Value::as_bool).unwrap_or(false);
             let opts = openmule_core::migrate::ImportOptions {

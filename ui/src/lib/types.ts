@@ -48,8 +48,9 @@ export interface Config {
   shared_dirs: string[]; max_upload_kbps: number; max_download_kbps: number; upload_slots: number;
   max_connections: number; obfuscation: boolean; auto_connect: boolean; kad: boolean; upnp: boolean;
   server_met_url: string; nodes_dat_url: string; api_bind: string; api_token: string; web_dir: string; proxy: string; bind_address: string;
-  categories: Category[]; setup_done: boolean;
+  categories: Category[]; setup_done: boolean; profiles: Profile[];
 }
+export interface Profile { name: string; max_upload_kbps: number; max_download_kbps: number; upload_slots: number; max_connections: number }
 export interface Category { name: string; incoming_dir: string }
 export type EngineEvent =
   | { type: "log"; level: string; message: string }
