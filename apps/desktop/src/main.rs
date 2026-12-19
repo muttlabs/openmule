@@ -59,6 +59,14 @@ fn main() {
                 .inner_size(1280.0, 820.0)
                 .min_inner_size(380.0, 500.0)
                 .initialization_script(&init)
+                // Web pages (e.g. the release notes) open in the browser, not in the app.
+                .on_navigation(|u| {
+                    if u.scheme() == "https" {
+                        open_in_browser(u.as_str());
+                        return false;
+                    }
+                    true
+                })
                 .build()?;
             tray(app.handle())?;
             Ok(())
@@ -79,6 +87,18 @@ fn main() {
                 tauri::async_runtime::block_on(e.shutdown());
             }
         });
+}
+
+fn open_in_browser(url: &str) {
+    #[cfg(target_os = "macos")]
+    let r = std::process::Command::new("open").arg(url).spawn();
+    #[cfg(windows)]
+    let r = std::process::Command::new("explorer").arg(url).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let r = std::process::Command::new("xdg-open").arg(url).spawn();
+    if let Err(e) = r {
+        tracing::warn!("cannot open {url}: {e}");
+    }
 }
 
 /// Starts the engine and its API on loopback. Returns the API base URL for the UI.
