@@ -12,6 +12,9 @@
   import Network from "./views/Network.svelte";
   import Stats from "./views/Stats.svelte";
   import Settings from "./views/Settings.svelte";
+  import Wizard from "./lib/Wizard.svelte";
+  import { get } from "./lib/api";
+  import type { Config } from "./lib/types";
 
   const nav: [View, string][] = [
     ["transfers", "Transfers"], ["search", "Search"], ["library", "Library"],
@@ -36,6 +39,12 @@
   const kad = $derived(
     !s || !s.kad.enabled ? null : s.kad.connected ? (s.kad.firewalled ? "Kad firewalled" : "Kad open") : "Kad connecting",
   );
+
+  // The first-run assistant, until the daemon's config says it was done.
+  let setup = $state(false);
+  $effect(() => {
+    if (app.authorized && app.status && !setup) get<Config>("/config").then((c) => (setup = !c.setup_done), () => {});
+  });
 
   onMount(() => {
     start();
@@ -123,6 +132,8 @@
     </div>
   </div>
 {/if}
+
+{#if setup}<Wizard done={() => (setup = false)} />{/if}
 
 <div class="toasts" aria-live="polite">
   {#each app.toasts as t (t.id)}<div class="toast" class:error={t.error}>{t.text}</div>{/each}

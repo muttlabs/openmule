@@ -52,6 +52,14 @@ pub struct Config {
     pub categories: Vec<Category>,
     /// Extra API tokens with limited rights, e.g. read-only for a dashboard.
     pub api_tokens: Vec<ApiToken>,
+    /// The first-run assistant was completed or skipped. Config files written
+    /// before it existed count as done.
+    #[serde(default = "yes")]
+    pub setup_done: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// What an API token may do; each level includes the ones before it.
@@ -124,6 +132,7 @@ impl Default for Config {
             bind_address: String::new(),
             categories: Vec::new(),
             api_tokens: Vec::new(),
+            setup_done: false,
         }
     }
 }
