@@ -20,7 +20,7 @@
 | egui | Utilitarian ("tool" look) | Good | Partly (WASM canvas) | Stable | Immediate mode; hard to make consumer-polished; accessibility limited |
 | Native per platform (WinUI 3 / SwiftUI / GTK4) | Best native | Best | No | Stable | 3× the UI work in 3 languages; infeasible for a small team |
 
-## Decision (proposed)
+## Decision
 **One web UI (Svelte 5 + TypeScript + Vite) that talks only to the openmule
 API**, delivered two ways:
 - **Desktop app**: Tauri 2 shell that embeds the engine in-process (or attaches

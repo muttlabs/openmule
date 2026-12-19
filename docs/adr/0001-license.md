@@ -34,4 +34,4 @@ GPL-2.0-or-later and GPL-3.0-or-later.
   of binaries murky.
 - **Permissive (MIT/Apache)**: impossible as long as logic is ported from GPL code.
 
-*Status: accepted; flagged to the owner for confirmation before the first public release.*
+*Status: accepted; confirmed by the owner.*
