@@ -546,9 +546,10 @@ impl Engine {
             std::fs::create_dir_all(d)?;
         }
         let user_hash = load_or_create_user_hash(&cfg.data_dir);
-        let listener = TcpListener::bind(("0.0.0.0", cfg.tcp_port)).await?;
+        let local = cfg.bind_ip().unwrap_or(Ipv4Addr::UNSPECIFIED);
+        let listener = TcpListener::bind((local, cfg.tcp_port)).await?;
         let tcp_port = listener.local_addr()?.port();
-        let udp = tokio::net::UdpSocket::bind(("0.0.0.0", cfg.udp_port)).await?;
+        let udp = tokio::net::UdpSocket::bind((local, cfg.udp_port)).await?;
         let udp_port = udp.local_addr()?.port();
 
         let servers = std::fs::read(cfg.data_dir.join("server.met"))
@@ -694,14 +695,14 @@ impl Engine {
 
     /// Opens an outgoing TCP connection, through the configured proxy if any.
     pub async fn dial(&self, addr: SocketAddrV4) -> std::io::Result<tokio::net::TcpStream> {
-        let via = self.cfg().proxy.clone();
-        proxy::connect(&via, &addr.ip().to_string(), addr.port()).await
+        let (via, bind) = (self.cfg().proxy.clone(), self.cfg().bind_ip());
+        proxy::connect(&via, bind, &addr.ip().to_string(), addr.port()).await
     }
 
     /// Downloads `url`, through the configured proxy if any.
     pub async fn fetch(&self, url: &str) -> std::io::Result<Vec<u8>> {
-        let via = self.cfg().proxy.clone();
-        http::request_via(&via, "GET", url, &[], &[]).await
+        let (via, bind) = (self.cfg().proxy.clone(), self.cfg().bind_ip());
+        http::request_via(&via, bind, "GET", url, &[], &[]).await
     }
 
     pub fn state(&self) -> MutexGuard<'_, State> {
@@ -1618,6 +1619,11 @@ impl Engine {
 
     /// Applies new settings; most take effect immediately, ports after a restart.
     pub fn update_config(&self, mut new: Config) -> std::io::Result<bool> {
+        if !new.bind_address.trim().is_empty() && new.bind_ip().is_none() {
+            return Err(std::io::Error::other(
+                "bind address must be an IPv4 address",
+            ));
+        }
         for c in &mut new.categories {
             c.name = c.name.trim().to_owned();
         }
@@ -1642,6 +1648,7 @@ impl Engine {
             let mut c = self.cfg();
             let restart = new.tcp_port != c.tcp_port
                 || new.udp_port != c.udp_port
+                || new.bind_address != c.bind_address
                 || new.api_bind != c.api_bind;
             *c = new;
             self.up_limit.set_rate(u64::from(c.max_upload_kbps) * 1024);

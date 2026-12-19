@@ -104,6 +104,7 @@
             <label class="field"><span>TCP port</span><input class="input" type="number" min="1" max="65535" bind:value={cfg.tcp_port} /><small>Needs a restart</small></label>
             <label class="field"><span>UDP port</span><input class="input" type="number" min="1" max="65535" bind:value={cfg.udp_port} /><small>Needs a restart</small></label>
             <label class="field"><span>Proxy</span><input class="input" placeholder="socks5://host:1080" bind:value={cfg.proxy} /><small>Optional. socks5:// or http://, with user:pass@ if needed. Covers TCP; Kad and other UDP traffic stay direct.</small></label>
+            <label class="field"><span>Network address to use</span><input class="input" placeholder="Any" bind:value={cfg.bind_address} /><small>Optional. Your IPv4 address on one interface (a VPN, say), so all eD2K and Kad traffic goes through it. Needs a restart.</small></label>
           </div>
         </div>
 

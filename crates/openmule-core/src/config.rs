@@ -46,6 +46,8 @@ pub struct Config {
     pub web_dir: PathBuf,
     /// Outgoing proxy: `socks5://[user:pass@]host:port` or `http://…` ("" = direct).
     pub proxy: String,
+    /// Local IPv4 address all eD2K/Kad traffic uses ("" = any), e.g. a VPN's.
+    pub bind_address: String,
     /// Download categories, each optionally with its own finished-files folder.
     pub categories: Vec<Category>,
 }
@@ -59,6 +61,11 @@ pub struct Category {
 }
 
 impl Config {
+    /// The parsed `bind_address`, if set and valid.
+    pub fn bind_ip(&self) -> Option<std::net::Ipv4Addr> {
+        self.bind_address.trim().parse().ok()
+    }
+
     /// Where finished downloads of `category` go.
     pub fn incoming_for(&self, category: &str) -> PathBuf {
         self.categories
@@ -93,6 +100,7 @@ impl Default for Config {
             api_token: String::new(),
             web_dir: PathBuf::from("ui/dist"),
             proxy: String::new(),
+            bind_address: String::new(),
             categories: Vec::new(),
         }
     }

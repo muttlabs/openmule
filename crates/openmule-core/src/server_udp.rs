@@ -44,7 +44,8 @@ fn udp_addr(a: SocketAddrV4) -> SocketAddrV4 {
 }
 
 pub async fn run(e: Engine, mut rx: mpsc::UnboundedReceiver<Cmd>) {
-    let sock = match UdpSocket::bind(("0.0.0.0", 0)).await {
+    let local = e.cfg().bind_ip().unwrap_or(std::net::Ipv4Addr::UNSPECIFIED);
+    let sock = match UdpSocket::bind((local, 0)).await {
         Ok(s) => s,
         Err(err) => {
             tracing::warn!("server UDP disabled: {err}");

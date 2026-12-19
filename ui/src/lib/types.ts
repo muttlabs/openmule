@@ -47,7 +47,7 @@ export interface Config {
   nick: string; tcp_port: number; udp_port: number; data_dir: string; temp_dir: string; incoming_dir: string;
   shared_dirs: string[]; max_upload_kbps: number; max_download_kbps: number; upload_slots: number;
   max_connections: number; obfuscation: boolean; auto_connect: boolean; kad: boolean; upnp: boolean;
-  server_met_url: string; nodes_dat_url: string; api_bind: string; api_token: string; web_dir: string; proxy: string;
+  server_met_url: string; nodes_dat_url: string; api_bind: string; api_token: string; web_dir: string; proxy: string; bind_address: string;
   categories: Category[];
 }
 export interface Category { name: string; incoming_dir: string }

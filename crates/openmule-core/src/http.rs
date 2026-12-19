@@ -31,12 +31,13 @@ pub async fn request(
     headers: &[(&str, &str)],
     body: &[u8],
 ) -> io::Result<Vec<u8>> {
-    request_via("", method, url, headers, body).await
+    request_via("", None, method, url, headers, body).await
 }
 
 /// Like [`request`], through a proxy (see [`crate::proxy`]).
 pub async fn request_via(
     proxy: &str,
+    bind: Option<std::net::Ipv4Addr>,
     method: &str,
     url: &str,
     headers: &[(&str, &str)],
@@ -62,7 +63,7 @@ pub async fn request_via(
         };
         let s = timeout(
             Duration::from_secs(15),
-            crate::proxy::connect(proxy, name, port),
+            crate::proxy::connect(proxy, bind, name, port),
         )
         .await??;
         let mut req = format!(

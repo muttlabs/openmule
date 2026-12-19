@@ -6,12 +6,39 @@ use std::io;
 
 use base64ct::{Base64, Encoding};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
+use tokio::net::{TcpSocket, TcpStream};
 
-/// Connects to `host:port`, through `proxy` when it is set.
-pub async fn connect(proxy: &str, host: &str, port: u16) -> io::Result<TcpStream> {
-    if proxy.is_empty() {
+use std::net::Ipv4Addr;
+
+async fn tcp(bind: Option<Ipv4Addr>, host: &str, port: u16) -> io::Result<TcpStream> {
+    let Some(ip) = bind else {
         return TcpStream::connect((host, port)).await;
+    };
+    let mut last = io::Error::other(format!("{host} has no IPv4 address"));
+    for a in tokio::net::lookup_host((host, port))
+        .await?
+        .filter(|a| a.is_ipv4())
+    {
+        let s = TcpSocket::new_v4()?;
+        s.bind((ip, 0).into())?;
+        match s.connect(a).await {
+            Ok(c) => return Ok(c),
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
+}
+
+/// Connects to `host:port`, through `proxy` when it is set, from the local
+/// address `bind` when given (so traffic stays on one interface, e.g. a VPN).
+pub async fn connect(
+    proxy: &str,
+    bind: Option<Ipv4Addr>,
+    host: &str,
+    port: u16,
+) -> io::Result<TcpStream> {
+    if proxy.is_empty() {
+        return tcp(bind, host, port).await;
     }
     let bad = || io::Error::other(format!("bad proxy URL: {proxy}"));
     let (scheme, rest) = proxy.split_once("://").ok_or_else(bad)?;
@@ -19,7 +46,8 @@ pub async fn connect(proxy: &str, host: &str, port: u16) -> io::Result<TcpStream
         Some((a, h)) => (Some(a.split_once(':').unwrap_or((a, ""))), h),
         None => (None, rest.trim_end_matches('/')),
     };
-    let mut s = TcpStream::connect(at).await?;
+    let (ph, pp) = at.rsplit_once(':').ok_or_else(bad)?;
+    let mut s = tcp(bind, ph, pp.parse().map_err(|_| bad())?).await?;
     match scheme {
         "socks5" | "socks5h" => socks5(&mut s, auth, host, port).await?,
         "http" => http_connect(&mut s, auth, host, port).await?,
@@ -182,7 +210,9 @@ mod tests {
             } else {
                 (format!("http://127.0.0.1:{p}"), "localhost")
             };
-            let mut s = connect(&url, host, target).await.unwrap();
+            let mut s = connect(&url, Some(Ipv4Addr::LOCALHOST), host, target)
+                .await
+                .unwrap();
             s.write_all(b"ping").await.unwrap();
             let mut b = [0u8; 4];
             s.read_exact(&mut b).await.unwrap();
