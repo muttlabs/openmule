@@ -1,7 +1,7 @@
 <h1>
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="design/openmule-brio/svg/firma-oscuro.svg">
-    <img alt="openmule" src="design/openmule-brio/svg/firma-claro.svg" height="64">
+    <source media="(prefers-color-scheme: dark)" srcset="design/openmule-brio/svg/wordmark-dark.svg">
+    <img alt="openmule" src="design/openmule-brio/svg/wordmark-light.svg" height="64">
   </picture>
 </h1>
 
