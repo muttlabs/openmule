@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use openmule_proto::Md4Hash;
 use openmule_proto::msg::{self, Offer, SearchQuery, ServerMsg, srvflag};
-use openmule_proto::opcodes::{proto, server as op};
+use openmule_proto::opcodes::{proto, server as op, st};
 use openmule_proto::packet::Packet;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
@@ -129,12 +129,45 @@ async fn login(
     e: &Engine,
     addr: SocketAddrV4,
 ) -> std::io::Result<(ConnReader, ConnWriter, u32, u32)> {
-    let s = timeout(Duration::from_secs(10), e.dial(addr))
-        .await
-        .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "connect timeout"))??;
-    // shortcut: server connections are plain; the DH-based server obfuscation is optional
-    // on every public server. Add it if servers start requiring it.
-    let (mut rd, mut wr) = conn::connect(s, None).await?;
+    // Servers that announced an obfuscation port (status ping) get the
+    // DH handshake first; any failure falls back to the plain port.
+    let obf_port = e
+        .state()
+        .servers
+        .iter()
+        .find(|s| s.addr() == addr)
+        .map_or(0, |s| s.entry.number(st::TCPPORTOBFUSCATION) as u16);
+    let obfuscated = if e.cfg().obfuscation && obf_port != 0 {
+        let to = SocketAddrV4::new(*addr.ip(), obf_port);
+        let r = timeout(Duration::from_secs(10), async {
+            conn::connect_server(e.dial(to).await?).await
+        })
+        .await;
+        match r {
+            Ok(Ok(c)) => {
+                tracing::debug!("server {to}: obfuscated connection");
+                Some(c)
+            }
+            Ok(Err(err)) => {
+                tracing::debug!("server {to}: obfuscated connect failed: {err}");
+                None
+            }
+            Err(_) => None,
+        }
+    } else {
+        None
+    };
+    let (mut rd, mut wr) = match obfuscated {
+        Some(c) => c,
+        None => {
+            let s = timeout(Duration::from_secs(10), e.dial(addr))
+                .await
+                .map_err(|_| {
+                    std::io::Error::new(std::io::ErrorKind::TimedOut, "connect timeout")
+                })??;
+            conn::connect(s, None).await?
+        }
+    };
     wr.send(&msg::login_request(&e.hello_info())).await?;
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {

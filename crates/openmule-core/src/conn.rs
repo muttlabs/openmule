@@ -120,6 +120,56 @@ pub async fn connect(
     Ok((rd, wr))
 }
 
+/// Outgoing obfuscated connection to a server (Diffie-Hellman handshake).
+pub async fn connect_server(stream: TcpStream) -> io::Result<(ConnReader, ConnWriter)> {
+    use rsa::BigUint;
+    stream.set_nodelay(true)?;
+    let (r, w) = stream.into_split();
+    let mut rd = ConnReader {
+        half: r,
+        buf: Vec::new(),
+        key: None,
+    };
+    let mut wr = ConnWriter { half: w, key: None };
+    let p = BigUint::from_bytes_be(&crypt::DH768_P);
+    let a = BigUint::from_bytes_be(&random_bytes::<16>());
+    let [marker, pad] = random_bytes();
+    let mut hello = Writer::new();
+    hello
+        .u8(crypt::semi_random_marker(marker))
+        .bytes(&be96(&BigUint::from(2u8).modpow(&a, &p)))
+        .u8(pad % 16)
+        .bytes(&random_bytes::<16>()[..usize::from(pad % 16)]);
+    wr.half.write_all(&hello.into_inner()).await?;
+    let gb = rd.exact(96).await?;
+    let secret = be96(&BigUint::from_bytes_be(&gb).modpow(&a, &p));
+    let (send, recv) = crypt::server_session_keys(&secret);
+    rd.key = Some(recv);
+    let head = rd.exact(7).await?;
+    let mut r = Reader::new(&head);
+    if r.u32().map_err(invalid)? != crypt::MAGIC_SYNC {
+        return Err(invalid("server obfuscation handshake failed"));
+    }
+    let (_supported, _preferred) = (r.u8().map_err(invalid)?, r.u8().map_err(invalid)?);
+    let pad = r.u8().map_err(invalid)?;
+    rd.exact(pad.into()).await?;
+    wr.key = Some(send);
+    let mut body = Writer::new();
+    body.u32(crypt::MAGIC_SYNC)
+        .u8(crypt::METHOD_OBFUSCATION)
+        .u8(0);
+    wr.raw(body.into_inner()).await?;
+    Ok((rd, wr))
+}
+
+/// `n` as exactly 96 big-endian bytes (`n` < the 768-bit prime).
+fn be96(n: &rsa::BigUint) -> [u8; 96] {
+    let b = n.to_bytes_be();
+    let mut out = [0u8; 96];
+    out[96 - b.len()..].copy_from_slice(&b);
+    out
+}
+
 /// Incoming connection: detects a plain or obfuscated stream.
 pub async fn accept(stream: TcpStream, own: &Md4Hash) -> io::Result<(ConnReader, ConnWriter)> {
     stream.set_nodelay(true)?;
@@ -182,5 +232,49 @@ mod tests {
             assert_eq!(r.recv().await.unwrap(), p);
         }
         srv.await.unwrap();
+    }
+
+    /// A minimal server side of the DH handshake, as eMule servers run it.
+    #[tokio::test]
+    async fn server_obfuscation_roundtrip() {
+        use rsa::BigUint;
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let (mut s, _) = l.accept().await.unwrap();
+            let mut head = [0u8; 98];
+            s.read_exact(&mut head).await.unwrap();
+            assert!(!crypt::is_protocol_marker(head[0]));
+            let mut pad = vec![0; head[97].into()];
+            s.read_exact(&mut pad).await.unwrap();
+            let p = BigUint::from_bytes_be(&crypt::DH768_P);
+            let b = BigUint::from(0x1234_5678_9abc_def0_u64);
+            let secret = be96(&BigUint::from_bytes_be(&head[1..97]).modpow(&b, &p));
+            let (mut send, mut recv) = crypt::server_session_keys(&secret);
+            std::mem::swap(&mut send, &mut recv); // the server side
+            let mut out = be96(&BigUint::from(2u8).modpow(&b, &p)).to_vec();
+            let mut body = Writer::new();
+            body.u32(crypt::MAGIC_SYNC).u8(0).u8(0).u8(2).bytes(&[7, 7]);
+            let mut body = body.into_inner();
+            send.apply(&mut body);
+            out.extend(body);
+            s.write_all(&out).await.unwrap();
+            let mut reply = [0u8; 6];
+            s.read_exact(&mut reply).await.unwrap();
+            recv.apply(&mut reply);
+            assert_eq!(reply[..4], crypt::MAGIC_SYNC.to_le_bytes());
+            let mut rd = ConnReader {
+                half: s.into_split().0,
+                buf: Vec::new(),
+                key: Some(recv),
+            };
+            rd.recv().await.unwrap()
+        });
+        let (_r, mut w) = connect_server(TcpStream::connect(addr).await.unwrap())
+            .await
+            .unwrap();
+        let p = Packet::new(proto::EDONKEY, 0x01, b"login".to_vec());
+        w.send(&p).await.unwrap();
+        assert_eq!(srv.await.unwrap(), p);
     }
 }

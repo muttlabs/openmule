@@ -9,6 +9,14 @@
 //! Keys: `MD5(target_user_hash | 34 | random)` encrypts A→B and
 //! `MD5(target_user_hash | 203 | random)` encrypts B→A; the first 1024 bytes
 //! of each keystream are discarded.
+//!
+//! Client→server TCP handshake (Diffie-Hellman over [`DH768_P`], g = 2):
+//! ```text
+//! C -> S : marker u8 | G^A (96) | padlen u8 | pad                 (plain)
+//! S -> C : G^B (96)                                               (plain)
+//!          magic u32 | supported u8 | preferred u8 | padlen u8 | pad   (RC4)
+//! C -> S : magic u32 | method u8 | padlen u8 | pad                (RC4)
+//! ```
 
 use md5::{Digest, Md5};
 
@@ -84,6 +92,28 @@ pub fn responder_keys(own: &Md4Hash, random: u32) -> (Rc4, Rc4) {
         client_key(own, MAGIC_SERVER, random),
         client_key(own, MAGIC_REQUESTER, random),
     )
+}
+
+/// The fixed 768-bit prime of the client↔server Diffie-Hellman handshake (g = 2).
+pub const DH768_P: [u8; 96] = [
+    0xF2, 0xBF, 0x52, 0xC5, 0x5F, 0x58, 0x7A, 0xDD, 0x53, 0x71, 0xA9, 0x36, 0xE8, 0x86, 0xEB, 0x3C,
+    0x62, 0x17, 0xA3, 0x3E, 0xC3, 0x4C, 0xB4, 0x0D, 0xC7, 0x3A, 0x41, 0xA6, 0x43, 0xAF, 0xFC, 0xE7,
+    0x21, 0xFC, 0x28, 0x63, 0x66, 0x53, 0x5B, 0xDB, 0xCE, 0x25, 0x9F, 0x22, 0x86, 0xDA, 0x4A, 0x91,
+    0xB2, 0x07, 0xCB, 0xAA, 0x52, 0x55, 0xD4, 0xF6, 0x1C, 0xCE, 0xAE, 0xD4, 0x5A, 0xD5, 0xE0, 0x74,
+    0x7D, 0xF7, 0x78, 0x18, 0x28, 0x10, 0x5F, 0x34, 0x0F, 0x76, 0x23, 0x87, 0xF8, 0x8B, 0x28, 0x91,
+    0x42, 0xFB, 0x42, 0x68, 0x8F, 0x05, 0x15, 0x0F, 0x54, 0x8B, 0x5F, 0x43, 0x6A, 0xF7, 0x0D, 0xF3,
+];
+
+/// Client keys for a server connection from the DH secret (96 bytes, big
+/// endian): `(send, receive)` = `MD5(secret | 34)`, `MD5(secret | 203)`.
+pub fn server_session_keys(secret: &[u8; 96]) -> (Rc4, Rc4) {
+    let key = |magic| {
+        let mut d = [0u8; 97];
+        d[..96].copy_from_slice(secret);
+        d[96] = magic;
+        Rc4::new(&Md5::digest(d))
+    };
+    (key(MAGIC_REQUESTER), key(MAGIC_SERVER))
 }
 
 /// Whether the first byte of a stream is a plain eD2K protocol marker.
