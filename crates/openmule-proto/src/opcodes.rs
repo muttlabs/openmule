@@ -189,6 +189,7 @@ pub mod ft {
     pub const FLAGS: u8 = 0x22;
     pub const CORRUPTEDPARTS: u8 = 0x24;
     pub const AICH_HASH: u8 = 0x27;
+    pub const FILEHASH: u8 = 0x28;
     pub const COMPLETE_SOURCES: u8 = 0x30;
     pub const LASTSHARED: u8 = 0x34;
     pub const AICHHASHSET: u8 = 0x35;

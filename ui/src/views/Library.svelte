@@ -25,6 +25,30 @@
   $effect(() => { app.tick; load(); });
 
   const copyLink = (f: SharedFile) => copy(f.link).then(() => toast("Link copied"), fail);
+
+  // Collections: eMule's .emulecollection files, a set of files to download together.
+  let picker: HTMLInputElement;
+  async function importCollection(e: Event) {
+    const file = (e.currentTarget as HTMLInputElement).files?.[0];
+    if (!file) return;
+    const buf = new Uint8Array(await file.arrayBuffer());
+    let bin = "";
+    for (const b of buf) bin += String.fromCharCode(b);
+    await act(() => post<{ name: string; added: number; skipped: number }>("/collections", { data: btoa(bin) }),
+      (r) => `${r.name || file.name}: ${r.added} download${r.added === 1 ? "" : "s"} started${r.skipped ? `, ${r.skipped} already here` : ""}`);
+    picker.value = "";
+  }
+  async function exportCollection() {
+    const name = filter.trim() || "My files";
+    const r = await act(() => post<{ file_name: string; data: string }>("/collections/export", { name, hashes: shown.map((f) => f.hash) }));
+    if (!r) return;
+    const bytes = Uint8Array.from(atob(r.data), (c) => c.charCodeAt(0));
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([bytes], { type: "application/octet-stream" }));
+    a.download = r.file_name;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  }
 </script>
 
 <main class="content">
@@ -34,6 +58,9 @@
       <div class="actions">
         <button class="btn" onclick={() => go("settings")}>Shared folders</button>
         <button class="btn" onclick={() => act(() => post("/library/rescan"), "Rescanning shared folders")}>Rescan</button>
+        <button class="btn" onclick={() => picker.click()} title="Download every file of an eMule collection">Import collection</button>
+        {#if shown.length}<button class="btn" onclick={exportCollection} title="Save the files listed below as an eMule collection others can import">Save as collection</button>{/if}
+        <input type="file" accept=".emulecollection,.txt" bind:this={picker} onchange={importCollection} hidden />
       </div>
     </div>
     <input class="input" bind:value={filter} placeholder="Filter by name" aria-label="Filter files" style="max-width:360px" />

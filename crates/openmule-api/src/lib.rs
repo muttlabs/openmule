@@ -67,6 +67,8 @@ pub fn router(e: Engine, web_dir: PathBuf) -> Router {
             get(|State(a): State<App>| async move { ok(a.e.logs()) }),
         )
         .route("/links", post(add_link))
+        .route("/collections", post(import_collection))
+        .route("/collections/export", post(export_collection))
         .route("/servers", get(servers).post(add_server))
         .route("/servers/connect", post(connect))
         .route("/servers/disconnect", post(disconnect))
@@ -228,6 +230,46 @@ struct LinkBody {
 async fn add_link(State(a): State<App>, Json(b): Json<LinkBody>) -> ApiResult {
     let msg = a.e.add_link(&b.link).await.map_err(bad)?;
     ok(json!({ "message": msg }))
+}
+
+#[derive(Deserialize)]
+struct ImportBody {
+    /// The collection file, base64.
+    data: String,
+}
+
+async fn import_collection(State(a): State<App>, Json(b): Json<ImportBody>) -> ApiResult {
+    let data = openmule_core::util::from_base64(&b.data).map_err(bad)?;
+    let (name, added, skipped) = a.e.import_collection(&data).await.map_err(bad)?;
+    ok(json!({ "name": name, "added": added, "skipped": skipped }))
+}
+
+#[derive(Deserialize)]
+struct ExportBody {
+    #[serde(default)]
+    name: String,
+    /// Shared files to include; empty = all.
+    #[serde(default)]
+    hashes: Vec<String>,
+}
+
+/// `{"file_name", "data"}`: an `.emulecollection` file, base64.
+async fn export_collection(State(a): State<App>, Json(b): Json<ExportBody>) -> ApiResult {
+    let hashes = b
+        .hashes
+        .iter()
+        .map(|h| hash(h))
+        .collect::<Result<Vec<_>, _>>()?;
+    let name = if b.name.trim().is_empty() {
+        "openmule"
+    } else {
+        b.name.trim()
+    };
+    let data = a.e.export_collection(name, &hashes).map_err(bad)?;
+    ok(json!({
+        "file_name": format!("{name}.emulecollection"),
+        "data": openmule_core::util::to_base64(&data),
+    }))
 }
 
 #[derive(Deserialize)]

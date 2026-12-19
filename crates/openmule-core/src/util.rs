@@ -100,6 +100,17 @@ impl Gaps {
     }
 }
 
+/// Standard base64, for binary payloads in the JSON API (collections).
+pub fn to_base64(b: &[u8]) -> String {
+    use base64ct::Encoding;
+    base64ct::Base64::encode_string(b)
+}
+
+pub fn from_base64(s: &str) -> Result<Vec<u8>, String> {
+    use base64ct::Encoding;
+    base64ct::Base64::decode_vec(s.trim()).map_err(|_| "invalid base64".to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

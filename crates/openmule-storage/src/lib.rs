@@ -4,6 +4,7 @@
 //! All functions are pure (`&[u8]` in, `Vec<u8>` out) so they are trivially
 //! testable; the engine owns file I/O and atomic replacement.
 
+pub mod collection;
 pub mod credits;
 pub mod ipfilter;
 pub mod known2_met;

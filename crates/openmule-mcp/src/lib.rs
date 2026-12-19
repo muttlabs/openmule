@@ -147,6 +147,12 @@ pub fn tools() -> Vec<Value> {
             &["hash", "category"],
         ),
         tool(
+            "import_collection",
+            "Download every file of an eMule collection (.emulecollection file as base64, or ed2k links one per line as text).",
+            json!({ "data_base64": { "type": "string" }, "links": { "type": "string" } }),
+            &[],
+        ),
+        tool(
             "add_link",
             "Handle any ed2k:// link: file (download), server (add), serverlist or nodeslist (import).",
             json!({ "link": { "type": "string" } }),
@@ -216,6 +222,15 @@ pub async fn call(e: &Engine, name: &str, a: &Value) -> Result<Value, String> {
                 .ok_or("category is required")?;
             e.set_category(&parse_hash(a)?, c)?;
             Ok(json!({ "ok": true }))
+        }
+        "import_collection" => {
+            let data = match (arg_str(a, "data_base64"), arg_str(a, "links")) {
+                (Some(b), _) => openmule_core::util::from_base64(b)?,
+                (None, Some(t)) => t.as_bytes().to_vec(),
+                _ => return Err("data_base64 or links is required".into()),
+            };
+            let (name, added, skipped) = e.import_collection(&data).await?;
+            Ok(json!({ "name": name, "added": added, "skipped": skipped }))
         }
         "search" => {
             let mb = |k| {

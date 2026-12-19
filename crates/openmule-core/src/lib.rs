@@ -1175,6 +1175,55 @@ impl Engine {
         Ok(hash)
     }
 
+    /// Starts downloading every file of a collection (eMule's binary
+    /// `.emulecollection` or a list of ed2k links). Returns its name and how
+    /// many files were added and skipped (already here, or invalid).
+    pub async fn import_collection(&self, data: &[u8]) -> Result<(String, usize, usize), String> {
+        let c = openmule_storage::collection::parse(data)
+            .map_err(|e| format!("not a collection: {e}"))?;
+        let (mut added, mut skipped) = (0, 0);
+        for f in c.files {
+            let have = {
+                let st = self.state();
+                st.downloads.contains_key(&f.hash) || st.shared.contains_key(&f.hash)
+            };
+            if have || self.add_link(&Ed2kLink::File(f).to_string()).await.is_err() {
+                skipped += 1;
+            } else {
+                added += 1;
+            }
+        }
+        Ok((c.name, added, skipped))
+    }
+
+    /// A collection of shared files (all of them when `hashes` is empty), in
+    /// eMule's binary format.
+    pub fn export_collection(&self, name: &str, hashes: &[Md4Hash]) -> Result<Vec<u8>, String> {
+        let st = self.state();
+        let mut files: Vec<_> = st
+            .shared
+            .values()
+            .filter(|f| hashes.is_empty() || hashes.contains(&f.hash))
+            .map(|f| openmule_proto::link::FileLink {
+                name: f.name.clone(),
+                size: f.size,
+                hash: f.hash,
+                aich: f.aich,
+                part_hashes: Vec::new(),
+                sources: Vec::new(),
+            })
+            .collect();
+        if files.is_empty() {
+            return Err("no such shared files".into());
+        }
+        files.sort_by(|a, b| a.name.cmp(&b.name));
+        openmule_storage::collection::serialize(&openmule_storage::collection::Collection {
+            name: name.to_owned(),
+            files,
+        })
+        .map_err(|e| e.to_string())
+    }
+
     /// Downloads a search result.
     pub fn download_result(&self, search: u32, hash: Md4Hash) -> Result<Md4Hash, String> {
         let r = {
