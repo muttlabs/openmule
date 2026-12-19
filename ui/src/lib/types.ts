@@ -5,7 +5,7 @@ export interface ConnectedServer {
   address: string; name: string; client_id: number; high_id: boolean;
   flags: number; users: number; files: number;
 }
-export interface KadStatus { enabled: boolean; connected: boolean; firewalled: boolean; contacts: number; alive: number }
+export interface KadStatus { enabled: boolean; connected: boolean; firewalled: boolean; udp_firewalled: boolean; contacts: number; alive: number }
 export interface Status {
   version: string; nick: string; user_hash: string; tcp_port: number; udp_port: number;
   server: ConnectedServer | null; server_connecting: boolean; kad: KadStatus;

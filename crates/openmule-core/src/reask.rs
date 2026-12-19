@@ -45,10 +45,49 @@ pub fn wrap(e: &Engine, p: &Packet, peer: Option<&Md4Hash>) -> Vec<u8> {
     }
 }
 
+/// `OP_DIRECTCALLBACKREQ`: asks a firewalled source with an open UDP port (Kad source
+/// type 6) to connect to our TCP port.
+pub fn direct_callback(e: &Engine) -> Packet {
+    let mut w = Writer::new();
+    w.u16(e.tcp_port);
+    w.bytes(&e.user_hash.0);
+    // Crypt layer supported and requested.
+    w.u8(if e.cfg().obfuscation { 0b011 } else { 0 });
+    Packet::new(proto::EMULE, op::DIRECTCALLBACKREQ, w.into_inner())
+}
+
+/// We are firewalled and published ourselves as a direct-callback source: connect to
+/// the requester, at most once a minute per IP.
+fn on_direct_callback(e: &Engine, from: SocketAddrV4, payload: &[u8]) {
+    let mut r = Reader::new(payload);
+    let Ok(port) = r.u16() else { return };
+    let now = Instant::now();
+    {
+        let mut st = e.state();
+        if !st.kad.firewalled {
+            return;
+        }
+        st.direct_callbacks
+            .retain(|_, t| now.duration_since(*t) < Duration::from_secs(60));
+        if st.direct_callbacks.insert(*from.ip(), now).is_some() {
+            return;
+        }
+    }
+    tracing::debug!(
+        "direct callback request: connecting to {}:{port}",
+        from.ip()
+    );
+    e.connect_to(SocketAddrV4::new(*from.ip(), port));
+}
+
 /// Handles an eD2K client datagram; returns the answer to send back, if any.
 pub fn on_packet(e: &Engine, from: SocketAddrV4, p: &Packet) -> Option<(Packet, Option<Md4Hash>)> {
     match p.opcode {
         op::REASKFILEPING => on_ping(e, from, &p.payload),
+        op::DIRECTCALLBACKREQ => {
+            on_direct_callback(e, from, &p.payload);
+            None
+        }
         op::REASKACK | op::FILENOTFOUND | op::QUEUEFULL => {
             on_answer(e, from, p);
             None

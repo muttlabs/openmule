@@ -35,6 +35,8 @@ pub struct KadStatus {
     pub enabled: bool,
     pub connected: bool,
     pub firewalled: bool,
+    /// Our UDP port is not (yet) confirmed reachable by other nodes.
+    pub udp_firewalled: bool,
     pub contacts: usize,
     pub alive: usize,
 }
@@ -48,6 +50,12 @@ pub enum Cmd {
     Save,
     /// A node we asked for a TCP firewall check reached us (`OP_KAD_FWTCPCHECK_ACK`).
     FwAck(Ipv4Addr),
+    /// A client asked us over TCP to probe its UDP port (`OP_FWCHECKUDPREQ`).
+    FirewallUdp {
+        to: SocketAddrV4,
+        error: u8,
+        key: u32,
+    },
     /// Our TCP check of a requester finished.
     FwChecked {
         udp: SocketAddrV4,
@@ -138,6 +146,11 @@ struct Node {
     fw_asked: HashMap<Ipv4Addr, Instant>,
     fw_acks: HashSet<Ipv4Addr>,
     fw_started: Option<Instant>,
+    /// Nodes asked to probe our UDP port, and those whose probe arrived.
+    udp_asked: HashSet<Ipv4Addr>,
+    udp_acks: HashSet<Ipv4Addr>,
+    /// UDP checks still to ask for in the current round.
+    udp_wanted: usize,
     /// TCP checks we are running for others.
     fw_serving: usize,
     buddy: OwnBuddy,
@@ -193,6 +206,9 @@ pub async fn run(e: Engine, sock: UdpSocket, mut rx: mpsc::UnboundedReceiver<Cmd
         fw_asked: HashMap::new(),
         fw_acks: HashSet::new(),
         fw_started: None,
+        udp_asked: HashSet::new(),
+        udp_acks: HashSet::new(),
+        udp_wanted: 0,
         fw_serving: 0,
         buddy: OwnBuddy::None,
         // Give the firewall check time to settle first, as eMule does.
@@ -329,8 +345,36 @@ impl Node {
         !(st.server.as_ref().is_some_and(|s| s.high_id) || st.port_mapped == Some(true))
     }
 
-    /// Asks a few nodes to connect to our TCP port (KADEMLIA2_FIREWALLED2_REQ).
+    fn ask_udp_check(&self, c: &Contact) {
+        let mut w = Writer::new();
+        w.u16(self.e.udp_port);
+        w.u16(0); // external port: unknown, same as internal
+        w.u32(self.verify_key(c.ip));
+        let req = Packet::new(
+            openmule_proto::opcodes::proto::EMULE,
+            openmule_proto::opcodes::emule::FWCHECKUDPREQ,
+            w.into_inner(),
+        );
+        let (e, addr) = (self.e.clone(), SocketAddrV4::new(c.ip, c.tcp_port));
+        tokio::spawn(async move { crate::peer::fw_check(e, addr, None, req).await });
+    }
+
+    /// Enough nodes reached our UDP port: firewalled sources can then be called back
+    /// directly over UDP (source type 6) instead of through a buddy.
+    fn udp_open(&self) -> bool {
+        self.udp_acks.len() >= FW_OPEN
+    }
+
+    /// Asks a few nodes to connect to our TCP port (KADEMLIA2_FIREWALLED2_REQ), and a
+    /// few others, over TCP, to send a datagram to our UDP port (OP_FWCHECKUDPREQ).
     async fn check_firewall(&mut self) {
+        // UDP: a lookup towards a random ID brings in new nodes to ask (see on_res).
+        self.udp_asked.clear();
+        self.udp_acks.clear();
+        // Many nodes skip the probe or flag it as biased: ask more than we need.
+        self.udp_wanted = 2 * FW_CHECKS;
+        let random = KadId(u128::from(util::random_u32()) << 96 | u128::from(util::random_u32()));
+        self.start(random, FIND_NODE, Action::FindNode);
         self.fw_started = Some(Instant::now());
         self.fw_asked.clear();
         self.fw_acks.clear();
@@ -562,9 +606,28 @@ impl Node {
                     let (e, addr) = (self.e.clone(), SocketAddrV4::new(*from.ip(), tcp_port));
                     let crypt = (options & 1 != 0).then(|| user_hash.to_md4());
                     tokio::spawn(async move {
-                        let ok = crate::peer::fw_check(e.clone(), addr, crypt).await;
+                        let ack = Packet::new(
+                            openmule_proto::opcodes::proto::EMULE,
+                            openmule_proto::opcodes::emule::KAD_FWTCPCHECK_ACK,
+                            Vec::new(),
+                        );
+                        let ok = crate::peer::fw_check(e.clone(), addr, crypt, ack).await;
                         let _ = e.kad_tx.send(Cmd::FwChecked { udp: from, ok });
                     });
+                }
+            }
+            KadMsg::FirewallUdp { error, port } => {
+                if self.udp_asked.contains(from.ip())
+                    && error == 0
+                    && port == self.e.udp_port
+                    && self.udp_acks.insert(*from.ip())
+                {
+                    tracing::debug!(
+                        "Kad: UDP firewall check passed via {} ({}/{FW_OPEN} needed)",
+                        from.ip(),
+                        self.udp_acks.len()
+                    );
+                    self.update_status();
                 }
             }
             KadMsg::FirewalledRes { ip } => {
@@ -671,11 +734,23 @@ impl Node {
             .filter(|c| c.version >= 2 && !c.ip.is_unspecified())
             .collect();
         for c in &fresh {
-            self.table.add(c.clone(), false);
+            // A node we never sent UDP to yet can tell whether our UDP port is open:
+            // its probe cannot ride on a NAT mapping we made for it.
+            if self.table.add(c.clone(), false)
+                && self.udp_wanted > 0
+                && c.version >= 6
+                && c.tcp_port != 0
+                && self.udp_asked.insert(c.ip)
+            {
+                self.udp_wanted -= 1;
+                self.ask_udp_check(c);
+            }
         }
-        // Behind a firewall our sources go out with the buddy's address.
+        // Behind a TCP firewall our sources go out as direct-callback sources when our
+        // UDP port is open, else with the buddy's address.
+        let direct = self.firewalled() && self.udp_open();
         let via = match self.buddy {
-            OwnBuddy::Up(b) if self.firewalled() => Some(b),
+            OwnBuddy::Up(b) if self.firewalled() && !direct => Some(b),
             _ => None,
         };
         let Some(j) = self.jobs.iter_mut().find(|j| j.lookup.target == target) else {
@@ -701,6 +776,7 @@ impl Node {
                 // Behind a firewall we are a "buddy" source (3, or 5 for large files):
                 // downloaders reach us through our buddy's UDP address.
                 let ty = match (via.is_some(), large) {
+                    _ if direct => 6,
                     (false, false) => 1,
                     (false, true) => 4,
                     (true, false) => 3,
@@ -733,11 +809,14 @@ impl Node {
                 target,
                 entries: entries.clone(),
             },
-            Action::FindBuddy => KadMsg::FindBuddyReq {
-                target,
-                user: KadId::from_md4(&self.e.user_hash),
-                tcp_port: self.e.tcp_port,
-            },
+            Action::FindBuddy => {
+                tracing::debug!("Kad: asking {from} to be our buddy");
+                KadMsg::FindBuddyReq {
+                    target,
+                    user: KadId::from_md4(&self.e.user_hash),
+                    tcp_port: self.e.tcp_port,
+                }
+            }
         };
         let c = self.table.get_mut(&id).map(|e| e.contact.clone());
         self.send(from, c.as_ref(), &msg).await;
@@ -772,7 +851,27 @@ impl Node {
                     let port = kp::tag_u64(&tags, kt::SOURCEPORT).map(|v| v as u16);
                     // Types 1 and 4 are directly reachable; 3 and 5 are firewalled behind
                     // a buddy that relays our callback request.
-                    // shortcut: type 6 (direct UDP callback) is skipped.
+                    // Type 6 is firewalled too, but takes a direct UDP callback request.
+                    if let (6, Some(ip), Some(port), Some(uport)) =
+                        (ty, ip, port, kp::tag_u64(&tags, kt::SOURCEUPORT))
+                    {
+                        let user = id.to_md4();
+                        let key = 1 + u32::from_le_bytes(user.0[..4].try_into().expect("4"))
+                            % 0x00FF_FFFE;
+                        let src = msg::SourceAddr {
+                            client_id: key,
+                            port,
+                            user_hash: Some(user),
+                            crypt: kp::tag_u64(&tags, kt::ENCRYPTION).unwrap_or(0) as u8 & 0x07,
+                        };
+                        n += usize::from(self.e.add_source(&file, &src, None));
+                        self.e
+                            .set_source(&file, SocketAddrV4::new(ip, port), key, |s| {
+                                s.direct = Some(ip);
+                                s.udp_port = uport as u16;
+                            });
+                        continue;
+                    }
                     if let (true, Some(port)) = (ty == 3 || ty == 5, port) {
                         let buddy_ip =
                             kp::tag_u64(&tags, kt::SERVERIP).map(|v| msg::id_to_ip(v as u32));
@@ -899,6 +998,27 @@ impl Node {
                 self.e.state().buddy = None;
                 self.next_buddy_search = Instant::now() + Duration::from_secs(60);
             }
+            Cmd::FirewallUdp { to, error, key } => {
+                let p = KadMsg::FirewallUdp {
+                    error,
+                    port: to.port(),
+                }
+                .encode();
+                let Ok(p) = p else { return };
+                let mut bytes = p.encode_udp();
+                if key != 0 {
+                    let [marker, r1, r2] = util::random_bytes();
+                    bytes = crypt::encrypt_kad(
+                        &bytes,
+                        &KadKey::Receiver(key),
+                        key,
+                        self.verify_key(*to.ip()),
+                        marker,
+                        u16::from_le_bytes([r1, r2]),
+                    );
+                }
+                let _ = self.sock.send_to(&bytes, to).await;
+            }
             Cmd::SendUdp(to, bytes) => {
                 let _ = self.sock.send_to(&bytes, to).await;
             }
@@ -929,7 +1049,7 @@ impl Node {
 
     /// Queues source + keyword publishing for files not published recently.
     fn queue_publish(&mut self) {
-        if self.firewalled() && !matches!(self.buddy, OwnBuddy::Up(_)) {
+        if self.firewalled() && !self.udp_open() && !matches!(self.buddy, OwnBuddy::Up(_)) {
             return; // nobody could connect to the sources we would publish
         }
         let now = Instant::now();
@@ -1018,6 +1138,7 @@ impl Node {
                 enabled: true,
                 connected: alive >= 3,
                 firewalled,
+                udp_firewalled: !self.udp_open(),
                 contacts,
                 alive,
             };
@@ -1154,9 +1275,11 @@ impl Node {
             }
             if self.buddy == OwnBuddy::None
                 && self.firewalled()
+                && !self.udp_open()
                 && Instant::now() >= self.next_buddy_search
             {
                 self.next_buddy_search = Instant::now() + Duration::from_secs(20 * 60);
+                tracing::debug!("Kad: firewalled, looking for a buddy");
                 self.start(KadId(!self.me.0), FIND_VALUE, Action::FindBuddy);
             }
         }

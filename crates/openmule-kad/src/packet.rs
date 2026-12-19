@@ -128,6 +128,12 @@ pub enum KadMsg {
         ip: Ipv4Addr,
     },
     FirewalledAckRes,
+    /// UDP firewall check probe, sent to the port a client asked us to test over TCP
+    /// (`OP_FWCHECKUDPREQ`); `error` is set when the result may be biased.
+    FirewallUdp {
+        error: u8,
+        port: u16,
+    },
     /// A firewalled node looks for a buddy: `target` is its ID with every bit flipped.
     FindBuddyReq {
         target: KadId,
@@ -283,6 +289,10 @@ impl KadMsg {
                 ip: Ipv4Addr::from(r.u32()?),
             },
             op::FIREWALLED_ACK_RES => KadMsg::FirewalledAckRes,
+            op::FIREWALLUDP => KadMsg::FirewallUdp {
+                error: r.u8()?,
+                port: r.u16()?,
+            },
             op::FINDBUDDY_REQ => KadMsg::FindBuddyReq {
                 target: KadId::read(&mut r)?,
                 user: KadId::read(&mut r)?,
@@ -428,6 +438,11 @@ impl KadMsg {
                 op::FIREWALLED_RES
             }
             KadMsg::FirewalledAckRes => op::FIREWALLED_ACK_RES,
+            KadMsg::FirewallUdp { error, port } => {
+                w.u8(*error);
+                w.u16(*port);
+                op::FIREWALLUDP
+            }
             KadMsg::FindBuddyReq {
                 target,
                 user,
@@ -527,6 +542,10 @@ mod tests {
                 expr: Some(vec![1, 3, 0, b'a', b'b', b'c']),
             },
             KadMsg::Pong { udp_port: 4672 },
+            KadMsg::FirewallUdp {
+                error: 0,
+                port: 4672,
+            },
             KadMsg::FindBuddyReq {
                 target: KadId(!42),
                 user: KadId(5),

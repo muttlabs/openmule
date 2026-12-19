@@ -107,6 +107,22 @@ async fn reask_ping_and_answer() {
         .reask_sent = Some(Instant::now());
     reask::on_packet(&e, peer, &nf);
     assert!(e.state().downloads[&want].sources.is_empty());
+
+    // A direct callback request (Kad source type 6) makes a firewalled us connect out.
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut req = l.local_addr().unwrap().port().to_le_bytes().to_vec();
+    req.extend_from_slice(&[0; 17]);
+    let cb = Packet::new(0xC5, op::DIRECTCALLBACKREQ, req);
+    let local = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 4672);
+    reask::on_packet(&e, local, &cb); // not firewalled: ignored
+    let quiet = tokio::time::timeout(Duration::from_millis(500), l.accept()).await;
+    assert!(quiet.is_err());
+    e.state().kad.firewalled = true;
+    reask::on_packet(&e, local, &cb);
+    tokio::time::timeout(Duration::from_secs(5), l.accept())
+        .await
+        .expect("callback connection")
+        .unwrap();
     e.shutdown().await;
     let _ = std::fs::remove_dir_all(&root);
 }

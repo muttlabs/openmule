@@ -52,6 +52,9 @@ pub struct Source {
     pub failures: u32,
     /// Firewalled Kad source: its buddy's UDP address and buddy ID.
     pub buddy: Option<(SocketAddrV4, [u8; 16])>,
+    /// Firewalled Kad source with an open UDP port (type 6): its IP; we ask it over UDP
+    /// (`udp_port`) to connect to us.
+    pub direct: Option<std::net::Ipv4Addr>,
     /// The source's eD2K UDP port and UDP version (reasks need both).
     pub udp_port: u16,
     pub udp_version: u32,
@@ -76,6 +79,7 @@ impl Source {
             parts: None,
             failures: 0,
             buddy: None,
+            direct: None,
             udp_port: 0,
             udp_version: 0,
             reask_sent: None,

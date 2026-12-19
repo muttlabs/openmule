@@ -26,7 +26,7 @@ Classification used for openmule scope:
 | Secure User Identification (RSA) | ✔ | ✔ | Important | protects credits |
 | UPnP IGD port mapping | ✔ | ✔ | Important | |
 | NAT-PMP / PCP | – | ✔ | Popular | |
-| Direct UDP callback | ✔ | ✔ | Important | |
+| Direct UDP callback | ✔ | ✔ | Important | Kad UDP firewall check, source type 6, OP_DIRECTCALLBACKREQ both ways |
 | Proxy support (SOCKS4/4a/5, HTTP) | ✔ | ✔ | Popular | SOCKS5 and HTTP CONNECT (with login) for all outgoing TCP; UDP stays direct |
 | Bind to interface / address (VPN users) | ✔ | ✔ | Important | |
 | IPv6, server-coordinated NAT traversal, uTP, QUIC | – | groundwork | Popular (future) | track aMule |

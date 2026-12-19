@@ -125,9 +125,10 @@ pub async fn connect(e: Engine, addr: SocketAddrV4, file: Option<Md4Hash>, crypt
     }
 }
 
-/// Answers a Kad TCP firewall check (FIREWALLED2_REQ): connect, exchange hellos and
-/// send `OP_KAD_FWTCPCHECK_ACK`, as eMule 0.49a+ expects. Returns whether it worked.
-pub async fn fw_check(e: Engine, addr: SocketAddrV4, crypt: Option<Md4Hash>) -> bool {
+/// Firewall checks over TCP: connect, exchange hellos and send `req`. Answers a Kad TCP
+/// check with `OP_KAD_FWTCPCHECK_ACK` (as eMule 0.49a+ expects), or asks a node to probe
+/// our UDP port with `OP_FWCHECKUDPREQ`. Returns whether it worked.
+pub async fn fw_check(e: Engine, addr: SocketAddrV4, crypt: Option<Md4Hash>, req: Packet) -> bool {
     let res = async {
         let s = timeout(Duration::from_secs(15), e.dial(addr)).await??;
         let (mut rd, mut wr) =
@@ -139,13 +140,8 @@ pub async fn fw_check(e: Engine, addr: SocketAddrV4, crypt: Option<Md4Hash>) -> 
                 break;
             }
         }
-        wr.send(&Packet::new(
-            proto::EMULE,
-            emule::KAD_FWTCPCHECK_ACK,
-            Vec::new(),
-        ))
-        .await?;
-        // Give the ack time to leave before the socket closes.
+        wr.send(&req).await?;
+        // Give the packet time to leave before the socket closes.
         tokio::time::sleep(Duration::from_secs(2)).await;
         io::Result::Ok(())
     }
@@ -768,6 +764,25 @@ impl Session {
                     if ok { "ok" } else { "failed" }
                 );
                 self.e.state().ident.insert(self.peer.user_hash, ok);
+            }
+            (proto::EMULE, emule::FWCHECKUDPREQ) => {
+                // Probe the peer's Kad UDP port(s) from ours; flag it if we already know
+                // the peer, as that may have opened its NAT for us.
+                let mut r = Reader::new(&p.payload);
+                let (intern, extern_, key) = (
+                    r.u16().map_err(invalid)?,
+                    r.u16().map_err(invalid)?,
+                    r.u32().map_err(invalid)?,
+                );
+                let error = u8::from(self.dl_file.is_some() || self.up_file.is_some());
+                let ports = [intern, if extern_ == intern { 0 } else { extern_ }];
+                for port in ports.into_iter().filter(|&p| p != 0) {
+                    let to = SocketAddrV4::new(*self.addr.ip(), port);
+                    let _ = self
+                        .e
+                        .kad_tx
+                        .send(crate::kad::Cmd::FirewallUdp { to, error, key });
+                }
             }
             (proto::EMULE, emule::KAD_FWTCPCHECK_ACK) => {
                 let _ = self.e.kad_tx.send(crate::kad::Cmd::FwAck(*self.addr.ip()));

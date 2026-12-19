@@ -343,6 +343,8 @@ pub struct State {
     pub buddy_serving: Option<u64>,
     /// Our own buddy's Kad UDP address, while we are firewalled and have one.
     pub buddy: Option<SocketAddrV4>,
+    /// Direct UDP callback requests we followed, by requester IP (flood guard).
+    pub direct_callbacks: HashMap<Ipv4Addr, Instant>,
 }
 
 impl State {
@@ -522,6 +524,7 @@ impl Engine {
                 buddy_pending: None,
                 buddy_serving: None,
                 buddy: None,
+                direct_callbacks: HashMap::new(),
                 port_mapped: None,
             }),
             events,
@@ -675,7 +678,14 @@ impl Engine {
             issues.push(Issue {
                 code: "kad_firewalled",
                 message: "Kad works, but other nodes cannot reach you directly.".into(),
-                fix: format!("Forward UDP port {} on your router.", self.udp_port),
+                fix: if st.kad.udp_firewalled {
+                    format!(
+                        "Forward TCP port {} and UDP port {} on your router.",
+                        self.tcp_port, self.udp_port
+                    )
+                } else {
+                    format!("Forward TCP port {} on your router.", self.tcp_port)
+                },
             });
         }
         if let Some(free) = free_space(&cfg.temp_dir)
@@ -1455,6 +1465,7 @@ impl Engine {
         let mut connect = Vec::new();
         let mut callbacks = Vec::new();
         let mut kad_callbacks = Vec::new();
+        let mut direct = Vec::new();
         let mut reasks = Vec::new();
         for d in st.downloads.values_mut() {
             if d.status != Status::Downloading {
@@ -1511,6 +1522,16 @@ impl Engine {
                     continue;
                 }
                 if msg::is_low_id(s.client_id) {
+                    if let (Some(ip), Some(u)) = (s.direct, s.user_hash) {
+                        if reachable && kad_up {
+                            let to = SocketAddrV4::new(ip, s.udp_port);
+                            direct.push((to, u, s.obfuscation, d.hash, s.client_id));
+                            s.state = SourceState::Connecting;
+                            s.next_try = now + Duration::from_secs(60);
+                            budget -= 1;
+                        }
+                        continue;
+                    }
                     if let (Some(b), Some(u)) = (s.buddy, s.user_hash) {
                         if reachable && kad_up {
                             kad_callbacks.push((b, u, d.hash, s.client_id));
@@ -1546,9 +1567,17 @@ impl Engine {
         for (_, user, file, id) in &kad_callbacks {
             st.kad_callbacks.insert(*user, (*file, *id, now));
         }
+        for (_, user, _, file, id) in &direct {
+            st.kad_callbacks.insert(*user, (*file, *id, now));
+        }
         drop(st);
         for (to, p, user) in reasks {
             let bytes = reask::wrap(self, &p, user.as_ref());
+            let _ = self.kad_tx.send(kad::Cmd::SendUdp(to, bytes));
+        }
+        for (to, user, crypt, ..) in direct {
+            let p = reask::direct_callback(self);
+            let bytes = reask::wrap(self, &p, crypt.then_some(&user));
             let _ = self.kad_tx.send(kad::Cmd::SendUdp(to, bytes));
         }
         for ((addr, buddy), _, file, _) in kad_callbacks {
