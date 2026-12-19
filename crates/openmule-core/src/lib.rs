@@ -304,6 +304,8 @@ pub struct DownloadView {
     /// Downloading in order for preview.
     pub preview: bool,
     pub category: String,
+    /// Where the finished file is, once complete.
+    pub path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -316,6 +318,8 @@ pub struct SharedView {
     pub note: MyNote,
     /// What the upload priority setting resolves to right now.
     pub priority_now: Priority,
+    /// Where the file is on disk.
+    pub path: String,
 }
 
 /// Longest comment eMule accepts (`MAXFILECOMMENTLEN`).
@@ -1308,7 +1312,11 @@ impl Engine {
 
     pub fn downloads(&self) -> Vec<DownloadView> {
         let st = self.state();
-        let mut v: Vec<_> = st.downloads.values().map(download_view).collect();
+        let mut v: Vec<_> = st
+            .downloads
+            .values()
+            .map(|d| download_view(d, &st.shared))
+            .collect();
         v.sort_by_key(|a| a.name.to_lowercase());
         v
     }
@@ -1331,7 +1339,7 @@ impl Engine {
                 available_parts: s.parts.as_ref().map(|p| p.iter().filter(|x| **x).count()),
             })
             .collect();
-        Some((download_view(d), sources))
+        Some((download_view(d, &st.shared), sources))
     }
 
     pub fn pause(&self, hash: &Md4Hash) -> bool {
@@ -1373,8 +1381,11 @@ impl Engine {
         let Some(d) = self.state().downloads.remove(hash) else {
             return false;
         };
-        let _ = std::fs::remove_file(&d.data_path);
-        let _ = std::fs::remove_file(&d.met_path);
+        // A finished download's temp slot (NNN.part) may already belong to a newer download.
+        if d.status != Status::Complete {
+            let _ = std::fs::remove_file(&d.data_path);
+            let _ = std::fs::remove_file(&d.met_path);
+        }
         self.emit(Event::DownloadRemoved { hash: *hash });
         self.log("info", format!("Cancelled {}", d.name));
         true
@@ -1408,6 +1419,7 @@ impl Engine {
                 file: f.clone(),
                 note: st.my_notes.get(&f.hash).cloned().unwrap_or_default(),
                 priority_now: st.upload_priority(&f.hash),
+                path: f.path.display().to_string(),
             })
             .collect();
         v.sort_by_key(|a| a.file.name.to_lowercase());
@@ -2161,7 +2173,7 @@ impl Engine {
     }
 }
 
-fn download_view(d: &Download) -> DownloadView {
+fn download_view(d: &Download, shared: &HashMap<Md4Hash, SharedFile>) -> DownloadView {
     let completed = d.size - d.gaps.missing();
     let parts: String = (0..d.part_count())
         .map(|i| {
@@ -2229,6 +2241,10 @@ fn download_view(d: &Download) -> DownloadView {
         priority_now: d.priority.download(d.sources.len()),
         preview: d.preview,
         category: d.category.clone(),
+        path: (d.status == Status::Complete)
+            .then(|| shared.get(&d.hash))
+            .flatten()
+            .map(|f| f.path.display().to_string()),
     }
 }
 
