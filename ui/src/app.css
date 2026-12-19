@@ -239,7 +239,12 @@ a { color: var(--ed2k); }
 .table tbody tr.click { cursor: pointer; }
 .table tbody tr.click:hover td { background: var(--surface-2); }
 .table th.sortable { cursor: pointer; user-select: none; }
-.name .t { max-width: 420px; }
+/* The name column takes whatever width is left and truncates only there. */
+.table td.fill { width: 100%; max-width: 0; }
+.name > div { min-width: 0; }
+.name .t { max-width: none; white-space: nowrap; }
+.stack { display: grid; justify-items: end; line-height: 1.25; }
+.stack small { color: var(--muted); font-size: 12px; }
 .empty { padding: 40px 20px; text-align: center; color: var(--muted); }
 .empty h3 { font: 600 16px var(--font-ui); color: var(--ink); margin: 0 0 6px; }
 .toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
@@ -303,7 +308,6 @@ textarea.input { font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; 
   .pane { padding: 16px 12px; }
   .drawer { position: fixed; inset: 0; width: auto; z-index: 30; }
   .hide-sm { display: none; }
-  .name .t { max-width: 150px; }
   .topbar .right { display: none; }
   .tabs { overflow-x: auto; }
   .tabs button { white-space: nowrap; }

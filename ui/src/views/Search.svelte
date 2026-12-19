@@ -4,7 +4,7 @@
   import { bytes, ftype } from "../lib/format";
   import { act, app, fail } from "../lib/state.svelte";
   import type { Search, SearchResult } from "../lib/types";
-  import { t } from "../lib/i18n";
+  import { lang, t } from "../lib/i18n";
 
   const TYPES: [string, string][] = [
     ["", t("Any type")], ["Video", t("Video")], ["Audio", t("Audio")], ["Image", t("Images")],
@@ -131,12 +131,12 @@
             {#each results as r (r.hash)}
               {@const [cls, label] = ftype(r.name)}
               <tr>
-                <td><div class="name"><span class="ftype {cls}">{label}</span><div>
+                <td class="fill"><div class="name"><span class="ftype {cls}">{label}</span><div>
                   <div class="t" title={r.name}>{r.name}</div>
                   {#if meta(r)}<div class="sub">{meta(r)}</div>{/if}
                 </div></div></td>
                 <td class="num">{bytes(r.size)}</td>
-                <td class="num">{r.sources}{#if r.complete_sources}<span class="muted"> · {t("{n} complete", { n: r.complete_sources })}</span>{/if}</td>
+                <td class="num"><div class="stack"><span>{r.sources.toLocaleString(lang)}</span>{#if r.complete_sources}<small>{r.complete_sources === 1 ? t("1 complete") : t("{n} complete", { n: r.complete_sources.toLocaleString(lang) })}</small>{/if}</div></td>
                 <td class="num">
                   {#if r.known}<span class="muted">{t("Already have it")}</span>
                   {:else}<button class="btn small primary" onclick={() => download(r)}>{t("Download")}</button>{/if}

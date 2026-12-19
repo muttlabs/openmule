@@ -484,4 +484,5 @@ export default {
   "{host} has no IPv4 address": "{host} no tiene dirección IPv4",
   "API listening on {url}": "API escuchando en {url}",
   "openmule {v} listening on TCP {tcp}, UDP {udp}": "openmule {v} escuchando en TCP {tcp}, UDP {udp}",
+  "1 complete": "1 completa",
 } satisfies Record<string, string>;

@@ -90,7 +90,7 @@
       <tbody>
         {#each servers as sv (sv.address)}
           <tr class:sel={sv.connected}>
-            <td><div class="name"><div><div class="t">{sv.name || sv.address}</div>{#if sv.description}<div class="sub">{sv.description}</div>{/if}</div></div></td>
+            <td class="fill"><div class="name"><div><div class="t">{sv.name || sv.address}</div>{#if sv.description}<div class="sub">{sv.description}</div>{/if}</div></div></td>
             <td class="hide-sm muted">{sv.address}</td>
             <td class="num">{sv.users ? sv.users.toLocaleString(lang) : "–"}</td>
             <td class="num hide-sm">{sv.files ? sv.files.toLocaleString(lang) : "–"}</td>

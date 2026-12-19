@@ -74,7 +74,7 @@
           {#each shown as f (f.hash)}
             {@const [cls, label] = ftype(f.name)}
             <tr class="click" class:sel={selected === f.hash} onclick={() => (selected = f.hash)}>
-              <td><div class="name"><span class="ftype {cls}">{label}</span><div><div class="t" title={f.name}>{f.name}</div>{#if f.rating || f.comment}<div class="sub" style="color:var(--queued)">{"★".repeat(f.rating)}{#if f.comment}<span class="muted"> {f.comment}</span>{/if}</div>{/if}</div></div></td>
+              <td class="fill"><div class="name"><span class="ftype {cls}">{label}</span><div><div class="t" title={f.name}>{f.name}</div>{#if f.rating || f.comment}<div class="sub" style="color:var(--queued)">{"★".repeat(f.rating)}{#if f.comment}<span class="muted"> {f.comment}</span>{/if}</div>{/if}</div></div></td>
               <td class="num">{bytes(f.size)}</td>
               <td class="num hide-sm">{f.requests} <span class="muted">/ {t("{n} accepted", { n: f.accepted })}</span></td>
               <td class="num">{f.uploaded ? bytes(f.uploaded) : "–"}</td>
