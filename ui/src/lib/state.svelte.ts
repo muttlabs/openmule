@@ -1,6 +1,7 @@
 // App-wide reactive state: polled status, live events, toasts and the current view.
 import { ApiError, events, get, post } from "./api";
 import type { EngineEvent, Status } from "./types";
+import { t } from "./i18n";
 
 export type View = "transfers" | "search" | "library" | "network" | "stats" | "settings";
 const VIEWS: View[] = ["transfers", "search", "library", "network", "stats", "settings"];
@@ -97,7 +98,7 @@ function onEvent(e: EngineEvent) {
   switch (e.type) {
     case "download_completed":
       toast(`Download complete: ${e.name}`);
-      notify("Download complete", e.name);
+      notify(t("Download complete"), e.name);
       break;
     case "message":
       toast(`${e.from}: ${e.text}`);

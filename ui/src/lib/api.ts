@@ -1,6 +1,7 @@
 // Client for the openmuled REST API (/api/v1). The same bundle runs served by the
 // daemon (same origin) or inside the desktop shell pointed at a remote daemon.
 import type { EngineEvent } from "./types";
+import { t } from "./i18n";
 
 const KEY_URL = "openmule.url";
 const KEY_TOKEN = "openmule.token";
@@ -51,7 +52,7 @@ export async function api<T = unknown>(method: string, path: string, body?: unkn
       method, headers, body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch {
-    throw new ApiError(0, "Cannot reach openmule. Is it running?");
+    throw new ApiError(0, t("Cannot reach openmule. Is it running?"));
   }
   const text = await res.text();
   const data = text ? JSON.parse(text) : null;

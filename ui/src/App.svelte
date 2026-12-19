@@ -98,7 +98,7 @@
   <Login offline={!picking && app.authorized !== false} done={() => (picking = false)} />
 {:else}
   <div class="app">
-    <nav class="nav" class:open={menuOpen} aria-label="Main">
+    <nav class="nav" class:open={menuOpen} aria-label={t("Main")}>
       <div class="brand"><Logo /><b>openmule</b></div>
       {#each nav as [id, label] (id)}
         <a href={`#/${id}`} aria-current={app.view === id ? "page" : undefined} onclick={(e) => { e.preventDefault(); navigate(id); }}>

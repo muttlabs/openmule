@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "./i18n";
   import { put } from "./api";
   import { act } from "./state.svelte";
   import type { Priority } from "./types";
@@ -7,19 +8,19 @@
   let { path, value, now, upload = false }: { path: string; value: Priority; now: Priority; upload?: boolean } = $props();
 
   const LABEL: Record<Priority, string> = {
-    very_low: "Very low", low: "Low", normal: "Normal", high: "High", very_high: "Release", auto: "Auto",
+    very_low: t("Very low"), low: t("Low"), normal: t("Normal"), high: t("High"), very_high: t("Release"), auto: t("Auto"),
   };
   const levels = $derived<Priority[]>(
     upload ? ["auto", "very_low", "low", "normal", "high", "very_high"] : ["auto", "low", "normal", "high"],
   );
   const set = (e: Event) => {
     const priority = (e.currentTarget as HTMLSelectElement).value as Priority;
-    act(() => put(path, { priority }), `Priority: ${LABEL[priority]}`);
+    act(() => put(path, { priority }), t("Priority: {p}", { p: LABEL[priority] }));
   };
 </script>
 
-<select class="input" style="width:auto" aria-label={upload ? "Upload priority" : "Download priority"} {value} onchange={set}>
+<select class="input" style="width:auto" aria-label={t(upload ? "Upload priority" : "Download priority")} {value} onchange={set}>
   {#each levels as p (p)}
-    <option value={p}>{p === "auto" ? `Auto (${LABEL[now]})` : LABEL[p]}</option>
+    <option value={p}>{p === "auto" ? t("Auto ({p})", { p: LABEL[now] }) : LABEL[p]}</option>
   {/each}
 </select>
