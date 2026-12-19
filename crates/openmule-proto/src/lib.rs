@@ -7,6 +7,7 @@ pub mod aich;
 pub mod hash;
 pub mod io;
 pub mod link;
+pub mod msg;
 pub mod opcodes;
 pub mod packet;
 pub mod tag;
