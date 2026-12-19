@@ -1,6 +1,6 @@
-# Release: push a tag like v0.2.0. Builds signed installers (when the signing
-# secrets exist), headless binaries and a multi-arch container image, and
-# attaches them to a draft GitHub release. See docs/releasing.md.
+# Release: push a tag like v0.2.0 (v0.2.0-rc.1 makes a pre-release). Builds the desktop
+# installers with their signed updates, headless binaries and a multi-arch container image,
+# and attaches them to one draft GitHub release. See docs/releasing.md.
 name: Release
 
 on:
@@ -15,19 +15,52 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  release:
+    name: draft release
+    runs-on: ubuntu-latest
+    outputs:
+      id: ${{ steps.draft.outputs.id }}
+      desktop: ${{ steps.matrix.outputs.desktop }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - id: draft
+        run: |
+          pre=""; [[ "$TAG" == *-* ]] && pre="--prerelease"
+          gh release view "$TAG" >/dev/null 2>&1 \
+            || gh release create "$TAG" --draft $pre --verify-tag --generate-notes --title "openmule $TAG"
+          id=$(gh api "repos/$GH_REPO/releases?per_page=100" --jq ".[] | select(.tag_name == \"$TAG\") | .id" | head -1)
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+      # Linux arm64 runners are free for public repositories only.
+      - id: matrix
+        env:
+          PUBLIC: ${{ !github.event.repository.private }}
+        run: |
+          m='[
+            {"name":"linux-x64","os":"ubuntu-22.04","target":"","args":""},
+            {"name":"windows-x64","os":"windows-latest","target":"","args":""},
+            {"name":"windows-arm64","os":"windows-latest","target":"aarch64-pc-windows-msvc","args":"--target aarch64-pc-windows-msvc --bundles nsis"},
+            {"name":"macos-arm64","os":"macos-latest","target":"aarch64-apple-darwin","args":"--target aarch64-apple-darwin"},
+            {"name":"macos-x64","os":"macos-latest","target":"x86_64-apple-darwin","args":"--target x86_64-apple-darwin"}'
+          if [[ "$PUBLIC" == true ]]; then
+            m="$m"',{"name":"linux-arm64","os":"ubuntu-22.04-arm","target":"","args":""}'
+          fi
+          echo "desktop=$(echo "$m]" | jq -c .)" >> "$GITHUB_OUTPUT"
+
   desktop:
     name: installer (${{ matrix.name }})
+    needs: release
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { name: linux-x64, os: ubuntu-22.04, args: "" }
-          - { name: windows-x64, os: windows-latest, args: "" }
-          - { name: macos-arm64, os: macos-latest, args: "--target aarch64-apple-darwin" }
-          - { name: macos-x64, os: macos-latest, args: "--target x86_64-apple-darwin" }
+        include: ${{ fromJSON(needs.release.outputs.desktop) }}
     runs-on: ${{ matrix.os }}
     env:
       HAS_WINDOWS_CERT: ${{ secrets.WINDOWS_CERTIFICATE != '' }}
+      # Updates are signed with the project's key; without it the installers build, but no update is published.
+      UPDATER: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' && '--config tauri.updater.conf.json' || '' }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -35,10 +68,12 @@ jobs:
           node-version: 22
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ startsWith(matrix.name, 'macos') && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+          targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.name }}
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
       - run: npm ci
         working-directory: ui
       # Windows: import the code-signing certificate when it is configured.
@@ -58,6 +93,8 @@ jobs:
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           # macOS signing and notarization; unsigned builds when these are empty.
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
@@ -67,20 +104,24 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         with:
           projectPath: apps/desktop
-          tagName: ${{ github.ref_name }}
-          releaseName: openmule ${{ github.ref_name }}
-          releaseDraft: true
-          args: ${{ matrix.args }}
+          releaseId: ${{ needs.release.outputs.id }}
+          # latest.json, which the app's updater reads from the latest release.
+          includeUpdaterJson: true
+          updaterJsonPreferNsis: true
+          args: ${{ matrix.args }} ${{ env.UPDATER }}
 
   headless:
     name: openmuled (${{ matrix.target }})
+    needs: release
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { target: x86_64-unknown-linux-musl, os: ubuntu-latest }
-          - { target: aarch64-unknown-linux-musl, os: ubuntu-latest }
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-latest, docker: amd64 }
+          - { target: aarch64-unknown-linux-musl, os: ubuntu-latest, docker: arm64 }
+          - { target: armv7-unknown-linux-musleabihf, os: ubuntu-latest, docker: armv7 }
           - { target: x86_64-pc-windows-msvc, os: windows-latest }
+          - { target: aarch64-pc-windows-msvc, os: windows-latest }
           - { target: aarch64-apple-darwin, os: macos-latest }
           - { target: x86_64-apple-darwin, os: macos-latest }
     runs-on: ${{ matrix.os }}
@@ -93,6 +134,8 @@ jobs:
         with:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
       - if: contains(matrix.target, 'linux')
         run: pip install ziglang && cargo install --locked cargo-zigbuild
       - run: npm ci && npm run build
@@ -113,15 +156,44 @@ jobs:
           if [[ -f "$exe.exe" ]]; then exe="$exe.exe"; fi
           cp "$exe" "$name/"
           if [[ "$RUNNER_OS" == Windows ]]; then 7z a "$name.zip" "$name" >/dev/null; else tar czf "$name.tar.gz" "$name"; fi
-      - uses: softprops/action-gh-release@v2
+      - name: upload to the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          f="openmuled-$TAG-$TARGET.tar.gz"; [[ -f "$f" ]] || f="openmuled-$TAG-$TARGET.zip"
+          gh release upload "$TAG" "$f" --clobber
+      # The container image is assembled from these binaries instead of compiling under QEMU.
+      - if: matrix.docker
+        uses: actions/upload-artifact@v4
         with:
-          draft: true
-          files: openmuled-*.*
+          name: docker-${{ matrix.docker }}
+          path: |
+            target/${{ matrix.target }}/release/openmuled
+            ui/dist
+          retention-days: 1
 
   container:
+    needs: headless
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: docker-*
+          path: docker/out
+      # docker/out/docker-<arch>/{target/<triple>/release/openmuled, ui/dist} → docker/out/<arch>/
+      - run: |
+          cd docker/out
+          for d in docker-*; do
+            arch=${d#docker-}
+            mkdir -p "$arch"
+            cp "$(find "$d" -type f -name openmuled)" "$arch/openmuled"
+            [[ -d ui ]] || cp -R "$(find "$d" -type d -path '*ui/dist' | head -1)" ui
+          done
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
@@ -129,11 +201,19 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/metadata-action@v5
+        id: meta
+        with:
+          images: ghcr.io/${{ github.repository }}
+          # v1.2.3 → 1.2.3, 1.2 and latest; pre-releases get only their own tag.
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
       - uses: docker/build-push-action@v6
         with:
-          context: .
-          platforms: linux/amd64,linux/arm64
+          context: docker
+          file: docker/release.Dockerfile
+          platforms: linux/amd64,linux/arm64,linux/arm/v7
           push: true
-          tags: |
-            ghcr.io/${{ github.repository }}:${{ github.ref_name }}
-            ghcr.io/${{ github.repository }}:latest
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
