@@ -14,6 +14,8 @@
    - the container image `ghcr.io/muttlabs/openmule` for amd64, arm64 and armv7, tagged
      `X.Y.Z`, `X.Y` and `latest` (pre-releases only `X.Y.Z-…`). It is assembled from the
      musl binaries above (`docker/release.Dockerfile`), so nothing compiles under QEMU.
+     It is pushed to Docker Hub as well (`muttlabs/openmule`, or the `DOCKERHUB_IMAGE`
+     variable) when the `DOCKERHUB_USERNAME` variable and `DOCKERHUB_TOKEN` secret are set.
 4. Check the draft, write the notes, publish it. Publishing is what makes it an update.
 
 ## Updates
@@ -49,3 +51,4 @@ will warn).
 | `WINDOWS_CERTIFICATE_PASSWORD` | Its password |
 | `TAURI_SIGNING_PRIVATE_KEY` | Update-signing private key (see Updates) |
 | `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | Its password; empty if it has none |
+| `DOCKERHUB_TOKEN` | Docker Hub access token (Read & Write), with the `DOCKERHUB_USERNAME` variable |

@@ -179,6 +179,10 @@ jobs:
   container:
     needs: headless
     runs-on: ubuntu-latest
+    env:
+      # Docker Hub too, once DOCKERHUB_USERNAME and DOCKERHUB_TOKEN are set (repository vars/secrets).
+      HAS_HUB: ${{ vars.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' }}
+      HUB_IMAGE: docker.io/${{ vars.DOCKERHUB_IMAGE || 'muttlabs/openmule' }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4
@@ -201,10 +205,17 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - if: env.HAS_HUB == 'true'
+        uses: docker/login-action@v3
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
       - uses: docker/metadata-action@v5
         id: meta
         with:
-          images: ghcr.io/${{ github.repository }}
+          images: |
+            ghcr.io/${{ github.repository }}
+            name=${{ env.HUB_IMAGE }},enable=${{ env.HAS_HUB }}
           # v1.2.3 → 1.2.3, 1.2 and latest; pre-releases get only their own tag.
           tags: |
             type=semver,pattern={{version}}
