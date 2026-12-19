@@ -180,6 +180,10 @@ impl Config {
 
     fn from_sources(text: &str, env: &[(String, String)]) -> Result<Self, String> {
         let mut table: toml::Table = toml::from_str(text).map_err(|e| e.to_string())?;
+        if text.trim().is_empty() {
+            // No config file yet: a new install, so show the first-run assistant.
+            table.insert("setup_done".into(), false.into());
+        }
         let defaults = toml::Table::try_from(Config::default()).map_err(|e| e.to_string())?;
         for (k, v) in env {
             let Some(key) = k.strip_prefix("OPENMULE_").map(str::to_ascii_lowercase) else {
@@ -244,6 +248,8 @@ mod tests {
             ("OPENMULE_DATA_DIR".to_string(), "/config".to_string()),
         ];
         let c = Config::from_sources("nick = \"x\"\ntcp_port = 1", &env).unwrap();
+        assert!(c.setup_done, "old config files skip the first-run assistant");
+        assert!(!Config::from_sources("", &[]).unwrap().setup_done);
         assert_eq!((c.nick.as_str(), c.tcp_port, c.kad), ("x", 5000, false));
         assert_eq!(c.shared_dirs, [PathBuf::from("/a"), PathBuf::from("/b")]);
         assert_eq!(c.temp_dir, PathBuf::from("/config/Temp"));
