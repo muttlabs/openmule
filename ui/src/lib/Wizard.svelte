@@ -3,6 +3,7 @@
   import { get, post, put } from "./api";
   import { act, app } from "./state.svelte";
   import type { Config } from "./types";
+  import { t } from "./i18n";
 
   let { done, start = 0 }: { done: () => void; start?: number } = $props();
   type Profile = { path: string; client: string };
@@ -31,7 +32,7 @@
   async function finish() {
     if (!cfg) return;
     const body = { ...cfg, shared_dirs: shared.split("\n").map((l) => l.trim()).filter(Boolean), setup_done: true };
-    if (await act(() => put("/config", body), "All set")) done();
+    if (await act(() => put("/config", body), t("All set"))) done();
   }
   const s = $derived(app.status);
 </script>
@@ -39,43 +40,43 @@
 <div class="wizard-back">
   <div class="wizard panel grid" role="dialog" aria-modal="true" aria-labelledby="wiz-title">
     {#if !cfg}
-      <p class="muted">Loading…</p>
+      <p class="muted">{t("Loading…")}</p>
     {:else if step === 0}
-      <h1 id="wiz-title">Welcome to openmule</h1>
-      <p>A few questions and you are ready to share on the eD2K and Kad networks.</p>
-      <label class="field"><span>Your name on the network</span><input class="input" bind:value={cfg.nick} /></label>
-      <div class="row"><button class="btn ghost" onclick={finish}>Skip setup</button><span style="flex:1"></span><button class="btn primary" onclick={() => (step = profiles.length ? 1 : 2)}>Next</button></div>
+      <h1 id="wiz-title">{t("Welcome to openmule")}</h1>
+      <p>{t("A few questions and you are ready to share on the eD2K and Kad networks.")}</p>
+      <label class="field"><span>{t("Your name on the network")}</span><input class="input" bind:value={cfg.nick} /></label>
+      <div class="row"><button class="btn ghost" onclick={finish}>{t("Skip setup")}</button><span style="flex:1"></span><button class="btn primary" onclick={() => (step = profiles.length ? 1 : 2)}>{t("Next")}</button></div>
     {:else if step === 1}
-      <h1 id="wiz-title">Coming from eMule or aMule?</h1>
-      <p>Bring your credits, servers, already hashed files, shared folders and unfinished downloads. Close the other client first.</p>
-      <label><input type="checkbox" bind:checked={identity} /> Keep my identity (others keep the credits they gave me; needs a restart)</label>
-      <label><input type="checkbox" bind:checked={downloads} /> Move my unfinished downloads here</label>
-      {#if !profiles.length}<p class="muted">No eMule or aMule profile found on this computer.</p>{/if}
+      <h1 id="wiz-title">{t("Coming from eMule or aMule?")}</h1>
+      <p>{t("Bring your credits, servers, already hashed files, shared folders and unfinished downloads. Close the other client first.")}</p>
+      <label><input type="checkbox" bind:checked={identity} /> {t("Keep my identity (others keep the credits they gave me; needs a restart)")}</label>
+      <label><input type="checkbox" bind:checked={downloads} /> {t("Move my unfinished downloads here")}</label>
+      {#if !profiles.length}<p class="muted">{t("No eMule or aMule profile found on this computer.")}</p>{/if}
       {#each profiles as p (p.path)}
         <div class="row" style="gap:8px"><span style="flex:1"><b>{p.client}</b> <span class="muted">{p.path}</span></span>
-          <button class="btn" disabled={busy || !!report} onclick={() => importProfile(p)}>Import</button></div>
+          <button class="btn" disabled={busy || !!report} onclick={() => importProfile(p)}>{t("Import")}</button></div>
       {/each}
       {#if report}
-        <p>Imported {report.credits} credits, {report.servers} servers, {report.known_files} known files, {report.shared_dirs} shared folders and {report.downloads} downloads.
-          {#if report.restart_required}<b>Restart openmule when you finish</b> to use your old identity.{/if}</p>
+        <p>{t("Imported {credits} credits, {servers} servers, {known} known files, {dirs} shared folders and {downloads} downloads.", { credits: report.credits, servers: report.servers, known: report.known_files, dirs: report.shared_dirs, downloads: report.downloads })}
+          {#if report.restart_required}<b>{t("Restart openmule when you finish to use your old identity.")}</b>{/if}</p>
         {#each report.notes as n (n)}<small class="muted">{n}</small>{/each}
       {/if}
-      <div class="row"><button class="btn ghost" onclick={() => (step = 0)}>Back</button><span style="flex:1"></span><button class="btn primary" onclick={() => (step = 2)}>{report ? "Next" : "Skip"}</button></div>
+      <div class="row"><button class="btn ghost" onclick={() => (step = 0)}>{t("Back")}</button><span style="flex:1"></span><button class="btn primary" onclick={() => (step = 2)}>{t(report ? "Next" : "Skip")}</button></div>
     {:else if step === 2}
-      <h1 id="wiz-title">Your folders</h1>
-      <label class="field"><span>Finished downloads go to</span><input class="input" bind:value={cfg.incoming_dir} /></label>
-      <label class="field"><span>Folders to share (one per line, optional)</span><textarea class="input" rows="3" bind:value={shared} placeholder="/home/me/Shared"></textarea>
-        <small>Sharing earns credits, so others let you download sooner. Avoid sharing your whole home folder.</small></label>
-      <div class="row"><button class="btn ghost" onclick={() => (step = profiles.length ? 1 : 0)}>Back</button><span style="flex:1"></span><button class="btn primary" onclick={() => (step = 3)}>Next</button></div>
+      <h1 id="wiz-title">{t("Your folders")}</h1>
+      <label class="field"><span>{t("Finished downloads go to")}</span><input class="input" bind:value={cfg.incoming_dir} /></label>
+      <label class="field"><span>{t("Folders to share (one per line, optional)")}</span><textarea class="input" rows="3" bind:value={shared} placeholder="/home/me/Shared"></textarea>
+        <small>{t("Sharing earns credits, so others let you download sooner. Avoid sharing your whole home folder.")}</small></label>
+      <div class="row"><button class="btn ghost" onclick={() => (step = profiles.length ? 1 : 0)}>{t("Back")}</button><span style="flex:1"></span><button class="btn primary" onclick={() => (step = 3)}>{t("Next")}</button></div>
     {:else}
-      <h1 id="wiz-title">Reachability</h1>
-      <p>Others reach you faster with open ports (a <i>High ID</i>). openmule asks your router to open them (UPnP, PCP or NAT-PMP).</p>
-      <label><input type="checkbox" bind:checked={cfg.upnp} /> Open ports on the router automatically</label>
-      <p class="muted">Ports: TCP {cfg.tcp_port}, UDP {cfg.udp_port}.
+      <h1 id="wiz-title">{t("Reachability")}</h1>
+      <p>{t("Others reach you faster with open ports (a High ID). openmule asks your router to open them (UPnP, PCP or NAT-PMP).")}</p>
+      <label><input type="checkbox" bind:checked={cfg.upnp} /> {t("Open ports on the router automatically")}</label>
+      <p class="muted">{t("Ports: TCP {tcp}, UDP {udp}.", { tcp: cfg.tcp_port, udp: cfg.udp_port })}
         {#if s?.server}Server: {s.server.high_id ? "High ID ✓" : "Low ID"}.{/if}
         {#if s?.kad.connected}Kad: {s.kad.firewalled ? "firewalled" : "open ✓"}.{/if}
-        If you stay on Low ID, forward these ports on your router; the Network page explains how.</p>
-      <div class="row"><button class="btn ghost" onclick={() => (step = 2)}>Back</button><span style="flex:1"></span><button class="btn primary" onclick={finish}>Finish</button></div>
+        {t("If you stay on Low ID, forward these ports on your router; the Network page explains how.")}</p>
+      <div class="row"><button class="btn ghost" onclick={() => (step = 2)}>{t("Back")}</button><span style="flex:1"></span><button class="btn primary" onclick={finish}>{t("Finish")}</button></div>
     {/if}
   </div>
 </div>

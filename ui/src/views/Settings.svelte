@@ -4,6 +4,7 @@
   import { act, fail, toast } from "../lib/state.svelte";
   import Switch from "../lib/Switch.svelte";
   import Wizard from "../lib/Wizard.svelte";
+  import { lang, languages, setLanguage, t } from "../lib/i18n";
   import type { Config } from "../lib/types";
 
   let cfg = $state<Config | null>(null);
@@ -80,10 +81,14 @@
         <div class="panel grid">
           <h2>General</h2>
           <div class="form">
-            <label class="field"><span>Your name on the network</span><input class="input" bind:value={cfg.nick} /></label>
+            <label class="field"><span>{t("Your name on the network")}</span><input class="input" bind:value={cfg.nick} /></label>
+            <label class="field"><span>{t("Language")}</span>
+              <select class="input" value={lang} onchange={(e) => setLanguage(e.currentTarget.value)}>
+                {#each languages as [code, name] (code)}<option value={code}>{name}</option>{/each}
+              </select></label>
           </div>
           <Switch bind:checked={cfg.auto_connect} label="Connect on start" hint="Log in to an eD2K server and join Kad when openmule starts." />
-          <div class="row"><button type="button" class="btn" onclick={() => (importing = true)}>Import from eMule or aMule…</button>
+          <div class="row"><button type="button" class="btn" onclick={() => (importing = true)}>{t("Import from eMule or aMule…")}</button>
             <small>Credits, servers, hashed files, shared folders and unfinished downloads.</small></div>
         </div>
 

@@ -13,6 +13,7 @@
   import Stats from "./views/Stats.svelte";
   import Settings from "./views/Settings.svelte";
   import Wizard from "./lib/Wizard.svelte";
+  import { t } from "./lib/i18n";
   import { get } from "./lib/api";
   import type { Config } from "./lib/types";
 
@@ -34,10 +35,10 @@
 
   const s = $derived(app.status);
   const ed2k = $derived(
-    !s ? null : s.server ? (s.server.high_id ? "eD2K High ID" : "eD2K Low ID") : s.server_connecting ? "eD2K connecting" : "eD2K offline",
+    !s ? null : t(s.server ? (s.server.high_id ? "eD2K High ID" : "eD2K Low ID") : s.server_connecting ? "eD2K connecting" : "eD2K offline"),
   );
   const kad = $derived(
-    !s || !s.kad.enabled ? null : s.kad.connected ? (s.kad.firewalled ? "Kad firewalled" : "Kad open") : "Kad connecting",
+    !s || !s.kad.enabled ? null : t(s.kad.connected ? (s.kad.firewalled ? "Kad firewalled" : "Kad open") : "Kad connecting"),
   );
 
   // The first-run assistant, until the daemon's config says it was done.
@@ -55,7 +56,7 @@
   const profile = $derived(cfg?.profiles.find((p) => p.max_upload_kbps === cfg!.max_upload_kbps && p.max_download_kbps === cfg!.max_download_kbps
     && p.upload_slots === cfg!.upload_slots && p.max_connections === cfg!.max_connections)?.name ?? "");
   async function useProfile(name: string) {
-    if (await act(() => post(`/profiles/${encodeURIComponent(name)}/use`), `Using “${name}”`)) cfg = await get<Config>("/config");
+    if (await act(() => post(`/profiles/${encodeURIComponent(name)}/use`), t("Using “{name}”", { name }))) cfg = await get<Config>("/config");
   }
 
   onMount(() => {
@@ -98,20 +99,20 @@
       <div class="brand"><Logo /><b>openmule</b></div>
       {#each nav as [id, label] (id)}
         <a href={`#/${id}`} aria-current={app.view === id ? "page" : undefined} onclick={(e) => { e.preventDefault(); navigate(id); }}>
-          <Icon name={id} />{label}
+          <Icon name={id} />{t(label)}
           {#if id === "transfers" && s?.downloads}<span class="count">{s.downloads}</span>{/if}
           {#if id === "library" && s?.shared_files}<span class="count">{s.shared_files.toLocaleString()}</span>{/if}
         </a>
       {/each}
       <div class="spacer"></div>
       <a href="#/settings" aria-current={app.view === "settings" ? "page" : undefined} onclick={(e) => { e.preventDefault(); navigate("settings"); }}>
-        <Icon name="settings" />Settings
+        <Icon name="settings" />{t("Settings")}
       </a>
       <div class="meters">
         <div class="meter"><span class="dir down">↓</span><strong>{rate(s?.download_rate ?? 0)}</strong><small>{s ? `${s.connections} connection${s.connections === 1 ? "" : "s"}` : "…"}</small></div>
-        <div class="meter"><span class="dir up">↑</span><strong>{rate(s?.upload_rate ?? 0)}</strong><small>{s ? `${s.shared_files} file${s.shared_files === 1 ? "" : "s"} shared` : "…"}</small></div>
+        <div class="meter"><span class="dir up">↑</span><strong>{rate(s?.upload_rate ?? 0)}</strong><small>{s ? (s.shared_files === 1 ? t("1 file shared") : t("{n} files shared", { n: s.shared_files })) : "…"}</small></div>
         <div class="netstate">
-          {#if app.offline}<span class="pill warn">Daemon unreachable</span>{/if}
+          {#if app.offline}<span class="pill warn">{t("Daemon unreachable")}</span>{/if}
           {#if ed2k}<span class="pill" class:ed2k={s?.server?.high_id} class:warn={!s?.server?.high_id}>{ed2k}</span>{/if}
           {#if kad}<span class="pill" class:kad={s?.kad.connected && !s?.kad.firewalled} class:warn={!s?.kad.connected || s?.kad.firewalled}>{kad}</span>{/if}
         </div>
@@ -119,25 +120,25 @@
     </nav>
     <div class="main">
       <header class="topbar">
-        <button class="icon-btn menu-btn" aria-label="Menu" onclick={() => (menuOpen = !menuOpen)}><Icon name="menu" /></button>
+        <button class="icon-btn menu-btn" aria-label={t("Menu")} onclick={() => (menuOpen = !menuOpen)}><Icon name="menu" /></button>
         <form class="addbox" onsubmit={submit}>
           <Icon name="plus" />
-          <label class="sr-only" for="addbox">Add a link or search</label>
-          <input id="addbox" bind:this={box} bind:value={input} placeholder="Paste an ed2k link, or type to search…" autocomplete="off" />
+          <label class="sr-only" for="addbox">{t("Add a link or search")}</label>
+          <input id="addbox" bind:this={box} bind:value={input} placeholder={t("Paste an ed2k link, or type to search…")} autocomplete="off" />
           <kbd>⌘K</kbd>
         </form>
         <div class="right">
           {#if cfg?.profiles.length}
-            <label class="sr-only" for="profile">Connection profile</label>
-            <select id="profile" class="input" style="width:auto" title="Connection profile" value={profile}
+            <label class="sr-only" for="profile">{t("Connection profile")}</label>
+            <select id="profile" class="input" style="width:auto" title={t("Connection profile")} value={profile}
               onchange={(e) => useProfile(e.currentTarget.value)}>
-              {#if !profile}<option value="" disabled>Custom limits</option>{/if}
+              {#if !profile}<option value="" disabled>{t("Custom limits")}</option>{/if}
               {#each cfg.profiles as p (p.name)}<option value={p.name}>{p.name}</option>{/each}
             </select>
           {/if}
-          <button class="icon-btn" aria-label="Pause all downloads" title="Pause all downloads"
-            onclick={() => act(() => post("/downloads/pause-all"), "All downloads paused")}><Icon name="pause" /></button>
-          <button class="icon-btn" aria-label="Switch theme" title="Theme: {theme}"
+          <button class="icon-btn" aria-label={t("Pause all downloads")} title={t("Pause all downloads")}
+            onclick={() => act(() => post("/downloads/pause-all"), t("All downloads paused"))}><Icon name="pause" /></button>
+          <button class="icon-btn" aria-label={t("Switch theme")} title={t("Theme: {theme}", { theme })}
             onclick={() => (theme = theme === "auto" ? "dark" : theme === "dark" ? "light" : "auto")}>
             <Icon name={theme === "dark" ? "moon" : "sun"} />
           </button>
