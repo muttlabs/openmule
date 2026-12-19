@@ -6,11 +6,14 @@ speak — servers, Kad, source exchange, AICH, obfuscation, LowID callbacks — 
 a clean, modern UI for Windows, Linux and macOS, a headless daemon and a
 web/mobile remote.
 
-> **Status: pre-release.** openmule connects to eD2K servers and Kad,
-> searches, downloads from and uploads to real eMule/aMule peers (plain and
-> obfuscated), maps ports with UPnP, and ships a web UI, a desktop app, an
-> HTTP/MCP API and a container image. It has not had a 1.0 release or a long
-> soak test yet. See the [roadmap](docs/roadmap.md).
+> **Status: pre-release.** openmule connects to eD2K servers (plain or
+> obfuscated) and Kad, searches, downloads from and uploads to real eMule/aMule
+> peers with AICH repair, a corruption black box, priorities, categories,
+> preview and endgame, maps ports with UPnP, PCP or NAT-PMP, imports
+> eMule/aMule profiles and collections, and ships a web UI (English, Spanish),
+> a desktop app, an HTTP/MCP API with scoped tokens and a container image. It
+> has not had a 1.0 release or a 24-hour soak test yet. See the
+> [roadmap](docs/roadmap.md).
 
 ## Ways to run it
 
@@ -33,8 +36,8 @@ environment variable, e.g. `OPENMULE_TCP_PORT`, `OPENMULE_API_BIND`,
 |---|---|
 | `crates/openmule-proto` | MD4/ed2k and AICH hashing, tags, packet framing (incl. zlib), opcodes, messages, obfuscation, `ed2k://` links |
 | `crates/openmule-kad` | Kad IDs, routing table, lookups, Kad2 packets, `nodes.dat` |
-| `crates/openmule-storage` | `server.met`, `known.met`, `*.part.met`, `clients.met`, IP filter |
-| `crates/openmule-core` | The engine: servers, Kad, peers, downloads, uploads and credits, sharing, search, bandwidth, UPnP |
+| `crates/openmule-storage` | `server.met`, `known.met`, `known2_64.met`, `*.part.met`, `clients.met`, IP filter, collections |
+| `crates/openmule-core` | The engine: servers, Kad, peers, downloads, uploads and credits, sharing, search, bandwidth, UPnP/PCP/NAT-PMP, eMule/aMule import |
 | `crates/openmule-api` | REST + SSE API, auth, web UI hosting |
 | `crates/openmule-mcp` | MCP tools over the engine |
 | `crates/openmule-daemon` | `openmuled` |
@@ -53,7 +56,7 @@ scripts/interop-amule.sh               # needs Docker
 
 Start at [`docs/`](docs/README.md): architecture, decision records (ADRs),
 protocol notes, the eMule/aMule feature inventory, the roadmap and the list of
-proposed modern features.
+proposed modern features. Releases: [docs/releasing.md](docs/releasing.md).
 
 ## Credits
 
