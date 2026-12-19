@@ -4,6 +4,7 @@
   import { act, fail, toast } from "../lib/state.svelte";
   import Switch from "../lib/Switch.svelte";
   import Wizard from "../lib/Wizard.svelte";
+  import FolderButton from "../lib/FolderButton.svelte";
   import { lang, languages, setLanguage, t } from "../lib/i18n";
   import type { Config } from "../lib/types";
 
@@ -126,9 +127,10 @@
             <textarea class="input" rows="4" bind:value={shared} placeholder="/home/me/Shared"></textarea>
             <small>{t("Finished downloads (Incoming) are always shared. Avoid sharing your whole home folder.")}</small>
           </label>
+          <div><FolderButton label={t("Add a folder…")} onpick={(p) => (shared = [...lines(shared), p].join("\n"))} /></div>
           <div class="form">
-            <label class="field"><span>{t("Finished downloads (Incoming)")}</span><input class="input" bind:value={cfg.incoming_dir} /></label>
-            <label class="field"><span>{t("Downloads in progress (Temp)")}</span><input class="input" bind:value={cfg.temp_dir} /></label>
+            <label class="field"><span>{t("Finished downloads (Incoming)")}</span><div class="pick"><input class="input" bind:value={cfg.incoming_dir} /><FolderButton onpick={(p) => (cfg!.incoming_dir = p)} /></div></label>
+            <label class="field"><span>{t("Downloads in progress (Temp)")}</span><div class="pick"><input class="input" bind:value={cfg.temp_dir} /><FolderButton onpick={(p) => (cfg!.temp_dir = p)} /></div></label>
           </div>
           <div class="grid" style="gap:8px">
             <span style="font-weight:600">{t("Categories")}</span>
@@ -137,6 +139,7 @@
               <div class="row" style="gap:8px">
                 <input class="input" style="flex:1" placeholder={t("Name")} aria-label={t("Category name")} bind:value={c.name} />
                 <input class="input" style="flex:2" placeholder={t("Folder (empty = Incoming)")} aria-label={t("Category folder")} bind:value={c.incoming_dir} />
+                <FolderButton onpick={(p) => (c.incoming_dir = p)} />
                 <button type="button" class="btn ghost danger" onclick={() => cfg!.categories.splice(i, 1)}>{t("Remove")}</button>
               </div>
             {/each}

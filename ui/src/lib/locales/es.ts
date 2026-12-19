@@ -485,4 +485,9 @@ export default {
   "API listening on {url}": "API escuchando en {url}",
   "openmule {v} listening on TCP {tcp}, UDP {udp}": "openmule {v} escuchando en TCP {tcp}, UDP {udp}",
   "1 complete": "1 completa",
+  "Show it in Transfers": "Verlo en Transferencias",
+  "Show it in the Library": "Verlo en la Biblioteca",
+  "In your library": "En tu biblioteca",
+  "Choose…": "Elegir…",
+  "Add a folder…": "Añadir carpeta…",
 } satisfies Record<string, string>;

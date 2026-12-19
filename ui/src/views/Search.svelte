@@ -2,7 +2,8 @@
   import { onDestroy } from "svelte";
   import { get, post } from "../lib/api";
   import { bytes, ftype } from "../lib/format";
-  import { act, app, fail } from "../lib/state.svelte";
+  import { act, app, fail, go } from "../lib/state.svelte";
+  import Icon from "../lib/Icon.svelte";
   import type { Search, SearchResult } from "../lib/types";
   import { lang, t } from "../lib/i18n";
 
@@ -138,7 +139,11 @@
                 <td class="num">{bytes(r.size)}</td>
                 <td class="num"><div class="stack"><span>{r.sources.toLocaleString(lang)}</span>{#if r.complete_sources}<small>{r.complete_sources === 1 ? t("1 complete") : t("{n} complete", { n: r.complete_sources.toLocaleString(lang) })}</small>{/if}</div></td>
                 <td class="num">
-                  {#if r.known}<span class="muted">{t("Already have it")}</span>
+                  {#if r.known}
+                    {@const dl = app.downloads.find((d) => d.hash.toLowerCase() === r.hash.toLowerCase())}
+                    <button class="btn small ghost have" title={t(dl ? "Show it in Transfers" : "Show it in the Library")}
+                      onclick={() => { if (dl) { app.filter = "all"; app.category = null; } go(dl ? "transfers" : "library"); }}>
+                      <Icon name="check" />{t(dl ? (dl.status === "complete" ? "Downloaded" : "Downloading") : "In your library")}</button>
                   {:else}<button class="btn small primary" onclick={() => download(r)}>{t("Download")}</button>{/if}
                 </td>
               </tr>

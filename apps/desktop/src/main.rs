@@ -40,6 +40,7 @@ fn main() {
             show(app);
         }))
         .plugin(tauri_plugin_deep_link::init())
+        .plugin(tauri_plugin_dialog::init())
         .manage(Local(engine))
         .setup(move |app| {
             #[cfg(any(windows, target_os = "linux"))]

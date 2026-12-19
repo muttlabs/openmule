@@ -4,6 +4,7 @@
   import { act, app } from "./state.svelte";
   import type { Config } from "./types";
   import { t } from "./i18n";
+  import FolderButton from "./FolderButton.svelte";
 
   let { done, start = 0 }: { done: () => void; start?: number } = $props();
   type Profile = { path: string; client: string };
@@ -67,6 +68,7 @@
       <label class="field"><span>{t("Finished downloads go to")}</span><input class="input" bind:value={cfg.incoming_dir} /></label>
       <label class="field"><span>{t("Folders to share (one per line, optional)")}</span><textarea class="input" rows="3" bind:value={shared} placeholder="/home/me/Shared"></textarea>
         <small>{t("Sharing earns credits, so others let you download sooner. Avoid sharing your whole home folder.")}</small></label>
+      <div><FolderButton label={t("Add a folder…")} onpick={(p) => (shared = [...shared.split("\n").map((l) => l.trim()).filter(Boolean), p].join("\n"))} /></div>
       <div class="row"><button class="btn ghost" onclick={() => (step = profiles.length ? 1 : 0)}>{t("Back")}</button><span style="flex:1"></span><button class="btn primary" onclick={() => (step = 3)}>{t("Next")}</button></div>
     {:else}
       <h1 id="wiz-title">{t("Reachability")}</h1>

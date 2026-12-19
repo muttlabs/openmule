@@ -428,3 +428,6 @@ table.list .status { max-width: none; display: inline; }
 .stats > .stat { display: grid; grid-template-rows: 1fr auto; }
 .stats > .stat small { align-self: start; }
 .kv dd { white-space: nowrap; }
+.btn.have { color: var(--ed2k); }
+.pick { display: flex; gap: 8px; min-width: 0; }
+.pick > .input { flex: 1; min-width: 0; }
