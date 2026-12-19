@@ -11,6 +11,7 @@ pub mod kad;
 pub mod library;
 pub mod limiter;
 pub mod nat;
+pub mod pcp;
 pub mod peer;
 pub mod priority;
 pub mod proxy;

@@ -1,5 +1,6 @@
 //! Router port mapping with UPnP IGD (SSDP discovery + SOAP `AddPortMapping`),
-//! so users behind a home router get a High ID without manual forwarding.
+//! or PCP / NAT-PMP when the router has no UPnP ([`crate::pcp`]), so users
+//! behind a home router get a High ID without manual forwarding.
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::time::Duration;
@@ -27,8 +28,11 @@ pub async fn map_ports(e: Engine) {
     let mut shutdown = e.shutdown.subscribe();
     let (tcp, udp) = (e.tcp_port, e.udp_port);
     let mut gw: Option<Gateway> = None;
+    // The PCP / NAT-PMP gateway, once it mapped our ports.
+    let mut pcp_gw: Option<(std::net::SocketAddrV4, Ipv4Addr)> = None;
+    let mut pcp_ip = None;
     loop {
-        if gw.is_none() {
+        if gw.is_none() && pcp_gw.is_none() {
             gw = discover().await;
         }
         let ok = match &gw {
@@ -47,7 +51,22 @@ pub async fn map_ports(e: Engine) {
                     }
                 }
             }
-            None => false,
+            None => match pcp_both(tcp, udp).await {
+                Ok((at, local, ip)) => {
+                    pcp_gw = Some((at, local));
+                    pcp_ip = ip;
+                    true
+                }
+                Err(err) => {
+                    if pcp_gw.take().is_some() {
+                        e.log(
+                            "warn",
+                            format!("PCP / NAT-PMP: renewing the port mapping failed: {err}"),
+                        );
+                    }
+                    false
+                }
+            },
         };
         let first = e.state().port_mapped.is_none();
         e.state().port_mapped = Some(ok);
@@ -72,9 +91,24 @@ pub async fn map_ports(e: Engine) {
                         );
                     }
                 }
-                (None, _) => e.log(
+                (None, true) => {
+                    let ext = pcp_ip.map(|ip| format!(", public IP {ip}")).unwrap_or_default();
+                    e.log(
+                        "info",
+                        format!("PCP / NAT-PMP: mapped TCP {tcp} and UDP {udp} on the router{ext}"),
+                    );
+                    if e.state().server.as_ref().is_some_and(|s| !s.high_id) {
+                        e.connect_server(
+                            e.state()
+                                .server
+                                .as_ref()
+                                .and_then(|s| s.address.parse().ok()),
+                        );
+                    }
+                }
+                (None, false) => e.log(
                     "info",
-                    "UPnP: no router with UPnP found; forward the ports manually for a High ID"
+                    "No router with UPnP, PCP or NAT-PMP found; forward the ports manually for a High ID"
                         .into(),
                 ),
                 _ => {}
@@ -90,10 +124,40 @@ pub async fn map_ports(e: Engine) {
                     let _ = soap(g, "DeletePortMapping", &delete_args("TCP", tcp)).await;
                     let _ = soap(g, "DeletePortMapping", &delete_args("UDP", udp)).await;
                 }
+                if let Some((at, local)) = pcp_gw {
+                    let _ = crate::pcp::map(at, local, true, tcp, 0).await;
+                    let _ = crate::pcp::map(at, local, false, udp, 0).await;
+                }
                 return;
             }
         }
     }
+}
+
+/// Maps both ports with PCP / NAT-PMP on the default gateway: returns the
+/// gateway, our local address and the public IP if the router told it.
+async fn pcp_both(
+    tcp: u16,
+    udp: u16,
+) -> Result<(std::net::SocketAddrV4, Ipv4Addr, Option<Ipv4Addr>), String> {
+    // No packet is sent: this only asks the OS which interface routes outside.
+    let local = local_ip_towards(Ipv4Addr::new(1, 1, 1, 1))
+        .await
+        .ok_or("no network")?;
+    let at =
+        std::net::SocketAddrV4::new(crate::pcp::default_gateway(local).await, crate::pcp::PORT);
+    let t = crate::pcp::map(at, local, true, tcp, LEASE).await?;
+    let u = crate::pcp::map(at, local, false, udp, LEASE).await?;
+    if t.external_port != tcp || u.external_port != udp {
+        // Peers would be told the wrong port; drop the mapping.
+        let _ = crate::pcp::map(at, local, true, tcp, 0).await;
+        let _ = crate::pcp::map(at, local, false, udp, 0).await;
+        return Err(format!(
+            "the router offered other ports ({}/{})",
+            t.external_port, u.external_port
+        ));
+    }
+    Ok((at, local, t.external_ip.or(u.external_ip)))
 }
 
 pub async fn discover() -> Option<Gateway> {
