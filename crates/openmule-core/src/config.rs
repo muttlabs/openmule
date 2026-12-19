@@ -44,6 +44,8 @@ pub struct Config {
     pub api_token: String,
     /// Directory with the built web UI (served at `/`).
     pub web_dir: PathBuf,
+    /// Outgoing proxy: `socks5://[user:pass@]host:port` or `http://…` ("" = direct).
+    pub proxy: String,
 }
 
 impl Default for Config {
@@ -70,6 +72,7 @@ impl Default for Config {
             api_bind: "127.0.0.1:4680".into(),
             api_token: String::new(),
             web_dir: PathBuf::from("ui/dist"),
+            proxy: String::new(),
         }
     }
 }

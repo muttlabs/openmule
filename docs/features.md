@@ -27,7 +27,7 @@ Classification used for openmule scope:
 | UPnP IGD port mapping | ✔ | ✔ | Important | |
 | NAT-PMP / PCP | – | ✔ | Popular | |
 | Direct UDP callback | ✔ | ✔ | Important | |
-| Proxy support (SOCKS4/4a/5, HTTP) | ✔ | ✔ | Popular | Tor via SOCKS5 |
+| Proxy support (SOCKS4/4a/5, HTTP) | ✔ | ✔ | Popular | SOCKS5 and HTTP CONNECT (with login) for all outgoing TCP; UDP stays direct |
 | Bind to interface / address (VPN users) | ✔ | ✔ | Important | |
 | IPv6, server-coordinated NAT traversal, uTP, QUIC | – | groundwork | Popular (future) | track aMule |
 | PeerCache | old | – | Legacy | service dead |

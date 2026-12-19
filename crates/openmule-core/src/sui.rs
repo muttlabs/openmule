@@ -72,7 +72,13 @@ impl Identity {
 }
 
 /// Checks a peer's signature over our public key and the challenge we sent.
-pub fn verify(their_key: &[u8], sig: &[u8], our_key: &[u8], challenge: u32, ip: Option<(u32, u8)>) -> bool {
+pub fn verify(
+    their_key: &[u8],
+    sig: &[u8],
+    our_key: &[u8],
+    challenge: u32,
+    ip: Option<(u32, u8)>,
+) -> bool {
     let Ok(key) = RsaPublicKey::from_public_key_der(their_key) else {
         return false;
     };

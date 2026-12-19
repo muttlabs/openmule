@@ -5,7 +5,6 @@ use std::io;
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
 use tokio::time::timeout;
 
 const MAX_BODY: usize = 64 << 20;
@@ -31,6 +30,17 @@ pub async fn request(
     headers: &[(&str, &str)],
     body: &[u8],
 ) -> io::Result<Vec<u8>> {
+    request_via("", method, url, headers, body).await
+}
+
+/// Like [`request`], through a proxy (see [`crate::proxy`]).
+pub async fn request_via(
+    proxy: &str,
+    method: &str,
+    url: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+) -> io::Result<Vec<u8>> {
     let mut url = url.to_owned();
     for _ in 0..4 {
         let rest = url
@@ -39,12 +49,19 @@ pub async fn request(
         let (host, path) = rest
             .split_once('/')
             .map_or((rest, "/".to_owned()), |(h, p)| (h, format!("/{p}")));
-        let addr = if host.contains(':') {
-            host.to_owned()
-        } else {
-            format!("{host}:80")
+        let (name, port) = match host.rsplit_once(':') {
+            Some((h, p)) => (
+                h,
+                p.parse()
+                    .map_err(|_| io::Error::other(format!("bad port in {url}")))?,
+            ),
+            None => (host, 80),
         };
-        let mut s = timeout(Duration::from_secs(15), TcpStream::connect(&addr)).await??;
+        let mut s = timeout(
+            Duration::from_secs(15),
+            crate::proxy::connect(proxy, name, port),
+        )
+        .await??;
         let mut req = format!(
             "{method} {path} HTTP/1.0\r\nHost: {host}\r\nUser-Agent: openmule\r\nAccept: */*\r\n"
         );

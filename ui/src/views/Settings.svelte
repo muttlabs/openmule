@@ -91,6 +91,7 @@
           <div class="form">
             <label class="field"><span>TCP port</span><input class="input" type="number" min="1" max="65535" bind:value={cfg.tcp_port} /><small>Needs a restart</small></label>
             <label class="field"><span>UDP port</span><input class="input" type="number" min="1" max="65535" bind:value={cfg.udp_port} /><small>Needs a restart</small></label>
+            <label class="field"><span>Proxy</span><input class="input" placeholder="socks5://host:1080" bind:value={cfg.proxy} /><small>Optional. socks5:// or http://, with user:pass@ if needed. Covers TCP; Kad and other UDP traffic stay direct.</small></label>
           </div>
         </div>
 

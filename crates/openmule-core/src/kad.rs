@@ -203,7 +203,7 @@ pub async fn run(e: Engine, sock: UdpSocket, mut rx: mpsc::UnboundedReceiver<Cmd
         Some(d) => Some(d),
         None => {
             let url = e.cfg().nodes_dat_url.clone();
-            match crate::http::get(&url).await {
+            match e.fetch(&url).await {
                 Ok(d) => Some(d),
                 Err(err) => {
                     e.log("warn", format!("Kad: could not download nodes.dat: {err}"));

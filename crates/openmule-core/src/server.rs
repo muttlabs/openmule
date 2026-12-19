@@ -7,7 +7,6 @@ use openmule_proto::Md4Hash;
 use openmule_proto::msg::{self, Offer, SearchQuery, ServerMsg, srvflag};
 use openmule_proto::opcodes::{proto, server as op};
 use openmule_proto::packet::Packet;
-use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 
@@ -130,7 +129,7 @@ async fn login(
     e: &Engine,
     addr: SocketAddrV4,
 ) -> std::io::Result<(ConnReader, ConnWriter, u32, u32)> {
-    let s = timeout(Duration::from_secs(10), TcpStream::connect(addr))
+    let s = timeout(Duration::from_secs(10), e.dial(addr))
         .await
         .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "connect timeout"))??;
     // shortcut: server connections are plain; the DH-based server obfuscation is optional

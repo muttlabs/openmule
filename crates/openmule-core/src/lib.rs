@@ -12,6 +12,7 @@ pub mod library;
 pub mod limiter;
 pub mod nat;
 pub mod peer;
+pub mod proxy;
 pub mod reask;
 pub mod server;
 pub mod sui;
@@ -554,6 +555,18 @@ impl Engine {
         self.0.cfg.lock().expect("config lock")
     }
 
+    /// Opens an outgoing TCP connection, through the configured proxy if any.
+    pub async fn dial(&self, addr: SocketAddrV4) -> std::io::Result<tokio::net::TcpStream> {
+        let via = self.cfg().proxy.clone();
+        proxy::connect(&via, &addr.ip().to_string(), addr.port()).await
+    }
+
+    /// Downloads `url`, through the configured proxy if any.
+    pub async fn fetch(&self, url: &str) -> std::io::Result<Vec<u8>> {
+        let via = self.cfg().proxy.clone();
+        http::request_via(&via, "GET", url, &[], &[]).await
+    }
+
     pub fn state(&self) -> MutexGuard<'_, State> {
         self.0.st.lock().expect("state lock")
     }
@@ -761,7 +774,7 @@ impl Engine {
 
     /// Replaces/merges the server list from a `server.met` URL.
     pub async fn import_server_met(&self, url: &str) -> Result<usize, String> {
-        let data = http::get(url).await.map_err(|e| e.to_string())?;
+        let data = self.fetch(url).await.map_err(|e| e.to_string())?;
         let list = server_met::parse(&data).map_err(|e| e.to_string())?;
         let n = list
             .iter()
@@ -957,7 +970,7 @@ impl Engine {
                 .await
                 .map(|n| format!("Imported {n} servers")),
             Ed2kLink::NodesList { url } => {
-                let data = http::get(&url).await.map_err(|e| e.to_string())?;
+                let data = self.fetch(&url).await.map_err(|e| e.to_string())?;
                 let _ = self.kad_tx.send(kad::Cmd::Bootstrap(data));
                 Ok("Kad bootstrap list loaded".into())
             }

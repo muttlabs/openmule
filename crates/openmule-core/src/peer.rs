@@ -9,13 +9,13 @@ use std::ops::Range;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use crate::sui;
 use openmule_proto::io::Reader;
 use openmule_proto::msg::{self, PeerHello, RequestParts, SendingPart};
 use openmule_proto::opcodes::{client as op, emule, proto};
-use crate::sui;
 use openmule_proto::packet::Packet;
 use openmule_proto::{Md4Hash, PARTSIZE};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 use tokio::time::{sleep_until, timeout};
 
@@ -99,7 +99,7 @@ pub async fn connect(e: Engine, addr: SocketAddrV4, file: Option<Md4Hash>, crypt
     };
     tracing::debug!("connecting to {addr} ({mode})");
     let res = async {
-        let s = timeout(Duration::from_secs(15), TcpStream::connect(addr))
+        let s = timeout(Duration::from_secs(15), e.dial(addr))
             .await
             .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "connect timeout"))??;
         timeout(Duration::from_secs(20), conn::connect(s, crypt.as_ref()))
@@ -129,7 +129,7 @@ pub async fn connect(e: Engine, addr: SocketAddrV4, file: Option<Md4Hash>, crypt
 /// send `OP_KAD_FWTCPCHECK_ACK`, as eMule 0.49a+ expects. Returns whether it worked.
 pub async fn fw_check(e: Engine, addr: SocketAddrV4, crypt: Option<Md4Hash>) -> bool {
     let res = async {
-        let s = timeout(Duration::from_secs(15), TcpStream::connect(addr)).await??;
+        let s = timeout(Duration::from_secs(15), e.dial(addr)).await??;
         let (mut rd, mut wr) =
             timeout(Duration::from_secs(20), conn::connect(s, crypt.as_ref())).await??;
         wr.send(&e.hello_info().packet(false)).await?;
@@ -157,7 +157,7 @@ pub async fn fw_check(e: Engine, addr: SocketAddrV4, crypt: Option<Md4Hash>) -> 
 /// Connects to the node that agreed to be our Kad buddy and keeps the link up.
 pub async fn connect_buddy(e: Engine, addr: SocketAddrV4, crypt: Option<Md4Hash>) {
     let res = async {
-        let s = timeout(Duration::from_secs(15), TcpStream::connect(addr)).await??;
+        let s = timeout(Duration::from_secs(15), e.dial(addr)).await??;
         timeout(Duration::from_secs(20), conn::connect(s, crypt.as_ref())).await?
     }
     .await;
@@ -443,7 +443,11 @@ impl Session {
         let user = self.peer.user_hash;
         let want = {
             let mut st = self.e.state();
-            let key = st.credits.get(&user).map(|c| c.public_key.clone()).unwrap_or_default();
+            let key = st
+                .credits
+                .get(&user)
+                .map(|c| c.public_key.clone())
+                .unwrap_or_default();
             st.ident.entry(user).or_insert(false);
             if key.is_empty() {
                 sui::KEY_AND_SIGNATURE_NEEDED
@@ -455,7 +459,8 @@ impl Session {
         self.sui_sent = crate::util::random_u32() | 1;
         let mut b = vec![want];
         b.extend_from_slice(&self.sui_sent.to_le_bytes());
-        wr.send(&Packet::new(proto::EMULE, emule::SECIDENTSTATE, b)).await
+        wr.send(&Packet::new(proto::EMULE, emule::SECIDENTSTATE, b))
+            .await
     }
 
     /// Sends our signature once we have both the peer's challenge and its key.
@@ -480,7 +485,8 @@ impl Session {
         if let Some((_, kind)) = ip {
             b.push(kind);
         }
-        wr.send(&Packet::new(proto::EMULE, emule::SIGNATURE, b)).await
+        wr.send(&Packet::new(proto::EMULE, emule::SIGNATURE, b))
+            .await
     }
 
     fn uploading(&self) -> bool {
@@ -693,7 +699,8 @@ impl Session {
                 {
                     let mut b = vec![id.public.len() as u8];
                     b.extend_from_slice(&id.public);
-                    wr.send(&Packet::new(proto::EMULE, emule::PUBLICKEY, b)).await?;
+                    wr.send(&Packet::new(proto::EMULE, emule::PUBLICKEY, b))
+                        .await?;
                 }
                 self.sui_sign(wr).await?;
             }
@@ -717,7 +724,10 @@ impl Session {
                     self.sui_sign(wr).await?;
                 } else {
                     // Someone else's user hash: never trust it with credits.
-                    tracing::debug!("{} sent a public key that does not match its hash", self.addr);
+                    tracing::debug!(
+                        "{} sent a public key that does not match its hash",
+                        self.addr
+                    );
                     self.e.state().ident.insert(user, false);
                 }
             }
@@ -731,7 +741,8 @@ impl Session {
                 } else {
                     return Ok(());
                 };
-                let (Some(id), false, true) = (&self.e.sui, self.peer_key.is_empty(), self.sui_sent != 0)
+                let (Some(id), false, true) =
+                    (&self.e.sui, self.peer_key.is_empty(), self.sui_sent != 0)
                 else {
                     return Ok(());
                 };
@@ -743,9 +754,19 @@ impl Session {
                     }
                     None => None,
                 };
-                let ok = sui::verify(&self.peer_key, &p.payload[1..=n], &id.public, self.sui_sent, ip);
+                let ok = sui::verify(
+                    &self.peer_key,
+                    &p.payload[1..=n],
+                    &id.public,
+                    self.sui_sent,
+                    ip,
+                );
                 self.sui_sent = 0; // one signature per challenge
-                tracing::debug!("secure identification of {}: {}", self.peer.nick, if ok { "ok" } else { "failed" });
+                tracing::debug!(
+                    "secure identification of {}: {}",
+                    self.peer.nick,
+                    if ok { "ok" } else { "failed" }
+                );
                 self.e.state().ident.insert(self.peer.user_hash, ok);
             }
             (proto::EMULE, emule::KAD_FWTCPCHECK_ACK) => {
