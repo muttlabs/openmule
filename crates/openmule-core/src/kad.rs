@@ -1,7 +1,7 @@
 //! The Kad node: UDP I/O, bootstrap, lookups for searches, sources and
 //! publishing, and answering other nodes (routing, a small index, firewall checks).
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::time::{Duration, Instant};
 
@@ -46,7 +46,25 @@ pub enum Cmd {
     Publish,
     Bootstrap(Vec<u8>),
     Save,
+    /// A node we asked for a TCP firewall check reached us (`OP_KAD_FWTCPCHECK_ACK`).
+    FwAck(Ipv4Addr),
+    /// Our TCP check of a requester finished.
+    FwChecked {
+        udp: SocketAddrV4,
+        ok: bool,
+    },
+    /// Ask a firewalled source's buddy to make the source connect to us.
+    Callback {
+        addr: SocketAddrV4,
+        buddy: [u8; 16],
+        file: Md4Hash,
+    },
 }
+
+/// Firewall checks eMule runs per recheck, and the successes needed to count as open.
+const FW_CHECKS: usize = 4;
+const FW_OPEN: usize = 2;
+const FW_RECHECK: Duration = Duration::from_secs(3600);
 
 enum Action {
     FindNode,
@@ -101,6 +119,12 @@ struct Node {
     published: HashMap<KadId, Instant>,
     publish_queue: VecDeque<(KadId, Action)>,
     seeds: Vec<Contact>,
+    /// Nodes asked to test our TCP port, and those that reached us.
+    fw_asked: HashMap<Ipv4Addr, Instant>,
+    fw_acks: HashSet<Ipv4Addr>,
+    fw_started: Option<Instant>,
+    /// TCP checks we are running for others.
+    fw_serving: usize,
 }
 
 fn load_identity(dir: &std::path::Path) -> (KadId, u32) {
@@ -149,6 +173,10 @@ pub async fn run(e: Engine, sock: UdpSocket, mut rx: mpsc::UnboundedReceiver<Cmd
         published: HashMap::new(),
         publish_queue: VecDeque::new(),
         seeds: Vec::new(),
+        fw_asked: HashMap::new(),
+        fw_acks: HashSet::new(),
+        fw_started: None,
+        fw_serving: 0,
     };
     let nodes = std::fs::read(dir.join("nodes.dat")).ok();
     let nodes = match nodes {
@@ -271,11 +299,40 @@ impl Node {
         self.send(to, contact, &KadMsg::HelloReq(h)).await;
     }
 
+    /// Open once enough nodes reached our TCP port; a High ID or a mapped port also
+    /// counts while the check runs.
     fn firewalled(&self) -> bool {
-        // shortcut: derived from the server ID and UPnP instead of Kad's own TCP firewall
-        // check (FIREWALLED2_REQ round-trips); implement those for Kad-only users.
+        if self.fw_acks.len() >= FW_OPEN {
+            return false;
+        }
         let st = self.e.state();
         !(st.server.as_ref().is_some_and(|s| s.high_id) || st.port_mapped == Some(true))
+    }
+
+    /// Asks a few nodes to connect to our TCP port (KADEMLIA2_FIREWALLED2_REQ).
+    async fn check_firewall(&mut self) {
+        self.fw_started = Some(Instant::now());
+        self.fw_asked.clear();
+        self.fw_acks.clear();
+        let probe = KadId(u128::from(util::random_u32()) << 96 | u128::from(util::random_u32()));
+        let picks: Vec<Contact> = self
+            .table
+            .closest(&probe, 50)
+            .into_iter()
+            .filter(|c| c.version >= 7)
+            .take(FW_CHECKS)
+            .collect();
+        let msg = KadMsg::Firewalled2Req {
+            tcp_port: self.e.tcp_port,
+            user_hash: KadId::from_md4(&self.e.user_hash),
+            // Crypt layer supported and requested.
+            options: 0b011,
+        };
+        for c in picks {
+            self.fw_asked.insert(c.ip, Instant::now());
+            self.send(SocketAddrV4::new(c.ip, c.udp_port), Some(&c), &msg)
+                .await;
+        }
     }
 
     async fn receive(&mut self, data: &[u8], from: SocketAddrV4) {
@@ -456,24 +513,29 @@ impl Node {
                     .await;
                 }
             }
-            KadMsg::Firewalled2Req { tcp_port, .. } => {
-                // Test the requester's TCP port and tell it the IP we see.
-                let addr = SocketAddrV4::new(*from.ip(), tcp_port);
-                let ok = tokio::time::timeout(
-                    Duration::from_secs(5),
-                    tokio::net::TcpStream::connect(addr),
-                )
-                .await
-                .is_ok_and(|r| r.is_ok());
-                if ok {
-                    self.send(
-                        from,
-                        known.as_ref(),
-                        &KadMsg::FirewalledRes { ip: *from.ip() },
-                    )
-                    .await;
+            KadMsg::Firewalled2Req {
+                tcp_port,
+                user_hash,
+                options,
+            } => {
+                // Test the requester's TCP port in the background; FwChecked answers.
+                if self.fw_serving < 8 {
+                    self.fw_serving += 1;
+                    let (e, addr) = (self.e.clone(), SocketAddrV4::new(*from.ip(), tcp_port));
+                    let crypt = (options & 1 != 0).then(|| user_hash.to_md4());
+                    tokio::spawn(async move {
+                        let ok = crate::peer::fw_check(e.clone(), addr, crypt).await;
+                        let _ = e.kad_tx.send(Cmd::FwChecked { udp: from, ok });
+                    });
                 }
             }
+            KadMsg::FirewalledRes { ip } => {
+                if self.fw_asked.contains_key(from.ip()) {
+                    tracing::debug!("Kad: {from} sees us as {ip}");
+                }
+            }
+            // Pre-0.49a nodes acknowledge the TCP check over UDP.
+            KadMsg::FirewalledAckRes => self.fw_ack(*from.ip()),
             _ => {}
         }
     }
@@ -579,9 +641,38 @@ impl Node {
                     let ty = kp::tag_u64(&tags, kt::SOURCETYPE).unwrap_or(0);
                     let ip = kp::tag_u64(&tags, kt::SOURCEIP).map(|v| Ipv4Addr::from(v as u32));
                     let port = kp::tag_u64(&tags, kt::SOURCEPORT).map(|v| v as u16);
-                    // Types 1 and 4 are directly reachable; firewalled ones (3, 5, 6)
-                    // need a buddy or a Kad callback.
-                    // shortcut: firewalled Kad sources are skipped; add buddy/callback support later.
+                    // Types 1 and 4 are directly reachable; 3 and 5 are firewalled behind
+                    // a buddy that relays our callback request.
+                    // shortcut: type 6 (direct UDP callback) is skipped.
+                    if let (true, Some(port)) = (ty == 3 || ty == 5, port) {
+                        let buddy_ip =
+                            kp::tag_u64(&tags, kt::SERVERIP).map(|v| msg::id_to_ip(v as u32));
+                        let buddy_port = kp::tag_u64(&tags, kt::SERVERPORT).map(|v| v as u16);
+                        let buddy_id = kp::tag_str(&tags, kt::BUDDYHASH)
+                            .and_then(|s| s.parse::<Md4Hash>().ok());
+                        let (Some(bip), Some(bport), Some(bid)) = (buddy_ip, buddy_port, buddy_id)
+                        else {
+                            continue;
+                        };
+                        let user = id.to_md4();
+                        // A stand-in low ID keys the source; the callback matches it by user hash.
+                        let key = 1 + u32::from_le_bytes(user.0[..4].try_into().expect("4"))
+                            % 0x00FF_FFFE;
+                        let src = msg::SourceAddr {
+                            client_id: key,
+                            port,
+                            user_hash: Some(user),
+                            crypt: kp::tag_u64(&tags, kt::ENCRYPTION).unwrap_or(0) as u8 & 0x07,
+                        };
+                        let fresh = self.e.add_source(&file, &src, None);
+                        self.e.set_buddy(
+                            &file,
+                            (key, port),
+                            (SocketAddrV4::new(bip, bport), bid.0),
+                        );
+                        n += usize::from(fresh);
+                        continue;
+                    }
                     if let (true, Some(ip), Some(port)) = (ty == 1 || ty == 4, ip, port) {
                         // A source's Kad answer ID is its user hash.
                         let src = msg::SourceAddr {
@@ -657,6 +748,29 @@ impl Node {
                 self.bootstrap().await;
             }
             Cmd::Save => self.save(),
+            Cmd::FwAck(ip) => self.fw_ack(ip),
+            Cmd::FwChecked { udp, ok } => {
+                self.fw_serving = self.fw_serving.saturating_sub(1);
+                if ok {
+                    let c = self.contact_at(udp);
+                    self.send(udp, c.as_ref(), &KadMsg::FirewalledRes { ip: *udp.ip() })
+                        .await;
+                }
+            }
+            Cmd::Callback { addr, buddy, file } => {
+                let mut w = Writer::new();
+                w.bytes(&buddy);
+                KadId::from_md4(&file).write(&mut w);
+                w.u16(self.e.tcp_port);
+                let p = Packet::new(
+                    openmule_proto::opcodes::proto::KADEMLIA,
+                    openmule_proto::opcodes::kad::CALLBACK_REQ,
+                    w.into_inner(),
+                );
+                // eMule sends these plain: the buddy's Kad version is unknown.
+                let _ = self.sock.send_to(&p.encode_udp(), addr).await;
+                tracing::debug!("Kad: asked buddy {addr} for a callback for {file}");
+            }
         }
     }
 
@@ -712,6 +826,16 @@ impl Node {
         }
     }
 
+    fn fw_ack(&mut self, ip: Ipv4Addr) {
+        if self.fw_asked.contains_key(&ip) && self.fw_acks.insert(ip) {
+            tracing::debug!(
+                "Kad: TCP firewall check passed via {ip} ({}/{FW_CHECKS})",
+                self.fw_acks.len()
+            );
+            self.update_status();
+        }
+    }
+
     async fn bootstrap(&mut self) {
         let mut targets: Vec<Contact> = self.table.closest(&self.me, 30);
         if targets.len() < 10 {
@@ -756,6 +880,7 @@ impl Node {
                 self.e
                     .log("info", format!("Kad connected ({alive} live contacts)"));
                 self.start(self.me, FIND_NODE, Action::FindNode);
+                self.fw_started = None; // check soon
             }
         }
     }
@@ -865,6 +990,13 @@ impl Node {
         }
         if n.is_multiple_of(10) {
             self.update_status();
+        }
+        // First check 10 s after connecting (the table needs live v7+ contacts), then hourly.
+        if self.table.alive() >= 3
+            && n.is_multiple_of(20)
+            && self.fw_started.is_none_or(|t| t.elapsed() > FW_RECHECK)
+        {
+            self.check_firewall().await;
         }
     }
 }

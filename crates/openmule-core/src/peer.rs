@@ -109,6 +109,35 @@ pub async fn connect(e: Engine, addr: SocketAddrV4, file: Option<Md4Hash>, crypt
     }
 }
 
+/// Answers a Kad TCP firewall check (FIREWALLED2_REQ): connect, exchange hellos and
+/// send `OP_KAD_FWTCPCHECK_ACK`, as eMule 0.49a+ expects. Returns whether it worked.
+pub async fn fw_check(e: Engine, addr: SocketAddrV4, crypt: Option<Md4Hash>) -> bool {
+    let res = async {
+        let s = timeout(Duration::from_secs(15), TcpStream::connect(addr)).await??;
+        let (mut rd, mut wr) =
+            timeout(Duration::from_secs(20), conn::connect(s, crypt.as_ref())).await??;
+        wr.send(&e.hello_info().packet(false)).await?;
+        loop {
+            let p = timeout(Duration::from_secs(30), rd.recv()).await??;
+            if (p.proto, p.opcode) == (proto::EDONKEY, op::HELLOANSWER) {
+                break;
+            }
+        }
+        wr.send(&Packet::new(
+            proto::EMULE,
+            emule::KAD_FWTCPCHECK_ACK,
+            Vec::new(),
+        ))
+        .await?;
+        // Give the ack time to leave before the socket closes.
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        io::Result::Ok(())
+    }
+    .await;
+    tracing::debug!("Kad firewall check of {addr}: {res:?}");
+    res.is_ok()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Dl {
     None,
@@ -226,6 +255,12 @@ impl Session {
             let cb = self.e.state().callbacks.remove(&self.peer.client_id);
             if let Some((file, _)) = cb {
                 self.src_id = self.peer.client_id;
+                self.dl_file = Some(file);
+            }
+            // A firewalled Kad source calling us back after a request through its buddy.
+            let cb = self.e.state().kad_callbacks.remove(&self.peer.user_hash);
+            if let Some((file, id, _)) = cb {
+                self.src_id = id;
                 self.dl_file = Some(file);
             }
         }
@@ -478,6 +513,9 @@ impl Session {
                     Vec::new(),
                 ))
                 .await?;
+            }
+            (proto::EMULE, emule::KAD_FWTCPCHECK_ACK) => {
+                let _ = self.e.kad_tx.send(crate::kad::Cmd::FwAck(*self.addr.ip()));
             }
             (proto::EMULE, emule::PUBLICIP_REQ) => {
                 // Tell the peer which address it connects from (eMule uses it behind NAT).

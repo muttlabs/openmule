@@ -50,6 +50,8 @@ pub struct Source {
     /// Parts the source has (`None` = complete file).
     pub parts: Option<Vec<bool>>,
     pub failures: u32,
+    /// Firewalled Kad source: its buddy's UDP address and buddy ID.
+    pub buddy: Option<(SocketAddrV4, [u8; 16])>,
 }
 
 impl Source {
@@ -66,6 +68,7 @@ impl Source {
             software: String::new(),
             parts: None,
             failures: 0,
+            buddy: None,
         }
     }
 }

@@ -322,6 +322,9 @@ pub struct State {
     pub sessions: HashMap<u64, SessionInfo>,
     /// Low-ID sources we asked the server to make call us: id -> file.
     pub callbacks: HashMap<u32, (Md4Hash, Instant)>,
+    /// Firewalled Kad sources asked to call us through their buddy:
+    /// user hash -> (file, source key ID).
+    pub kad_callbacks: HashMap<Md4Hash, (Md4Hash, u32, Instant)>,
     pub totals: Totals,
     pub ip_filter: IpFilter,
     pub log: VecDeque<LogEntry>,
@@ -466,6 +469,7 @@ impl Engine {
                 credits,
                 sessions: HashMap::new(),
                 callbacks: HashMap::new(),
+                kad_callbacks: HashMap::new(),
                 totals: Totals::default(),
                 ip_filter,
                 log: VecDeque::new(),
@@ -986,6 +990,23 @@ impl Engine {
         true
     }
 
+    /// Records the Kad buddy (UDP address, buddy ID) a firewalled source is reachable through.
+    pub(crate) fn set_buddy(
+        &self,
+        file: &Md4Hash,
+        key: (u32, u16),
+        buddy: (SocketAddrV4, [u8; 16]),
+    ) {
+        if let Some(s) = self
+            .state()
+            .downloads
+            .get_mut(file)
+            .and_then(|d| d.sources.get_mut(&key))
+        {
+            s.buddy = Some(buddy);
+        }
+    }
+
     pub fn downloads(&self) -> Vec<DownloadView> {
         let st = self.state();
         let mut v: Vec<_> = st.downloads.values().map(download_view).collect();
@@ -1350,11 +1371,17 @@ impl Engine {
             .and_then(|s| s.address.parse::<SocketAddrV4>().ok());
         st.callbacks
             .retain(|_, (_, t)| now.duration_since(*t) < Duration::from_secs(60));
+        st.kad_callbacks
+            .retain(|_, (_, _, t)| now.duration_since(*t) < Duration::from_secs(60));
+        // Reachable over TCP: needed for anyone to call us back.
+        let reachable = we_high || (st.kad.connected && !st.kad.firewalled);
+        let kad_up = st.kad.connected;
         let mut budget = max.saturating_sub(st.sessions.len());
         let connected: std::collections::HashSet<SocketAddrV4> =
             st.sessions.values().map(|s| s.addr).collect();
         let mut connect = Vec::new();
         let mut callbacks = Vec::new();
+        let mut kad_callbacks = Vec::new();
         for d in st.downloads.values_mut() {
             if d.status != Status::Downloading {
                 continue;
@@ -1362,6 +1389,16 @@ impl Engine {
             for s in d.sources.values_mut() {
                 if budget == 0 {
                     break;
+                }
+                // A callback that never came: retry later like a failed connect.
+                if s.state == SourceState::Connecting
+                    && msg::is_low_id(s.client_id)
+                    && s.next_try <= now
+                {
+                    s.state = SourceState::Failed;
+                    s.failures += 1;
+                    s.next_try = now + Duration::from_secs(60 * u64::from(s.failures.min(30)));
+                    continue;
                 }
                 if !matches!(
                     s.state,
@@ -1374,6 +1411,15 @@ impl Engine {
                     continue;
                 }
                 if msg::is_low_id(s.client_id) {
+                    if let (Some(b), Some(u)) = (s.buddy, s.user_hash) {
+                        if reachable && kad_up {
+                            kad_callbacks.push((b, u, d.hash, s.client_id));
+                            s.state = SourceState::Connecting;
+                            s.next_try = now + Duration::from_secs(60);
+                            budget -= 1;
+                        }
+                        continue;
+                    }
                     if we_high && s.server.is_some() && s.server == server_addr {
                         callbacks.push((s.client_id, d.hash));
                         s.state = SourceState::Connecting;
@@ -1397,7 +1443,13 @@ impl Engine {
         for (id, h) in &callbacks {
             st.callbacks.insert(*id, (*h, now));
         }
+        for (_, user, file, id) in &kad_callbacks {
+            st.kad_callbacks.insert(*user, (*file, *id, now));
+        }
         drop(st);
+        for ((addr, buddy), _, file, _) in kad_callbacks {
+            let _ = self.kad_tx.send(kad::Cmd::Callback { addr, buddy, file });
+        }
         for (id, _) in callbacks {
             let _ = self.server_tx.send(server::Cmd::Callback(id));
         }
