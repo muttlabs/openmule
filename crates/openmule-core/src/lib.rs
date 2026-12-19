@@ -960,7 +960,11 @@ impl Engine {
         if !msg::is_low_id(client_id) && st.ip_filter.lookup(msg::id_to_ip(client_id)).is_some() {
             return false;
         }
-        let Some(d) = st.downloads.get_mut(file) else {
+        let Some(d) = st
+            .downloads
+            .get_mut(file)
+            .filter(|d| !matches!(d.status, Status::Completing | Status::Complete))
+        else {
             return false;
         };
         if let Some(s) = d.sources.get_mut(&(client_id, port)) {
@@ -1430,7 +1434,11 @@ impl Engine {
         f: impl FnOnce(&mut Source),
     ) {
         let mut st = self.state();
-        let Some(d) = st.downloads.get_mut(file) else {
+        let Some(d) = st
+            .downloads
+            .get_mut(file)
+            .filter(|d| !matches!(d.status, Status::Completing | Status::Complete))
+        else {
             return;
         };
         let key = d.sources.keys().copied().find(|&(id, port)| {
