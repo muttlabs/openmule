@@ -30,6 +30,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use openmule_proto::aich::AichHash;
 use openmule_proto::link::Ed2kLink;
 use openmule_proto::msg::{self, FileEntry, HelloInfo, SearchQuery};
 use openmule_proto::opcodes::ft;
@@ -356,6 +357,10 @@ pub struct State {
     pub shared: HashMap<Md4Hash, SharedFile>,
     pub hashing: usize,
     pub known: Vec<KnownFile>,
+    /// AICH block hashes of shared files by master hash (from known2_64.met).
+    /// shortcut: all kept in memory (~110 KiB per shared GiB); load on demand
+    /// from the file if libraries in the terabytes become common.
+    pub aich_sets: HashMap<AichHash, std::sync::Arc<Vec<AichHash>>>,
     pub downloads: HashMap<Md4Hash, Download>,
     pub searches: HashMap<u32, Search>,
     pub next_search: u32,
@@ -526,6 +531,13 @@ impl Engine {
                 last_ping: None,
             })
             .collect();
+        let aich_sets = std::fs::read(cfg.data_dir.join("known2_64.met"))
+            .ok()
+            .and_then(|d| openmule_storage::known2_met::parse(&d).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(root, leaves)| (root, std::sync::Arc::new(leaves)))
+            .collect();
         let known = std::fs::read(cfg.data_dir.join("known.met"))
             .ok()
             .and_then(|d| openmule_storage::known_met::parse(&d).ok())
@@ -589,6 +601,7 @@ impl Engine {
                 shared: HashMap::new(),
                 hashing: 0,
                 known,
+                aich_sets,
                 downloads,
                 searches: HashMap::new(),
                 next_search: 1,
@@ -1038,6 +1051,14 @@ impl Engine {
                 {
                     d.set_hashset(f.part_hashes.clone());
                 }
+                // A link's AICH hash is trusted, as in eMule.
+                if let Some(a) = f.aich
+                    && let Some(d) = self.state().downloads.get_mut(&hash)
+                    && d.aich.is_none()
+                {
+                    d.aich = Some(a);
+                    d.dirty = true;
+                }
                 for (host, port) in &f.sources {
                     if let Ok(ip) = host.parse::<Ipv4Addr>() {
                         let id = msg::ip_to_id(ip);
@@ -1279,7 +1300,7 @@ impl Engine {
                     name: f.name.clone(),
                     size: f.size,
                     hash: f.hash,
-                    aich: None,
+                    aich: f.aich,
                     part_hashes: Vec::new(),
                     sources: Vec::new(),
                 })
@@ -1436,17 +1457,28 @@ impl Engine {
         .unwrap_or_default();
         let paths: std::collections::HashSet<PathBuf> = files.iter().cloned().collect();
         self.state().shared.retain(|_, f| paths.contains(&f.path));
+        // New files, and shared ones still without AICH (just completed downloads).
         let todo: Vec<PathBuf> = {
             let st = self.state();
-            let have: std::collections::HashSet<&PathBuf> =
-                st.shared.values().map(|f| &f.path).collect();
+            let have: std::collections::HashSet<&PathBuf> = st
+                .shared
+                .values()
+                .filter(|f| f.aich.is_some())
+                .map(|f| &f.path)
+                .collect();
             files.into_iter().filter(|p| !have.contains(p)).collect()
         };
         self.state().hashing = todo.len();
         for p in todo {
-            let mut known = std::mem::take(&mut self.state().known);
+            let (mut known, sets) = {
+                let mut st = self.state();
+                (
+                    std::mem::take(&mut st.known),
+                    st.aich_sets.keys().copied().collect(),
+                )
+            };
             let (res, known) = tokio::task::spawn_blocking(move || {
-                let r = library::share(&p, &mut known);
+                let r = library::share(&p, &mut known, &sets);
                 (r.map_err(|e| format!("{}: {e}", p.display())), known)
             })
             .await
@@ -1455,7 +1487,11 @@ impl Engine {
             st.known = known;
             st.hashing = st.hashing.saturating_sub(1);
             match res {
-                Ok(f) if f.size > 0 => {
+                Ok((f, leaves)) if f.size > 0 => {
+                    if let (Some(root), Some(leaves)) = (f.aich, leaves) {
+                        self.store_aich(&root, &leaves);
+                        st.aich_sets.insert(root, std::sync::Arc::new(leaves));
+                    }
                     st.shared.insert(f.hash, f);
                 }
                 Ok(_) => {}
@@ -1467,6 +1503,25 @@ impl Engine {
         self.emit(Event::Library { files: n });
         let _ = self.server_tx.send(server::Cmd::Offer);
         let _ = self.kad_tx.send(kad::Cmd::Publish);
+    }
+
+    /// Appends an AICH hash set to known2_64.met (eMule's append-only format).
+    fn store_aich(&self, root: &AichHash, leaves: &[AichHash]) {
+        use std::io::Write;
+        let path = self.cfg().data_dir.join("known2_64.met");
+        let res = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .and_then(|mut f| {
+                if f.metadata()?.len() == 0 {
+                    f.write_all(&openmule_storage::known2_met::header())?;
+                }
+                f.write_all(&openmule_storage::known2_met::entry(root, leaves))
+            });
+        if let Err(e) = res {
+            tracing::warn!("saving AICH hash set: {e}");
+        }
     }
 
     pub fn save_known(&self) {
@@ -1954,6 +2009,8 @@ impl Engine {
                     requests: 0,
                     accepted: 0,
                     priority: Priority::Auto,
+                    // Filled in by the rescan below, which builds the AICH set.
+                    aich: None,
                 };
                 st.shared.insert(*hash, file);
                 drop(st);

@@ -9,6 +9,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use openmule_proto::aich::{self, AichHash};
 use openmule_proto::hash::{hash_from_parts, part_hash_count};
 use openmule_proto::opcodes::ft;
 use openmule_proto::tag::{Tag, TagName, TagValue};
@@ -132,7 +133,18 @@ pub struct Download {
     pub preview: bool,
     /// Category name ("" = none).
     pub category: String,
+    /// Trusted AICH master hash (from the link, or agreed on by many sources).
+    pub aich: Option<AichHash>,
+    /// Master hashes sources reported, by IP, until one is trusted.
+    pub aich_votes: HashMap<std::net::Ipv4Addr, AichHash>,
+    /// Corrupt parts to repair with AICH recovery data; `true` = asked.
+    pub aich_pending: std::collections::BTreeMap<u64, bool>,
 }
+
+/// eMule trusts a source-reported AICH hash once this many IPs report one…
+const AICH_MIN_VOTES: usize = 10;
+/// …and at least this share of them agree.
+const AICH_MIN_PERCENT: usize = 92;
 
 impl Download {
     pub fn part_count(&self) -> u64 {
@@ -196,13 +208,35 @@ impl Download {
             .collect()
     }
 
+    /// A source told us the file's AICH master hash; returns true when that
+    /// makes a hash trusted.
+    pub fn aich_vote(&mut self, ip: std::net::Ipv4Addr, h: AichHash) -> bool {
+        if self.aich.is_some() {
+            return false;
+        }
+        self.aich_votes.insert(ip, h);
+        let n = self.aich_votes.len();
+        let agree = self.aich_votes.values().filter(|&&v| v == h).count();
+        if n >= AICH_MIN_VOTES && agree * 100 >= n * AICH_MIN_PERCENT {
+            self.aich = Some(h);
+            self.dirty = true;
+            return true;
+        }
+        false
+    }
+
     /// Records a part check's result; a corrupt part is missing again.
     pub fn verified(&mut self, i: u64, good: bool) {
         self.verifying.retain(|&x| x != i);
-        if !good {
+        if good {
+            self.aich_pending.remove(&i);
+        } else {
             self.gaps.add(self.part_range(i));
             self.corrupted_parts += 1;
             self.dirty = true;
+            if self.aich.is_some() {
+                self.aich_pending.entry(i).or_insert(false);
+            }
         }
     }
 
@@ -342,6 +376,9 @@ impl Download {
             Tag::id(ft::DLPRIORITY, TagValue::U8(self.priority.to_met())),
         ];
         let mut tags = tags;
+        if let Some(a) = self.aich {
+            tags.push(Tag::id(ft::AICH_HASH, TagValue::Str(a.to_string())));
+        }
         if !self.category.is_empty() {
             tags.push(Tag::new(
                 TagName::Str(CATEGORY_TAG.into()),
@@ -422,6 +459,9 @@ impl Download {
             d.status = Status::Paused;
         }
         let tag = |id| met.tags.iter().find(|t| t.id_of() == Some(id));
+        d.aich = tag(ft::AICH_HASH)
+            .and_then(Tag::as_str)
+            .and_then(|s| s.parse().ok());
         d.category = met
             .tags
             .iter()
@@ -468,6 +508,9 @@ impl Download {
             priority: Priority::Auto,
             preview: false,
             category: String::new(),
+            aich: None,
+            aich_votes: HashMap::new(),
+            aich_pending: Default::default(),
         }
     }
 }
@@ -522,6 +565,29 @@ pub fn write_block(path: &Path, start: u64, data: &[u8]) -> std::io::Result<()> 
 }
 
 /// Whether `range` of the file at `path` hashes to `expected` (blocking I/O).
+/// Hashes each AICH block of a part on disk against `blocks` (from recovery
+/// data) and returns the ranges that are intact.
+pub fn good_blocks(
+    path: &Path,
+    part: Range<u64>,
+    blocks: &[AichHash],
+) -> std::io::Result<Vec<Range<u64>>> {
+    let mut f = File::open(path)?;
+    f.seek(SeekFrom::Start(part.start))?;
+    let mut buf = vec![0; (part.end - part.start) as usize];
+    f.read_exact(&mut buf)?;
+    Ok(buf
+        .chunks(EMBLOCKSIZE as usize)
+        .zip(blocks)
+        .enumerate()
+        .filter(|(_, (data, h))| aich::block_hash(data) == **h)
+        .map(|(i, _)| {
+            let s = part.start + i as u64 * EMBLOCKSIZE;
+            s..(s + EMBLOCKSIZE).min(part.end)
+        })
+        .collect())
+}
+
 pub fn check_part(path: &Path, range: Range<u64>, expected: Md4Hash) -> std::io::Result<bool> {
     let mut f = File::open(path)?;
     f.seek(SeekFrom::Start(range.start))?;

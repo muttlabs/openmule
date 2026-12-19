@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
+use openmule_proto::aich::AichHash;
 use openmule_proto::opcodes::ft;
 use openmule_proto::tag::{Tag, TagValue};
 use openmule_proto::{Md4Hash, hash};
@@ -26,6 +27,16 @@ pub struct SharedFile {
     pub accepted: u32,
     /// Upload priority (persisted in known.met).
     pub priority: Priority,
+    /// AICH master hash; the block hashes live in the engine (known2_64.met).
+    #[serde(serialize_with = "ser_aich")]
+    pub aich: Option<AichHash>,
+}
+
+fn ser_aich<S: serde::Serializer>(a: &Option<AichHash>, s: S) -> Result<S::Ok, S::Error> {
+    match a {
+        Some(h) => s.serialize_str(&h.to_string()),
+        None => s.serialize_none(),
+    }
 }
 
 fn mtime(p: &Path) -> u32 {
@@ -66,8 +77,13 @@ pub fn list_files(dirs: &[PathBuf], exclude: &Path) -> Vec<PathBuf> {
 }
 
 /// Builds the shared file entry for `path`, reusing `known` hashes when the
-/// name, size and modification time match; hashes the file otherwise (slow).
-pub fn share(path: &Path, known: &mut Vec<KnownFile>) -> std::io::Result<SharedFile> {
+/// name, size and modification time match and its AICH set is in `aich_sets`;
+/// hashes the file otherwise (slow). A fresh AICH set is returned to store.
+pub fn share(
+    path: &Path,
+    known: &mut Vec<KnownFile>,
+    aich_sets: &std::collections::HashSet<AichHash>,
+) -> std::io::Result<(SharedFile, Option<Vec<AichHash>>)> {
     let meta = std::fs::metadata(path)?;
     let name = path
         .file_name()
@@ -75,51 +91,91 @@ pub fn share(path: &Path, known: &mut Vec<KnownFile>) -> std::io::Result<SharedF
         .unwrap_or_default();
     let size = meta.len();
     let mt = mtime(path);
-    if let Some(k) = known
+    let found = known
         .iter()
-        .find(|k| k.mtime == mt && k.size() == Some(size) && k.name() == Some(&name))
+        .position(|k| k.mtime == mt && k.size() == Some(size) && k.name() == Some(&name));
+    if let Some(k) = found.map(|i| &known[i])
+        && let Some(aich) = known_aich(k).filter(|a| aich_sets.contains(a))
     {
-        return Ok(SharedFile {
-            hash: k.hash,
+        return Ok((
+            SharedFile {
+                hash: k.hash,
+                path: path.to_owned(),
+                name,
+                size,
+                part_hashes: k.part_hashes.clone(),
+                uploaded: k.all_time_uploaded(),
+                requests: 0,
+                accepted: 0,
+                priority: k
+                    .tags
+                    .iter()
+                    .find(|t| t.id_of() == Some(ft::ULPRIORITY))
+                    .and_then(Tag::as_u64)
+                    .map_or(Priority::Auto, Priority::from_met),
+                aich: Some(aich),
+            },
+            None,
+        ));
+    }
+    let (h, aich, leaves) = hash::hash_reader_aich(std::fs::File::open(path)?)?;
+    // A known entry without AICH (eMule before 0.44, or our own older runs)
+    // keeps its statistics and settings; it just gains the AICH tag.
+    let entry = match found {
+        Some(i) if known[i].hash == h.file => &mut known[i],
+        _ => {
+            let size_tag = if size > u64::from(u32::MAX) {
+                TagValue::U64(size)
+            } else {
+                TagValue::U32(size as u32)
+            };
+            known.push(KnownFile {
+                mtime: mt,
+                hash: h.file,
+                part_hashes: h.parts.clone(),
+                tags: vec![
+                    Tag::id(ft::FILENAME, TagValue::Str(name.clone())),
+                    Tag::id(ft::FILESIZE, size_tag),
+                ],
+            });
+            known.last_mut().expect("just pushed")
+        }
+    };
+    entry.tags.retain(|t| t.id_of() != Some(ft::AICH_HASH));
+    entry
+        .tags
+        .push(Tag::id(ft::AICH_HASH, TagValue::Str(aich.to_string())));
+    let (uploaded, priority) = (
+        entry.all_time_uploaded(),
+        entry
+            .tags
+            .iter()
+            .find(|t| t.id_of() == Some(ft::ULPRIORITY))
+            .and_then(Tag::as_u64)
+            .map_or(Priority::Auto, Priority::from_met),
+    );
+    Ok((
+        SharedFile {
+            hash: h.file,
             path: path.to_owned(),
             name,
             size,
-            part_hashes: k.part_hashes.clone(),
-            uploaded: k.all_time_uploaded(),
+            part_hashes: h.parts,
+            uploaded,
             requests: 0,
             accepted: 0,
-            priority: k
-                .tags
-                .iter()
-                .find(|t| t.id_of() == Some(ft::ULPRIORITY))
-                .and_then(Tag::as_u64)
-                .map_or(Priority::Auto, Priority::from_met),
-        });
-    }
-    let h = hash::hash_reader(std::fs::File::open(path)?)?;
-    let size_tag = if size > u64::from(u32::MAX) {
-        TagValue::U64(size)
-    } else {
-        TagValue::U32(size as u32)
-    };
-    known.push(KnownFile {
-        mtime: mt,
-        hash: h.file,
-        part_hashes: h.parts.clone(),
-        tags: vec![
-            Tag::id(ft::FILENAME, TagValue::Str(name.clone())),
-            Tag::id(ft::FILESIZE, size_tag),
-        ],
-    });
-    Ok(SharedFile {
-        hash: h.file,
-        path: path.to_owned(),
-        name,
-        size,
-        part_hashes: h.parts,
-        uploaded: 0,
-        requests: 0,
-        accepted: 0,
-        priority: Priority::Auto,
-    })
+            priority,
+            aich: Some(aich),
+        },
+        Some(leaves),
+    ))
+}
+
+/// The AICH master hash a known.met entry carries (base32 string tag).
+fn known_aich(k: &KnownFile) -> Option<AichHash> {
+    k.tags
+        .iter()
+        .find(|t| t.id_of() == Some(ft::AICH_HASH))
+        .and_then(Tag::as_str)
+        .and_then(|s| s.parse().ok())
 }

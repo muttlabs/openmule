@@ -125,6 +125,33 @@ pub fn hash_reader(mut r: impl std::io::Read) -> std::io::Result<FileHashes> {
     }
 }
 
+/// Like [`hash_reader`], also building the AICH tree: `(md4, root, block hashes)`.
+pub fn hash_reader_aich(
+    mut r: impl std::io::Read,
+) -> std::io::Result<(
+    FileHashes,
+    crate::aich::AichHash,
+    Vec<crate::aich::AichHash>,
+)> {
+    let mut h = Ed2kHasher::new();
+    let mut a = crate::aich::AichHasher::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        match r.read(&mut buf) {
+            Ok(0) => {
+                let (root, leaves) = a.finish_with_leaves();
+                return Ok((h.finish(), root, leaves));
+            }
+            Ok(n) => {
+                h.update(&buf[..n]);
+                a.update(&buf[..n]);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

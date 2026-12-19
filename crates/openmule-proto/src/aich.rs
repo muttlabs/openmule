@@ -141,12 +141,174 @@ impl AichHasher {
 
     /// Returns the root ("master") hash. An empty input yields SHA-1 of nothing;
     /// eMule never computes AICH for empty files, so callers should not either.
-    pub fn finish(mut self) -> AichHash {
+    pub fn finish(self) -> AichHash {
+        self.finish_with_leaves().0
+    }
+
+    /// The root and every block hash: what recovery answers are built from.
+    pub fn finish_with_leaves(mut self) -> (AichHash, Vec<AichHash>) {
         if self.in_block > 0 || self.leaves.is_empty() {
             self.close_block();
         }
-        node_hash(self.size.max(1), true, &mut self.leaves.iter())
+        let root = node_hash(self.size.max(1), true, &mut self.leaves.iter());
+        (root, self.leaves)
     }
+}
+
+/// Leaf (block) hashes per full part: ceil(PARTSIZE / EMBLOCKSIZE).
+const BLOCKS_PER_PART: u64 = PARTSIZE.div_ceil(EMBLOCKSIZE);
+
+/// Files above eMule's old 4 GB limit use 32-bit hash identifiers.
+const OLD_MAX_FILE_SIZE: u64 = 4_290_048_000;
+
+fn leaf_index(offset: u64) -> usize {
+    (offset / PARTSIZE * BLOCKS_PER_PART + offset % PARTSIZE / EMBLOCKSIZE) as usize
+}
+
+/// Child nodes of the node at `start..start+size`: `(start, size, is_left)`.
+fn children(start: u64, size: u64, is_left: bool) -> [(u64, u64, bool); 2] {
+    let base = if size > PARTSIZE {
+        PARTSIZE
+    } else {
+        EMBLOCKSIZE
+    };
+    let left = (size.div_ceil(base) + u64::from(is_left)) / 2 * base;
+    [(start, left, true), (start + left, size - left, false)]
+}
+
+/// Number of blocks in part `part` of a `size`-byte file (0 if out of range).
+pub fn part_blocks(size: u64, part: u64) -> usize {
+    let start = part * PARTSIZE;
+    if start >= size {
+        return 0;
+    }
+    (size - start).min(PARTSIZE).div_ceil(EMBLOCKSIZE) as usize
+}
+
+/// Recovery data for one part (the body of `OP_AICHANSWER` after hash, part
+/// and master hash): the sibling hashes on the path from the root to the part,
+/// then the part's block hashes, each with its tree identifier. `leaves` are
+/// all block hashes of the file. Mirrors eMule's `CreatePartRecoveryData`.
+pub fn recovery_data(size: u64, leaves: &[AichHash], part: u64) -> Option<Vec<u8>> {
+    let target = part * PARTSIZE..(part * PARTSIZE + PARTSIZE).min(size);
+    if target.start >= size || size <= EMBLOCKSIZE || leaves.len() != leaf_index(size - 1) + 1 {
+        return None;
+    }
+    let wide = size > OLD_MAX_FILE_SIZE;
+    let mut out: Vec<(u32, AichHash)> = Vec::new();
+    let hash_of = |start: u64, size: u64, left: bool| {
+        node_hash(size, left, &mut leaves[leaf_index(start)..].iter())
+    };
+    // Walk down to the part, writing each sibling first (eMule's order).
+    let (mut start, mut len, mut left, mut ident) = (0, size, true, 1u32);
+    while start != target.start || len != target.end - target.start {
+        let [l, r] = children(start, len, left);
+        let (go, other, go_bit, other_bit) = if target.start < l.0 + l.1 {
+            (l, r, 1, 0)
+        } else {
+            (r, l, 0, 1)
+        };
+        out.push((ident << 1 | other_bit, hash_of(other.0, other.1, other.2)));
+        (start, len, left, ident) = (go.0, go.1, go.2, ident << 1 | go_bit);
+    }
+    // Then every block of the part, left to right.
+    fn blocks(
+        start: u64,
+        size: u64,
+        left: bool,
+        ident: u32,
+        leaves: &[AichHash],
+        out: &mut Vec<(u32, AichHash)>,
+    ) {
+        if size <= EMBLOCKSIZE {
+            out.push((ident, leaves[leaf_index(start)]));
+            return;
+        }
+        for (s, n, l) in children(start, size, left) {
+            blocks(s, n, l, ident << 1 | u32::from(l), leaves, out);
+        }
+    }
+    blocks(start, len, left, ident, leaves, &mut out);
+    let mut w = crate::io::Writer::new();
+    if wide {
+        w.u16(0);
+    }
+    w.u16(out.len() as u16);
+    for (id, h) in &out {
+        if wide {
+            w.u32(*id);
+        } else {
+            w.u16(*id as u16);
+        }
+        w.bytes(&h.0);
+    }
+    if !wide {
+        w.u16(0);
+    }
+    Some(w.into_inner())
+}
+
+/// Checks recovery data for `part` against the trusted `root` and returns
+/// the part's block hashes in order, or `None` if anything does not add up.
+pub fn read_recovery(size: u64, root: &AichHash, part: u64, data: &[u8]) -> Option<Vec<AichHash>> {
+    let target = part * PARTSIZE..(part * PARTSIZE + PARTSIZE).min(size);
+    if target.start >= size {
+        return None;
+    }
+    let mut r = crate::io::Reader::new(data);
+    let mut map = std::collections::HashMap::new();
+    let mut n = r.u16().ok()?;
+    let wide = n == 0;
+    if wide {
+        n = r.u16().ok()?;
+    }
+    for _ in 0..n {
+        let id = if wide {
+            r.u32().ok()?
+        } else {
+            u32::from(r.u16().ok()?)
+        };
+        let h = AichHash(r.array().ok()?);
+        if id <= 1 || map.insert(id, h).is_some() {
+            return None; // the master hash is never taken from a peer
+        }
+    }
+    // Recompute the root: nodes off the path come from the data, the part's
+    // blocks too, and everything on the path is hashed from its children.
+    fn hash(
+        start: u64,
+        size: u64,
+        left: bool,
+        ident: u32,
+        target: &std::ops::Range<u64>,
+        map: &std::collections::HashMap<u32, AichHash>,
+        found: &mut Vec<AichHash>,
+    ) -> Option<AichHash> {
+        let end = start + size;
+        let inside = target.start <= start && end <= target.end;
+        if end <= target.start || start >= target.end || (inside && size <= EMBLOCKSIZE) {
+            let h = map.get(&ident).copied()?;
+            if inside {
+                found.push(h);
+            }
+            return Some(h);
+        }
+        if size <= EMBLOCKSIZE || ident >= 1 << 30 {
+            return None;
+        }
+        let [l, r] = children(start, size, left);
+        let lh = hash(l.0, l.1, true, ident << 1 | 1, target, map, found)?;
+        let rh = hash(r.0, r.1, false, ident << 1, target, map, found)?;
+        Some(sha1_pair(&lh, &rh))
+    }
+    let mut found = Vec::new();
+    let got = hash(0, size, true, 1, &target, &map, &mut found)?;
+    (got == *root && found.len() == part_blocks(size, part)).then_some(found)
+}
+
+/// SHA-1 of one block, to compare with recovered block hashes.
+pub fn block_hash(data: &[u8]) -> AichHash {
+    AichHash(Sha1::digest(data).into())
 }
 
 #[cfg(test)]
@@ -211,6 +373,32 @@ mod tests {
         h.update(&data);
         // Part 1 closes 52 full blocks + 1 short one; the 10-byte tail is still open.
         assert_eq!(h.leaves().len(), 53);
+    }
+
+    #[test]
+    fn recovery_data_roundtrip() {
+        let size = 3 * PARTSIZE + 4 * EMBLOCKSIZE + 99;
+        let data: Vec<u8> = (0..size).map(|i| (i * 7 % 253) as u8).collect();
+        let mut h = AichHasher::new();
+        h.update(&data);
+        let (root, leaves_all) = h.finish_with_leaves();
+        for part in 0..4 {
+            let rec = recovery_data(size, &leaves_all, part).unwrap();
+            let blocks = read_recovery(size, &root, part, &rec).unwrap();
+            let first = leaf_index(part * PARTSIZE);
+            assert_eq!(
+                blocks,
+                leaves_all[first..first + blocks.len()],
+                "part {part}"
+            );
+            // A wrong root or a flipped hash is refused.
+            assert!(read_recovery(size, &sha1(b"x"), part, &rec).is_none());
+            let mut bad = rec.clone();
+            let last = bad.len() - 3;
+            bad[last] ^= 1;
+            assert!(read_recovery(size, &root, part, &bad).is_none());
+        }
+        assert!(recovery_data(size, &leaves_all, 4).is_none());
     }
 
     #[test]

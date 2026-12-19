@@ -111,3 +111,53 @@ async fn download_between_two_engines() {
     bob.shutdown().await;
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// Alice serves one bad block; Bob's part check fails and AICH recovery data
+/// from Alice pins the damage to that block, so only it is fetched again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn aich_repairs_a_corrupt_part() {
+    use openmule_proto::EMBLOCKSIZE;
+    let root: PathBuf = std::env::temp_dir().join(format!("openmule-aich-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let (ca, cb) = (config(&root, "alice"), config(&root, "bob"));
+    std::fs::create_dir_all(&ca.shared_dirs[0]).unwrap();
+    let data = pseudo_random(PARTSIZE as usize + 50_000);
+    let path = ca.shared_dirs[0].join("sample.bin");
+    std::fs::write(&path, &data).unwrap();
+    let expected = hash::hash_reader(&data[..]).unwrap().file;
+
+    let alice = Engine::start(ca).await.unwrap();
+    let bob = Engine::start(cb.clone()).await.unwrap();
+    wait_for("alice to hash", 60, || alice.library().len() == 1).await;
+    let link = alice.library()[0].link.clone();
+    assert!(
+        link.contains("|h="),
+        "the link carries the AICH hash: {link}"
+    );
+    // Damage one byte in block 5 after hashing: Alice now serves it wrong.
+    let bad = 5 * EMBLOCKSIZE as usize + 10;
+    let mut broken = data.clone();
+    broken[bad] ^= 0xFF;
+    std::fs::write(&path, &broken).unwrap();
+    bob.add_link(&format!("{link}|sources,127.0.0.1:{}|/", alice.tcp_port))
+        .await
+        .unwrap();
+    let repaired = |e: &Engine| {
+        e.logs()
+            .iter()
+            .any(|l| format!("{l:?}").contains("AICH repaired part 0: 52 of 53"))
+    };
+    wait_for("AICH repair", 120, || repaired(&bob)).await;
+    std::fs::write(&path, &data).unwrap();
+    wait_for("download", 120, || {
+        bob.downloads()
+            .first()
+            .is_some_and(|d| d.status == Status::Complete)
+    })
+    .await;
+    let got = std::fs::read(cb.incoming_dir.join("sample.bin")).unwrap();
+    assert_eq!(hash::hash_reader(&got[..]).unwrap().file, expected);
+    alice.shutdown().await;
+    bob.shutdown().await;
+    let _ = std::fs::remove_dir_all(&root);
+}

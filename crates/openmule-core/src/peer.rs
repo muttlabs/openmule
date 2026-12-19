@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use crate::sui;
+use openmule_proto::aich::{self, AichHash};
 use openmule_proto::io::Reader;
 use openmule_proto::msg::{self, PeerHello, RequestParts, SendingPart};
 use openmule_proto::opcodes::{client as op, emule, proto};
@@ -208,6 +209,10 @@ struct Session {
     sui_recv: u32,
     sui_want: u8,
     peer_key: Vec<u8>,
+    /// The AICH master hash the peer has for `dl_file`, and the part whose
+    /// recovery data we asked it for.
+    peer_aich: Option<AichHash>,
+    aich_req: Option<(Md4Hash, u64)>,
 }
 
 impl Session {
@@ -236,6 +241,8 @@ impl Session {
             sui_recv: 0,
             sui_want: 0,
             peer_key: Vec::new(),
+            peer_aich: None,
+            aich_req: None,
         }
     }
 
@@ -836,6 +843,89 @@ impl Session {
             }
             // ----- we download from the peer
             (proto::EDONKEY, op::REQFILENAMEANSWER) => {}
+            (proto::EMULE, emule::AICHFILEHASHREQ) => {
+                let h = read_hash(&p.payload)?;
+                let aich = self.e.state().shared.get(&h).and_then(|f| f.aich);
+                if let Some(a) = aich {
+                    wr.send(&msg::hash_packet(
+                        proto::EMULE,
+                        emule::AICHFILEHASHANS,
+                        &h,
+                        &a.0,
+                    ))
+                    .await?;
+                }
+            }
+            (proto::EMULE, emule::AICHFILEHASHANS) => {
+                let mut r = Reader::new(&p.payload);
+                let h = Md4Hash(r.array().map_err(invalid)?);
+                let a = AichHash(r.array().map_err(invalid)?);
+                if self.dl_file == Some(h) {
+                    self.peer_aich = Some(a);
+                    let trusted = self
+                        .e
+                        .state()
+                        .downloads
+                        .get_mut(&h)
+                        .is_some_and(|d| d.aich_vote(*self.addr.ip(), a));
+                    if trusted {
+                        tracing::debug!("AICH master hash of {h} trusted: {a}");
+                    }
+                    self.maybe_ask_aich(wr).await?;
+                }
+            }
+            (proto::EMULE, emule::AICHREQUEST) if p.payload.len() == 16 + 2 + 20 => {
+                let mut r = Reader::new(&p.payload);
+                let h = Md4Hash(r.array().map_err(invalid)?);
+                let part = r.u16().map_err(invalid)?;
+                let root = AichHash(r.array().map_err(invalid)?);
+                let data = {
+                    let st = self.e.state();
+                    st.shared
+                        .get(&h)
+                        .filter(|f| f.aich == Some(root))
+                        .and_then(|f| Some((f.size, st.aich_sets.get(&root)?.clone())))
+                };
+                // Built off the lock: a big file's tree takes a moment to walk.
+                let rec = match data {
+                    Some((size, leaves)) => tokio::task::spawn_blocking(move || {
+                        aich::recovery_data(size, &leaves, part.into())
+                    })
+                    .await
+                    .map_err(io::Error::other)?,
+                    None => None,
+                };
+                let mut extra = Vec::new();
+                if let Some(rec) = rec {
+                    extra.extend_from_slice(&part.to_le_bytes());
+                    extra.extend_from_slice(&root.0);
+                    extra.extend(rec);
+                }
+                wr.send(&msg::hash_packet(
+                    proto::EMULE,
+                    emule::AICHANSWER,
+                    &h,
+                    &extra,
+                ))
+                .await?;
+            }
+            (proto::EMULE, emule::AICHANSWER) => {
+                let Some((f, part)) = self.aich_req.take() else {
+                    return Ok(());
+                };
+                let mut r = Reader::new(&p.payload);
+                let h = Md4Hash(r.array().map_err(invalid)?);
+                let answered = r.remaining() > 22
+                    && r.u16().map_err(invalid)? == part as u16
+                    && h == f
+                    && Some(AichHash(r.array().map_err(invalid)?))
+                        == self.e.state().downloads.get(&f).and_then(|d| d.aich);
+                if answered {
+                    self.aich_recover(f, part, r.rest()).await?;
+                } else {
+                    self.release_aich(&f, part, false);
+                }
+            }
             (proto::EDONKEY, op::FILEREQANSNOFIL) => {
                 if self.dl_file == Some(read_hash(&p.payload)?) {
                     let (file, addr, id) = (self.dl_file.take(), self.addr, self.src_id);
@@ -998,7 +1088,135 @@ impl Session {
         ))
         .await?;
         wr.send(&msg::hash_packet(proto::EDONKEY, op::SETREQFILEID, &f, &[]))
-            .await
+            .await?;
+        self.peer_aich = None;
+        if self.peer.supports_aich() {
+            wr.send(&msg::hash_packet(
+                proto::EMULE,
+                emule::AICHFILEHASHREQ,
+                &f,
+                &[],
+            ))
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// Asks a peer that has the whole file, under the trusted AICH hash, for
+    /// the recovery data of one of our corrupt parts.
+    async fn maybe_ask_aich(&mut self, wr: &mut ConnWriter) -> io::Result<()> {
+        let Some(f) = self.dl_file else { return Ok(()) };
+        if self.aich_req.is_some() || self.avail.as_ref().is_some_and(|a| a.contains(&false)) {
+            return Ok(());
+        }
+        let ask = {
+            let mut st = self.e.state();
+            let Some(d) = st.downloads.get_mut(&f) else {
+                return Ok(());
+            };
+            match (d.aich, self.peer_aich) {
+                (Some(root), Some(theirs)) if root == theirs => d
+                    .aich_pending
+                    .iter_mut()
+                    .find(|(_, asked)| !**asked)
+                    .map(|(&part, asked)| {
+                        *asked = true;
+                        (part, root)
+                    }),
+                _ => None,
+            }
+        };
+        if let Some((part, root)) = ask {
+            self.aich_req = Some((f, part));
+            let mut extra = (part as u16).to_le_bytes().to_vec();
+            extra.extend_from_slice(&root.0);
+            wr.send(&msg::hash_packet(
+                proto::EMULE,
+                emule::AICHREQUEST,
+                &f,
+                &extra,
+            ))
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// Applies verified recovery data: keeps the intact blocks of a corrupt
+    /// part, so only the damaged ones are downloaded again.
+    async fn aich_recover(&mut self, f: Md4Hash, part: u64, data: &[u8]) -> io::Result<()> {
+        let job = {
+            let st = self.e.state();
+            st.downloads.get(&f).and_then(|d| {
+                let blocks = aich::read_recovery(d.size, d.aich.as_ref()?, part, data)?;
+                Some((
+                    d.data_path.clone(),
+                    d.part_range(part),
+                    blocks,
+                    d.expected_hash(part),
+                ))
+            })
+        };
+        let Some((path, range, blocks, md4)) = job else {
+            self.release_aich(&f, part, false);
+            tracing::debug!(
+                "{}: AICH recovery data for part {part} did not verify",
+                self.addr
+            );
+            return Ok(());
+        };
+        let (r, n) = (range.clone(), blocks.len());
+        let good =
+            tokio::task::spawn_blocking(move || crate::download::good_blocks(&path, r, &blocks))
+                .await
+                .map_err(io::Error::other)??;
+        let complete = {
+            let mut st = self.e.state();
+            let Some(d) = st.downloads.get_mut(&f) else {
+                return Ok(());
+            };
+            d.aich_pending.remove(&part);
+            let mut complete = false;
+            for b in &good {
+                if !d.fill(b.start, b.end).is_empty() {
+                    complete = true;
+                    d.verifying.push(part);
+                }
+            }
+            complete
+        };
+        self.e.log(
+            "info",
+            format!(
+                "AICH repaired part {part}: {} of {n} blocks were intact",
+                good.len()
+            ),
+        );
+        if complete && let (Some(h), Some(path)) = (md4, self.data_path(&f)) {
+            let ok =
+                tokio::task::spawn_blocking(move || crate::download::check_part(&path, range, h))
+                    .await
+                    .map_err(io::Error::other)??;
+            if let Some(d) = self.e.state().downloads.get_mut(&f) {
+                d.verified(part, ok);
+            }
+            if ok {
+                self.finish_file(f);
+            }
+        }
+        Ok(())
+    }
+
+    fn data_path(&self, f: &Md4Hash) -> Option<PathBuf> {
+        self.e.state().downloads.get(f).map(|d| d.data_path.clone())
+    }
+
+    /// A recovery request ended without data: another source may try.
+    fn release_aich(&mut self, f: &Md4Hash, part: u64, keep: bool) {
+        if let Some(d) = self.e.state().downloads.get_mut(f)
+            && let Some(asked) = d.aich_pending.get_mut(&part)
+        {
+            *asked = keep;
+        }
     }
 
     async fn maybe_ask_sources(&mut self, wr: &mut ConnWriter, hash: &Md4Hash) -> io::Result<()> {
@@ -1161,6 +1379,9 @@ impl Session {
                 }
                 if let Some(d) = self.e.state().downloads.get_mut(&part.hash) {
                     d.verified(i, good);
+                }
+                if !good {
+                    self.maybe_ask_aich(wr).await?;
                 }
             }
         }

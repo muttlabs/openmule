@@ -6,6 +6,7 @@
 
 pub mod credits;
 pub mod ipfilter;
+pub mod known2_met;
 pub mod known_met;
 pub mod part_met;
 pub mod server_met;
