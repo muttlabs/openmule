@@ -333,6 +333,12 @@ pub struct State {
     pub port_mapped: Option<bool>,
     /// Our public IP as Kad nodes report it.
     pub kad_ip: Option<Ipv4Addr>,
+    /// A firewalled node we offered to be a buddy for: (IP, user hash, when).
+    pub buddy_pending: Option<(Ipv4Addr, Md4Hash, Instant)>,
+    /// The session with the firewalled node we are the buddy of.
+    pub buddy_serving: Option<u64>,
+    /// Our own buddy's Kad UDP address, while we are firewalled and have one.
+    pub buddy: Option<SocketAddrV4>,
 }
 
 impl State {
@@ -493,6 +499,9 @@ impl Engine {
                 log: VecDeque::new(),
                 kad: kad::KadStatus::default(),
                 kad_ip: None,
+                buddy_pending: None,
+                buddy_serving: None,
+                buddy: None,
                 port_mapped: None,
             }),
             events,
@@ -567,6 +576,17 @@ impl Engine {
     }
 
     /// What we tell peers and servers about ourselves.
+    /// Opens a plain connection to a peer (callbacks: the peer then asks us for files).
+    pub(crate) fn connect_to(&self, addr: SocketAddrV4) {
+        tokio::spawn(peer::connect(self.clone(), addr, None, None));
+    }
+
+    /// The ID firewalled nodes are found by through their buddy: our Kad ID inverted.
+    pub fn kad_buddy_id(&self) -> openmule_kad::KadId {
+        let (id, _) = kad::load_identity(&self.cfg().data_dir);
+        openmule_kad::KadId(!id.0)
+    }
+
     pub fn hello_info(&self) -> HelloInfo {
         let (nick, server, id) = {
             let st = self.state();

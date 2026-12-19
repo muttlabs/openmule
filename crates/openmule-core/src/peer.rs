@@ -27,7 +27,22 @@ use crate::{Engine, Event, SessionInfo};
 pub enum Cmd {
     /// An upload slot became free for this peer.
     Grant,
+    /// Send this packet as is (buddy relays).
+    Send(Packet),
 }
+
+/// This connection is a Kad buddy link.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Buddy {
+    /// We are firewalled; the peer relays callbacks to us.
+    Ours,
+    /// The peer is firewalled; we relay callbacks to it.
+    Serving,
+}
+
+/// Buddies ping each other every 10 minutes; a link idle much longer is dead.
+const BUDDY_PING: Duration = Duration::from_secs(10 * 60);
+const BUDDY_IDLE: Duration = Duration::from_secs(30 * 60);
 
 const CHUNK: usize = 10 * 1024;
 const IDLE: Duration = Duration::from_secs(120);
@@ -138,6 +153,24 @@ pub async fn fw_check(e: Engine, addr: SocketAddrV4, crypt: Option<Md4Hash>) -> 
     res.is_ok()
 }
 
+/// Connects to the node that agreed to be our Kad buddy and keeps the link up.
+pub async fn connect_buddy(e: Engine, addr: SocketAddrV4, crypt: Option<Md4Hash>) {
+    let res = async {
+        let s = timeout(Duration::from_secs(15), TcpStream::connect(addr)).await??;
+        timeout(Duration::from_secs(20), conn::connect(s, crypt.as_ref())).await?
+    }
+    .await;
+    match res {
+        Ok((rd, wr)) => {
+            let mut s = Session::new(e.clone(), addr, None, true);
+            s.buddy = Some(Buddy::Ours);
+            let _ = s.run(rd, wr).await;
+        }
+        Err(err) => tracing::debug!("buddy {addr}: {err}"),
+    }
+    let _ = e.kad_tx.send(crate::kad::Cmd::BuddyDown);
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Dl {
     None,
@@ -171,6 +204,7 @@ struct Session {
     up_seen: VecDeque<(u64, u64)>,
     up_handle: Option<(PathBuf, File)>,
     deadline: tokio::time::Instant,
+    buddy: Option<Buddy>,
 }
 
 impl Session {
@@ -194,6 +228,7 @@ impl Session {
             up_seen: VecDeque::new(),
             up_handle: None,
             deadline: tokio::time::Instant::now() + IDLE,
+            buddy: None,
         }
     }
 
@@ -216,6 +251,9 @@ impl Session {
                 outgoing: self.outgoing,
             },
         );
+        if self.buddy == Some(Buddy::Ours) {
+            let _ = self.e.kad_tx.send(crate::kad::Cmd::BuddyUp);
+        }
         // A queued client reconnecting (or called back by us) can now get its slot here.
         let crypt = self.peer.supports_crypt();
         self.e
@@ -272,6 +310,27 @@ impl Session {
                 self.src_id = id;
                 self.dl_file = Some(file);
             }
+            // The firewalled node we agreed to be a buddy for.
+            let serving = {
+                let mut st = self.e.state();
+                let ok = st.buddy_serving.is_none()
+                    && st
+                        .buddy_pending
+                        .take_if(|(ip, user, t)| {
+                            *ip == *self.addr.ip()
+                                && *user == self.peer.user_hash
+                                && t.elapsed() < Duration::from_secs(120)
+                        })
+                        .is_some();
+                if ok {
+                    st.buddy_serving = Some(self.sid);
+                }
+                ok
+            };
+            if serving {
+                self.buddy = Some(Buddy::Serving);
+                tracing::info!("now the Kad buddy of {}", self.addr);
+            }
         }
         let (software, user, crypt) = (
             self.peer.software(),
@@ -301,8 +360,14 @@ impl Session {
         rx: &mut mpsc::UnboundedReceiver<Cmd>,
     ) -> io::Result<()> {
         let mut shutdown = self.e.shutdown.subscribe();
+        let mut ping = tokio::time::interval(BUDDY_PING);
+        ping.tick().await;
+        if self.buddy.is_some() {
+            self.touch();
+        }
         loop {
-            if self.auto_close
+            if self.buddy.is_none()
+                && self.auto_close
                 && self.dl_file.is_none()
                 && !self.uploading()
                 && self.done_with_peer()
@@ -320,11 +385,15 @@ impl Session {
                         wr.send(&Packet::new(proto::EDONKEY, op::ACCEPTUPLOADREQ, Vec::new())).await?;
                         self.touch();
                     }
+                    Some(Cmd::Send(p)) => wr.send(&p).await?,
                     None => return Ok(()),
                 },
                 _ = self.e.up_limit.acquire(CHUNK), if !self.up_pending.is_empty() => {
                     self.pump(wr).await?;
                     self.touch();
+                }
+                _ = ping.tick(), if self.buddy == Some(Buddy::Ours) => {
+                    wr.send(&Packet::new(proto::EMULE, emule::BUDDYPING, Vec::new())).await?;
                 }
                 _ = sleep_until(self.deadline) => return Err(io::Error::new(io::ErrorKind::TimedOut, "idle")),
                 _ = shutdown.changed() => return Ok(()),
@@ -335,7 +404,9 @@ impl Session {
     fn touch(&mut self) {
         // While queued at the peer we wait for its slot on this connection, unless UDP
         // reasks keep our place.
-        let wait = if self.dl == Dl::Queued && !self.udp_reask {
+        let wait = if self.buddy.is_some() {
+            BUDDY_IDLE
+        } else if self.dl == Dl::Queued && !self.udp_reask {
             REASK
         } else {
             IDLE
@@ -533,6 +604,26 @@ impl Session {
                     Vec::new(),
                 ))
                 .await?;
+            }
+            (proto::EMULE, emule::BUDDYPING) if self.buddy == Some(Buddy::Serving) => {
+                wr.send(&Packet::new(proto::EMULE, emule::BUDDYPONG, Vec::new()))
+                    .await?;
+            }
+            (proto::EMULE, emule::CALLBACK) if self.buddy == Some(Buddy::Ours) => {
+                // Check (our ID, inverted), file ID, requester IP and TCP port.
+                let mut r = Reader::new(&p.payload);
+                let check = openmule_kad::KadId::read(&mut r).map_err(invalid)?;
+                let file = openmule_kad::KadId::read(&mut r).map_err(invalid)?.to_md4();
+                let ip = std::net::Ipv4Addr::from(r.u32().map_err(invalid)?);
+                let port = r.u16().map_err(invalid)?;
+                let known = {
+                    let st = self.e.state();
+                    st.shared.contains_key(&file) || st.downloads.contains_key(&file)
+                };
+                if check == self.e.kad_buddy_id() && known {
+                    tracing::debug!("buddy callback: connecting to {ip}:{port}");
+                    self.e.connect_to(SocketAddrV4::new(ip, port));
+                }
             }
             (proto::EMULE, emule::KAD_FWTCPCHECK_ACK) => {
                 let _ = self.e.kad_tx.send(crate::kad::Cmd::FwAck(*self.addr.ip()));
@@ -1025,6 +1116,12 @@ impl Session {
     }
 
     fn cleanup(&mut self) {
+        if self.buddy == Some(Buddy::Serving) {
+            let mut st = self.e.state();
+            if st.buddy_serving == Some(self.sid) {
+                st.buddy_serving = None;
+            }
+        }
         let state = if self.dl == Dl::Queued {
             SourceState::Queued
         } else {

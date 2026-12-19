@@ -128,6 +128,24 @@ pub enum KadMsg {
         ip: Ipv4Addr,
     },
     FirewalledAckRes,
+    /// A firewalled node looks for a buddy: `target` is its ID with every bit flipped.
+    FindBuddyReq {
+        target: KadId,
+        user: KadId,
+        tcp_port: u16,
+    },
+    FindBuddyRes {
+        target: KadId,
+        user: KadId,
+        tcp_port: u16,
+        options: u8,
+    },
+    /// Relay to the firewalled node whose buddy ID is `buddy`: connect to the sender.
+    CallbackReq {
+        buddy: KadId,
+        file: KadId,
+        tcp_port: u16,
+    },
     Unknown(u8),
 }
 
@@ -265,6 +283,22 @@ impl KadMsg {
                 ip: Ipv4Addr::from(r.u32()?),
             },
             op::FIREWALLED_ACK_RES => KadMsg::FirewalledAckRes,
+            op::FINDBUDDY_REQ => KadMsg::FindBuddyReq {
+                target: KadId::read(&mut r)?,
+                user: KadId::read(&mut r)?,
+                tcp_port: r.u16()?,
+            },
+            op::FINDBUDDY_RES => KadMsg::FindBuddyRes {
+                target: KadId::read(&mut r)?,
+                user: KadId::read(&mut r)?,
+                tcp_port: r.u16()?,
+                options: r.u8().unwrap_or(0),
+            },
+            op::CALLBACK_REQ => KadMsg::CallbackReq {
+                buddy: KadId::read(&mut r)?,
+                file: KadId::read(&mut r)?,
+                tcp_port: r.u16()?,
+            },
             other => KadMsg::Unknown(other),
         })
     }
@@ -394,6 +428,37 @@ impl KadMsg {
                 op::FIREWALLED_RES
             }
             KadMsg::FirewalledAckRes => op::FIREWALLED_ACK_RES,
+            KadMsg::FindBuddyReq {
+                target,
+                user,
+                tcp_port,
+            } => {
+                target.write(&mut w);
+                user.write(&mut w);
+                w.u16(*tcp_port);
+                op::FINDBUDDY_REQ
+            }
+            KadMsg::FindBuddyRes {
+                target,
+                user,
+                tcp_port,
+                options,
+            } => {
+                target.write(&mut w);
+                user.write(&mut w);
+                w.u16(*tcp_port).u8(*options);
+                op::FINDBUDDY_RES
+            }
+            KadMsg::CallbackReq {
+                buddy,
+                file,
+                tcp_port,
+            } => {
+                buddy.write(&mut w);
+                file.write(&mut w);
+                w.u16(*tcp_port);
+                op::CALLBACK_REQ
+            }
             KadMsg::Unknown(o) => *o,
         };
         Ok(Packet::new(proto::KADEMLIA, opcode, w.into_inner()))
@@ -462,7 +527,30 @@ mod tests {
                 expr: Some(vec![1, 3, 0, b'a', b'b', b'c']),
             },
             KadMsg::Pong { udp_port: 4672 },
+            KadMsg::FindBuddyReq {
+                target: KadId(!42),
+                user: KadId(5),
+                tcp_port: 4662,
+            },
+            KadMsg::FindBuddyRes {
+                target: KadId(!42),
+                user: KadId(6),
+                tcp_port: 4662,
+                options: 3,
+            },
+            KadMsg::CallbackReq {
+                buddy: KadId(!42),
+                file: KadId(8),
+                tcp_port: 4662,
+            },
         ];
+        // eMule's KADEMLIA_CALLBACK_REQ: buddy ID, file ID, TCP port = 34 bytes.
+        let cb = KadMsg::CallbackReq {
+            buddy: KadId(1),
+            file: KadId(2),
+            tcp_port: 3,
+        };
+        assert_eq!(cb.encode().unwrap().payload.len(), 34);
         for m in msgs {
             assert_eq!(KadMsg::decode(&m.encode().unwrap()).unwrap(), m);
         }

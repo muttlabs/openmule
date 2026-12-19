@@ -53,6 +53,9 @@ pub enum Cmd {
         udp: SocketAddrV4,
         ok: bool,
     },
+    /// Our buddy link is up / went down.
+    BuddyUp,
+    BuddyDown,
     /// Send a ready eD2K client datagram from our UDP socket.
     SendUdp(SocketAddrV4, Vec<u8>),
     /// Ask a firewalled source's buddy to make the source connect to us.
@@ -74,6 +77,16 @@ enum Action {
     Sources { file: Md4Hash, size: u64 },
     PublishSource { size: u64 },
     PublishKeyword { entries: Vec<kp::Answer> },
+    FindBuddy,
+}
+
+/// Our own buddy, needed while our TCP port is firewalled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OwnBuddy {
+    None,
+    /// Connecting to the node at this Kad UDP address since then.
+    Connecting(Instant, SocketAddrV4),
+    Up(SocketAddrV4),
 }
 
 struct Job {
@@ -127,9 +140,11 @@ struct Node {
     fw_started: Option<Instant>,
     /// TCP checks we are running for others.
     fw_serving: usize,
+    buddy: OwnBuddy,
+    next_buddy_search: Instant,
 }
 
-fn load_identity(dir: &std::path::Path) -> (KadId, u32) {
+pub(crate) fn load_identity(dir: &std::path::Path) -> (KadId, u32) {
     let p = dir.join("kad.dat");
     if let Ok(b) = std::fs::read(&p)
         && b.len() == 20
@@ -179,6 +194,9 @@ pub async fn run(e: Engine, sock: UdpSocket, mut rx: mpsc::UnboundedReceiver<Cmd
         fw_acks: HashSet::new(),
         fw_started: None,
         fw_serving: 0,
+        buddy: OwnBuddy::None,
+        // Give the firewall check time to settle first, as eMule does.
+        next_buddy_search: Instant::now() + Duration::from_secs(5 * 60),
     };
     let nodes = std::fs::read(dir.join("nodes.dat")).ok();
     let nodes = match nodes {
@@ -556,6 +574,70 @@ impl Node {
             }
             // Pre-0.49a nodes acknowledge the TCP check over UDP.
             KadMsg::FirewalledAckRes => self.fw_ack(*from.ip()),
+            KadMsg::FindBuddyReq {
+                target,
+                user,
+                tcp_port,
+            } => {
+                // Offer to relay for a firewalled node, if we are reachable and free.
+                let free = {
+                    let st = self.e.state();
+                    st.buddy_serving.is_none()
+                        && st
+                            .buddy_pending
+                            .is_none_or(|(_, _, t)| t.elapsed() > Duration::from_secs(120))
+                };
+                if !self.firewalled() && free && tcp_port != 0 {
+                    self.e.state().buddy_pending =
+                        Some((*from.ip(), user.to_md4(), Instant::now()));
+                    let res = KadMsg::FindBuddyRes {
+                        target,
+                        user: KadId::from_md4(&self.e.user_hash),
+                        tcp_port: self.e.tcp_port,
+                        options: 0b011,
+                    };
+                    self.send(from, known.as_ref(), &res).await;
+                }
+            }
+            KadMsg::FindBuddyRes {
+                target,
+                user,
+                tcp_port,
+                options,
+            } => {
+                if target.0 == !self.me.0 && self.buddy == OwnBuddy::None && self.firewalled() {
+                    self.buddy = OwnBuddy::Connecting(Instant::now(), from);
+                    let addr = SocketAddrV4::new(*from.ip(), tcp_port);
+                    let crypt = (options & 1 != 0).then(|| user.to_md4());
+                    tracing::debug!("Kad: {addr} offers to be our buddy");
+                    tokio::spawn(crate::peer::connect_buddy(self.e.clone(), addr, crypt));
+                }
+            }
+            KadMsg::CallbackReq {
+                buddy,
+                file,
+                tcp_port,
+            } => {
+                // Someone wants the firewalled node we serve to connect to them.
+                let tx = {
+                    let st = self.e.state();
+                    st.buddy_serving
+                        .and_then(|sid| st.sessions.get(&sid))
+                        .map(|s| s.tx.clone())
+                };
+                if let Some(tx) = tx {
+                    let mut w = Writer::new();
+                    buddy.write(&mut w);
+                    file.write(&mut w);
+                    w.u32(u32::from(*from.ip())).u16(tcp_port);
+                    let p = Packet::new(
+                        openmule_proto::opcodes::proto::EMULE,
+                        openmule_proto::opcodes::emule::CALLBACK,
+                        w.into_inner(),
+                    );
+                    let _ = tx.send(crate::peer::Cmd::Send(p));
+                }
+            }
             _ => {}
         }
     }
@@ -591,6 +673,11 @@ impl Node {
         for c in &fresh {
             self.table.add(c.clone(), false);
         }
+        // Behind a firewall our sources go out with the buddy's address.
+        let via = match self.buddy {
+            OwnBuddy::Up(b) if self.firewalled() => Some(b),
+            _ => None,
+        };
         let Some(j) = self.jobs.iter_mut().find(|j| j.lookup.target == target) else {
             return;
         };
@@ -610,8 +697,16 @@ impl Node {
                 size: *size,
             },
             Action::PublishSource { size } => {
-                let ty = if *size > OLD_MAX_FILE_SIZE { 4 } else { 1 };
-                let tags = vec![
+                let large = *size > OLD_MAX_FILE_SIZE;
+                // Behind a firewall we are a "buddy" source (3, or 5 for large files):
+                // downloaders reach us through our buddy's UDP address.
+                let ty = match (via.is_some(), large) {
+                    (false, false) => 1,
+                    (false, true) => 4,
+                    (true, false) => 3,
+                    (true, true) => 5,
+                };
+                let mut tags = vec![
                     Tag::id(kt::SOURCETYPE, TagValue::U8(ty)),
                     Tag::id(kt::SOURCEPORT, TagValue::U16(self.e.tcp_port)),
                     Tag::id(kt::SOURCEUPORT, TagValue::U16(self.e.udp_port)),
@@ -619,6 +714,15 @@ impl Node {
                     // Crypt layer supported + requested.
                     Tag::id(kt::ENCRYPTION, TagValue::U8(0b011)),
                 ];
+                if let Some(b) = via {
+                    tags.push(Tag::id(kt::SERVERIP, TagValue::U32(msg::ip_to_id(*b.ip()))));
+                    tags.push(Tag::id(kt::SERVERPORT, TagValue::U16(b.port())));
+                    let id: String = wire(&KadId(!self.me.0))
+                        .iter()
+                        .map(|b| format!("{b:02X}"))
+                        .collect();
+                    tags.push(Tag::id(kt::BUDDYHASH, TagValue::Str(id)));
+                }
                 KadMsg::PublishSourceReq {
                     target,
                     source: KadId::from_md4(&self.e.user_hash),
@@ -628,6 +732,11 @@ impl Node {
             Action::PublishKeyword { entries } => KadMsg::PublishKeyReq {
                 target,
                 entries: entries.clone(),
+            },
+            Action::FindBuddy => KadMsg::FindBuddyReq {
+                target,
+                user: KadId::from_md4(&self.e.user_hash),
+                tcp_port: self.e.tcp_port,
             },
         };
         let c = self.table.get_mut(&id).map(|e| e.contact.clone());
@@ -769,6 +878,27 @@ impl Node {
             }
             Cmd::Save => self.save(),
             Cmd::FwAck(ip) => self.fw_ack(ip),
+            Cmd::BuddyUp => {
+                if let OwnBuddy::Connecting(_, udp) = self.buddy {
+                    self.buddy = OwnBuddy::Up(udp);
+                    self.e.state().buddy = Some(udp);
+                    self.e.log(
+                        "info",
+                        "Kad: found a buddy; other users can now reach you through it".into(),
+                    );
+                    // Republish our sources with the buddy's address.
+                    self.published.clear();
+                    self.queue_publish();
+                }
+            }
+            Cmd::BuddyDown => {
+                if self.buddy != OwnBuddy::None {
+                    tracing::debug!("Kad: buddy link closed");
+                }
+                self.buddy = OwnBuddy::None;
+                self.e.state().buddy = None;
+                self.next_buddy_search = Instant::now() + Duration::from_secs(60);
+            }
             Cmd::SendUdp(to, bytes) => {
                 let _ = self.sock.send_to(&bytes, to).await;
             }
@@ -799,7 +929,7 @@ impl Node {
 
     /// Queues source + keyword publishing for files not published recently.
     fn queue_publish(&mut self) {
-        if self.firewalled() {
+        if self.firewalled() && !matches!(self.buddy, OwnBuddy::Up(_)) {
             return; // nobody could connect to the sources we would publish
         }
         let now = Instant::now();
@@ -943,6 +1073,7 @@ impl Node {
                 Action::PublishSource { .. } | Action::PublishKeyword { .. } => {
                     j.lookup.acted.len() >= K
                 }
+                Action::FindBuddy => self.buddy != OwnBuddy::None || j.lookup.acted.len() >= 10,
                 Action::FindNode => false,
             };
             if enough
@@ -1013,6 +1144,21 @@ impl Node {
         }
         if n.is_multiple_of(10) {
             self.update_status();
+        }
+        // Firewalled with no buddy: look for one every 20 minutes.
+        if self.table.alive() >= 3 && n.is_multiple_of(20) {
+            if let OwnBuddy::Connecting(t, _) = self.buddy
+                && t.elapsed() > Duration::from_secs(60)
+            {
+                self.buddy = OwnBuddy::None;
+            }
+            if self.buddy == OwnBuddy::None
+                && self.firewalled()
+                && Instant::now() >= self.next_buddy_search
+            {
+                self.next_buddy_search = Instant::now() + Duration::from_secs(20 * 60);
+                self.start(KadId(!self.me.0), FIND_VALUE, Action::FindBuddy);
+            }
         }
         // First check 10 s after connecting (the table needs live v7+ contacts), then hourly.
         if self.table.alive() >= 3
