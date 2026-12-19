@@ -124,6 +124,9 @@ pub struct Download {
     /// Complete parts whose hash is being checked off the engine lock.
     pub verifying: Vec<u64>,
     pub priority: Priority,
+    /// Fetch the first and last parts, then the rest in order, so the file
+    /// can be previewed (played) while it downloads.
+    pub preview: bool,
 }
 
 impl Download {
@@ -198,21 +201,50 @@ impl Download {
         }
     }
 
-    /// Picks up to `n` blocks the source has, that are missing and not being
-    /// fetched by another session. Parts already started come first so they
-    /// can be verified and shared sooner.
-    pub fn pick_blocks(&mut self, avail: Option<&[bool]>, n: usize) -> Vec<Range<u64>> {
-        let mut parts: Vec<u64> = (0..self.part_count())
+    /// Up to `n` new blocks to request from a source with `avail` parts
+    /// (`None` = all); `own` are the blocks this source already has pending.
+    /// Order: with `preview`, the first and last parts, then the file in order;
+    /// otherwise partly downloaded parts first, then the rarest.
+    /// When every missing block is taken (endgame), blocks another source is
+    /// still fetching are requested a second time so a slow source cannot
+    /// hold up the end of the file.
+    pub fn pick_blocks(
+        &mut self,
+        avail: Option<&[bool]>,
+        own: &[Range<u64>],
+        n: usize,
+    ) -> Vec<Range<u64>> {
+        let count = self.part_count();
+        let mut parts: Vec<u64> = (0..count)
             .filter(|&i| avail.is_none_or(|a| a.get(i as usize).copied().unwrap_or(false)))
             .filter(|&i| self.gaps.intersects(&self.part_range(i)))
             .collect();
-        parts.sort_by_key(|&i| {
+        let rarity = |i: u64| {
+            self.sources
+                .values()
+                .filter(|s| {
+                    s.parts
+                        .as_ref()
+                        .is_none_or(|p| p.get(i as usize) == Some(&true))
+                })
+                .count()
+        };
+        // A small last part does not hold a whole index: take the one before too.
+        let tail = if self.size - self.part_range(count - 1).start < PARTSIZE / 3 {
+            count.saturating_sub(2)
+        } else {
+            count - 1
+        };
+        parts.sort_by_cached_key(|&i| {
+            if self.preview {
+                return (i != 0 && i < tail, 0, i);
+            }
             let r = self.part_range(i);
             let missing: u64 = self.gaps.within(r.clone()).map(|g| g.end - g.start).sum();
-            (missing == r.end - r.start, i)
+            (missing == r.end - r.start, rarity(i), i)
         });
         let mut out = Vec::new();
-        for i in parts {
+        for &i in &parts {
             let gaps: Vec<_> = self.gaps.within(self.part_range(i)).collect();
             for g in gaps {
                 let mut start = g.start;
@@ -243,11 +275,27 @@ impl Download {
                 }
             }
         }
+        if out.is_empty() && own.is_empty() {
+            let dup: Vec<_> = self
+                .reserved
+                .iter()
+                .filter(|r| self.reserved.iter().filter(|x| x == r).count() == 1)
+                .filter(|r| self.gaps.intersects(r))
+                .filter(|r| parts.iter().any(|&i| self.part_range(i).contains(&r.start)))
+                .take(n)
+                .cloned()
+                .collect();
+            self.reserved.extend(dup.iter().cloned());
+            out = dup;
+        }
         out
     }
 
+    /// Releases one reservation of `r` (endgame can hold two).
     pub fn unreserve(&mut self, r: &Range<u64>) {
-        self.reserved.retain(|x| x != r);
+        if let Some(i) = self.reserved.iter().position(|x| x == r) {
+            self.reserved.swap_remove(i);
+        }
     }
 
     /// Writes received data; returns the parts that just became complete.
@@ -288,6 +336,10 @@ impl Download {
             ),
             Tag::id(ft::DLPRIORITY, TagValue::U8(self.priority.to_met())),
         ];
+        let mut tags = tags;
+        if self.preview {
+            tags.push(Tag::id(ft::DL_PREVIEW, TagValue::U32(1)));
+        }
         PartMet {
             version: if self.size > u64::from(u32::MAX) {
                 part_met::VERSION_LARGEFILE
@@ -358,7 +410,11 @@ impl Download {
         if paused {
             d.status = Status::Paused;
         }
-        if let Some(p) = met.tags.iter().find(|t| t.id_of() == Some(ft::DLPRIORITY)) {
+        let tag = |id| met.tags.iter().find(|t| t.id_of() == Some(id));
+        d.preview = tag(ft::DL_PREVIEW)
+            .and_then(Tag::as_u64)
+            .is_some_and(|v| v & 1 != 0);
+        if let Some(p) = tag(ft::DLPRIORITY) {
             d.priority = Priority::from_met(p.as_u64().unwrap_or(5));
         }
         Ok(d)
@@ -392,6 +448,7 @@ impl Download {
             last_source_ask: None,
             verifying: Vec::new(),
             priority: Priority::Auto,
+            preview: false,
         }
     }
 }
@@ -463,11 +520,17 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("om-dl-{}", std::process::id()));
         let size = PARTSIZE + 1000;
         let mut d = Download::create(&dir, Md4Hash::default(), "x", size).unwrap();
-        let a = d.pick_blocks(None, 3);
+        let a = d.pick_blocks(None, &[], 3);
         assert_eq!(a[0], 0..EMBLOCKSIZE);
-        let b = d.pick_blocks(Some(&[false, true]), 3);
+        let b = d.pick_blocks(Some(&[false, true]), &[], 3);
         assert_eq!(b, [PARTSIZE..size]);
-        assert!(d.pick_blocks(Some(&[false, true]), 3).is_empty());
+        assert!(d.pick_blocks(Some(&[false, true]), &b, 3).is_empty());
+        // Endgame: an idle source doubles a block someone else is fetching, once.
+        assert_eq!(d.pick_blocks(Some(&[false, true]), &[], 3), b);
+        assert!(d.pick_blocks(Some(&[false, true]), &[], 3).is_empty());
+        d.unreserve(&b[0]);
+        assert_eq!(d.reserved.iter().filter(|r| **r == b[0]).count(), 1);
+        d.unreserve(&b[0]);
         // Writing the end part completes part 1.
         assert_eq!(d.write(PARTSIZE, &[0; 1000]).unwrap(), [1]);
         d.priority = Priority::High;
@@ -475,6 +538,25 @@ mod tests {
         let again = Download::load(&d.met_path).unwrap();
         assert_eq!(again.size, size);
         assert_eq!(again.priority, Priority::High);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn preview_takes_first_and_last_parts_then_in_order() {
+        let dir = std::env::temp_dir().join(format!("om-dlp-{}", std::process::id()));
+        let size = 4 * PARTSIZE;
+        let mut d = Download::create(&dir, Md4Hash::default(), "p", size).unwrap();
+        d.preview = true;
+        let starts = |v: Vec<Range<u64>>| v[0].start / PARTSIZE;
+        // Fill the reservations part by part: 0, 3, then 1, 2.
+        let mut order = Vec::new();
+        for _ in 0..4 {
+            let n = PARTSIZE.div_ceil(EMBLOCKSIZE) as usize;
+            order.push(starts(d.pick_blocks(None, &[], n)));
+        }
+        assert_eq!(order, [0, 3, 1, 2]);
+        d.save().unwrap();
+        assert!(Download::load(&d.met_path).unwrap().preview);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

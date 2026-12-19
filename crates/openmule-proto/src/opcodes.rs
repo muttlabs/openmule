@@ -182,6 +182,7 @@ pub mod ft {
     pub const STATUS: u8 = 0x14;
     pub const SOURCES: u8 = 0x15;
     pub const DLPRIORITY: u8 = 0x18;
+    pub const DL_PREVIEW: u8 = 0x25;
     pub const ULPRIORITY: u8 = 0x19;
     pub const KADLASTPUBLISHKEY: u8 = 0x20;
     pub const KADLASTPUBLISHSRC: u8 = 0x21;

@@ -83,6 +83,10 @@ pub fn router(e: Engine, web_dir: PathBuf) -> Router {
             "/downloads/{hash}/priority",
             axum::routing::put(download_priority),
         )
+        .route(
+            "/downloads/{hash}/preview",
+            axum::routing::put(download_preview),
+        )
         .route("/downloads/{hash}/{action}", post(download_action))
         .route(
             "/library",
@@ -253,6 +257,21 @@ async fn download_priority(
 ) -> ApiResult {
     a.e.set_download_priority(&hash(&h)?, b.priority)
         .map_err(bad)?;
+    ok(json!({ "ok": true }))
+}
+
+#[derive(Deserialize)]
+struct PreviewBody {
+    preview: bool,
+}
+
+/// `{"preview": true}`: first and last parts first, then the file in order.
+async fn download_preview(
+    State(a): State<App>,
+    Path(h): Path<String>,
+    Json(b): Json<PreviewBody>,
+) -> ApiResult {
+    a.e.set_preview(&hash(&h)?, b.preview).map_err(bad)?;
     ok(json!({ "ok": true }))
 }
 

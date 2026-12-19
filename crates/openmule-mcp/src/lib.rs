@@ -135,6 +135,12 @@ pub fn tools() -> Vec<Value> {
             &["hash", "priority"],
         ),
         tool(
+            "set_preview",
+            "Download a file in order (first and last parts first) so it can be played while it downloads.",
+            json!({ "hash": hash, "preview": { "type": "boolean" } }),
+            &["hash", "preview"],
+        ),
+        tool(
             "add_link",
             "Handle any ed2k:// link: file (download), server (add), serverlist or nodeslist (import).",
             json!({ "link": { "type": "string" } }),
@@ -187,6 +193,14 @@ pub async fn call(e: &Engine, name: &str, a: &Value) -> Result<Value, String> {
             } else {
                 e.set_download_priority(&h, p)?;
             }
+            Ok(json!({ "ok": true }))
+        }
+        "set_preview" => {
+            let on = a
+                .get("preview")
+                .and_then(Value::as_bool)
+                .ok_or("preview is required")?;
+            e.set_preview(&parse_hash(a)?, on)?;
             Ok(json!({ "ok": true }))
         }
         "search" => {

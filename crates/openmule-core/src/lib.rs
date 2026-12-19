@@ -296,6 +296,8 @@ pub struct DownloadView {
     /// The setting (may be `auto`) and what it resolves to right now.
     pub priority: Priority,
     pub priority_now: Priority,
+    /// Downloading in order for preview.
+    pub preview: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1302,6 +1304,16 @@ impl Engine {
         Ok(())
     }
 
+    /// Download the first and last parts, then the rest in order, so the file
+    /// can be played while it downloads.
+    pub fn set_preview(&self, hash: &Md4Hash, on: bool) -> Result<(), String> {
+        let mut st = self.state();
+        let d = st.downloads.get_mut(hash).ok_or("unknown download")?;
+        d.preview = on;
+        d.dirty = true;
+        Ok(())
+    }
+
     /// Upload priority of a shared file; saved in known.met.
     pub fn set_upload_priority(&self, hash: &Md4Hash, p: Priority) -> Result<(), String> {
         {
@@ -1981,6 +1993,7 @@ fn download_view(d: &Download) -> DownloadView {
         hint,
         priority: d.priority,
         priority_now: d.priority.download(d.sources.len()),
+        preview: d.preview,
     }
 }
 

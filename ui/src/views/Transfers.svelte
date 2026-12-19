@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { del, get, post } from "../lib/api";
+  import { del, get, post, put } from "../lib/api";
   import { bytes, copy, duration, ftype, rate } from "../lib/format";
   import { act, app, fail, poll, toast } from "../lib/state.svelte";
   import Trail from "../lib/Trail.svelte";
@@ -168,6 +168,7 @@
         <dt>Speed</dt><dd>{rate(d.rate)}</dd>
         <dt>Sources</dt><dd>{d.active_sources} sending, {d.queued_sources} queued, {d.sources} known</dd>
         {#if d.status !== "complete"}<dt>Priority</dt><dd><Priority path={`/downloads/${d.hash}/priority`} value={d.priority} now={d.priority_now} /></dd>{/if}
+        {#if d.status !== "complete"}<dt>Order</dt><dd><label title="Gets the first and last parts first, then the rest in order, so you can start playing it early."><input type="checkbox" checked={d.preview} onchange={(e) => act(() => put(`/downloads/${d.hash}/preview`, { preview: e.currentTarget.checked }), e.currentTarget.checked ? "Downloading in order for preview" : "Back to rarest parts first")} /> In order, for preview</label></dd>{/if}
         <dt>Hash</dt><dd style="font-family:ui-monospace,monospace;font-size:11.5px">{d.hash}</dd>
       </dl>
       {#if d.source_list?.length}

@@ -20,7 +20,7 @@ export interface Download {
   rate: number; eta_secs: number | null; sources: number; active_sources: number; queued_sources: number;
   /** One char per part: '#' complete, '-' partly downloaded, ' ' missing. */
   parts: string; corrupted_parts: number; error: string | null; link: string; hint: string | null;
-  priority: Priority; priority_now: Priority;
+  priority: Priority; priority_now: Priority; preview: boolean;
   source_list?: SourceView[];
 }
 export interface SearchResult {

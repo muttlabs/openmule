@@ -1060,7 +1060,8 @@ impl Session {
             if d.status != Status::Downloading {
                 Vec::new()
             } else {
-                d.pick_blocks(self.avail.as_deref(), 3 - self.requested.len().min(3))
+                let n = 3 - self.requested.len().min(3);
+                d.pick_blocks(self.avail.as_deref(), &self.requested, n)
             }
         };
         self.requested.extend(new.iter().cloned());
