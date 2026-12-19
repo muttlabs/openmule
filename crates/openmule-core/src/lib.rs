@@ -12,6 +12,7 @@ pub mod library;
 pub mod limiter;
 pub mod nat;
 pub mod peer;
+pub mod priority;
 pub mod proxy;
 pub mod reask;
 pub mod server;
@@ -19,6 +20,8 @@ pub mod server_udp;
 pub mod sui;
 pub mod upload;
 pub mod util;
+
+pub use priority::Priority;
 
 use std::collections::{HashMap, VecDeque};
 use std::net::{Ipv4Addr, SocketAddrV4};
@@ -30,6 +33,7 @@ use std::time::{Duration, Instant};
 use openmule_proto::link::Ed2kLink;
 use openmule_proto::msg::{self, FileEntry, HelloInfo, SearchQuery};
 use openmule_proto::opcodes::ft;
+use openmule_proto::tag::{Tag, TagValue};
 use openmule_proto::{MAX_FILE_SIZE, Md4Hash};
 use openmule_storage::credits::Credit;
 use openmule_storage::ipfilter::IpFilter;
@@ -289,6 +293,9 @@ pub struct DownloadView {
     pub link: String,
     /// Plain-language reason the download is not progressing, if any.
     pub hint: Option<String>,
+    /// The setting (may be `auto`) and what it resolves to right now.
+    pub priority: Priority,
+    pub priority_now: Priority,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -299,6 +306,8 @@ pub struct SharedView {
     /// Our own rating (0-5) and comment for the file.
     #[serde(flatten)]
     pub note: MyNote,
+    /// What the upload priority setting resolves to right now.
+    pub priority_now: Priority,
 }
 
 /// Longest comment eMule accepts (`MAXFILECOMMENTLEN`).
@@ -385,6 +394,33 @@ impl State {
             return 1.0;
         }
         self.credits.get(user).map_or(1.0, Credit::score_ratio)
+    }
+
+    /// Upload priority of a shared file, resolved against its queue.
+    pub fn upload_priority(&self, file: &Md4Hash) -> Priority {
+        let queued = self
+            .uploads
+            .waiting
+            .iter()
+            .filter(|w| w.file == *file)
+            .count();
+        let p = self.shared.get(file).map_or(Priority::Auto, |f| f.priority);
+        p.upload(queued)
+    }
+
+    /// Upload queue score factor of each waiting client: credits × file priority.
+    pub fn queue_weights(&self) -> HashMap<Md4Hash, f32> {
+        let mut prio: HashMap<Md4Hash, f32> = HashMap::new();
+        self.uploads
+            .waiting
+            .iter()
+            .map(|w| {
+                let f = *prio
+                    .entry(w.file)
+                    .or_insert_with(|| self.upload_priority(&w.file).upload_weight());
+                (w.user_hash, self.ratio(&w.user_hash) * f)
+            })
+            .collect()
     }
 
     pub fn credit(&mut self, user: Md4Hash) -> &mut Credit {
@@ -1247,10 +1283,38 @@ impl Engine {
                 .to_string(),
                 file: f.clone(),
                 note: st.my_notes.get(&f.hash).cloned().unwrap_or_default(),
+                priority_now: st.upload_priority(&f.hash),
             })
             .collect();
         v.sort_by_key(|a| a.file.name.to_lowercase());
         v
+    }
+
+    /// Download priority (`low`, `normal`, `high` or `auto`) of a download.
+    pub fn set_download_priority(&self, hash: &Md4Hash, p: Priority) -> Result<(), String> {
+        if matches!(p, Priority::VeryLow | Priority::VeryHigh) {
+            return Err("download priority must be low, normal, high or auto".into());
+        }
+        let mut st = self.state();
+        let d = st.downloads.get_mut(hash).ok_or("unknown download")?;
+        d.priority = p;
+        d.dirty = true;
+        Ok(())
+    }
+
+    /// Upload priority of a shared file; saved in known.met.
+    pub fn set_upload_priority(&self, hash: &Md4Hash, p: Priority) -> Result<(), String> {
+        {
+            let mut st = self.state();
+            st.shared.get_mut(hash).ok_or("unknown file")?.priority = p;
+            if let Some(k) = st.known.iter_mut().find(|k| k.hash == *hash) {
+                k.tags.retain(|t| t.id_of() != Some(ft::ULPRIORITY));
+                k.tags
+                    .push(Tag::id(ft::ULPRIORITY, TagValue::U8(p.to_met())));
+            }
+        }
+        self.save_known();
+        Ok(())
     }
 
     /// Sets our rating (0-5) and comment for a shared or downloading file; peers that
@@ -1386,7 +1450,8 @@ impl Engine {
                 .or_else(|| st.downloads.get(h).map(|d| d.name.clone()))
                 .unwrap_or_default()
         };
-        let ratio = |u: &Md4Hash| st.ratio(u);
+        let weights = st.queue_weights();
+        let ratio = |u: &Md4Hash| weights.get(u).copied().unwrap_or(1.0);
         let order = st.uploads.order(&ratio);
         UploadsView {
             active: st
@@ -1589,7 +1654,22 @@ impl Engine {
         let mut kad_callbacks = Vec::new();
         let mut direct = Vec::new();
         let mut reasks = Vec::new();
-        for d in st.downloads.values_mut() {
+        // Higher priority downloads get the connection budget first.
+        let mut order: Vec<_> = st
+            .downloads
+            .values()
+            .map(|d| {
+                (
+                    std::cmp::Reverse(d.priority.download(d.sources.len())),
+                    d.hash,
+                )
+            })
+            .collect();
+        order.sort();
+        for (_, h) in order {
+            let Some(d) = st.downloads.get_mut(&h) else {
+                continue;
+            };
             if d.status != Status::Downloading {
                 continue;
             }
@@ -1816,6 +1896,7 @@ impl Engine {
                     uploaded: 0,
                     requests: 0,
                     accepted: 0,
+                    priority: Priority::Auto,
                 };
                 st.shared.insert(*hash, file);
                 drop(st);
@@ -1898,6 +1979,8 @@ fn download_view(d: &Download) -> DownloadView {
         })
         .to_string(),
         hint,
+        priority: d.priority,
+        priority_now: d.priority.download(d.sources.len()),
     }
 }
 

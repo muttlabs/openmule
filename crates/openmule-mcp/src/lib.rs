@@ -129,6 +129,12 @@ pub fn tools() -> Vec<Value> {
             &["hash"],
         ),
         tool(
+            "set_priority",
+            "Set the priority of a download, or the upload priority of a shared file (very_low and very_high apply to uploads only).",
+            json!({ "hash": hash, "priority": { "enum": ["very_low", "low", "normal", "high", "very_high", "auto"] }, "upload": { "type": "boolean", "description": "true = the shared file's upload priority" } }),
+            &["hash", "priority"],
+        ),
+        tool(
             "add_link",
             "Handle any ed2k:// link: file (download), server (add), serverlist or nodeslist (import).",
             json!({ "link": { "type": "string" } }),
@@ -169,6 +175,18 @@ pub async fn call(e: &Engine, name: &str, a: &Value) -> Result<Value, String> {
                 .unwrap_or(0)
                 .min(255) as u8;
             e.set_note(&parse_hash(a)?, rating, arg_str(a, "comment").unwrap_or(""))?;
+            Ok(json!({ "ok": true }))
+        }
+        "set_priority" => {
+            let h = parse_hash(a)?;
+            let p: openmule_core::Priority =
+                serde_json::from_value(a.get("priority").cloned().unwrap_or(Value::Null))
+                    .map_err(|_| "invalid priority".to_string())?;
+            if a.get("upload").and_then(Value::as_bool).unwrap_or(false) {
+                e.set_upload_priority(&h, p)?;
+            } else {
+                e.set_download_priority(&h, p)?;
+            }
             Ok(json!({ "ok": true }))
         }
         "search" => {

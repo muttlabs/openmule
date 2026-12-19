@@ -9,6 +9,8 @@ use openmule_proto::{Md4Hash, hash};
 use openmule_storage::known_met::KnownFile;
 use serde::Serialize;
 
+use crate::Priority;
+
 #[derive(Debug, Clone, Serialize)]
 pub struct SharedFile {
     #[serde(serialize_with = "crate::util::ser_hash")]
@@ -22,6 +24,8 @@ pub struct SharedFile {
     pub uploaded: u64,
     pub requests: u32,
     pub accepted: u32,
+    /// Upload priority (persisted in known.met).
+    pub priority: Priority,
 }
 
 fn mtime(p: &Path) -> u32 {
@@ -84,6 +88,12 @@ pub fn share(path: &Path, known: &mut Vec<KnownFile>) -> std::io::Result<SharedF
             uploaded: k.all_time_uploaded(),
             requests: 0,
             accepted: 0,
+            priority: k
+                .tags
+                .iter()
+                .find(|t| t.id_of() == Some(ft::ULPRIORITY))
+                .and_then(Tag::as_u64)
+                .map_or(Priority::Auto, Priority::from_met),
         });
     }
     let h = hash::hash_reader(std::fs::File::open(path)?)?;
@@ -110,5 +120,6 @@ pub fn share(path: &Path, known: &mut Vec<KnownFile>) -> std::io::Result<SharedF
         uploaded: 0,
         requests: 0,
         accepted: 0,
+        priority: Priority::Auto,
     })
 }

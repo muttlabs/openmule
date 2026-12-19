@@ -79,6 +79,10 @@ pub fn router(e: Engine, web_dir: PathBuf) -> Router {
         .route("/downloads/pause-all", post(|s| all(s, false)))
         .route("/downloads/resume-all", post(|s| all(s, true)))
         .route("/downloads/{hash}", get(download).delete(cancel))
+        .route(
+            "/downloads/{hash}/priority",
+            axum::routing::put(download_priority),
+        )
         .route("/downloads/{hash}/{action}", post(download_action))
         .route(
             "/library",
@@ -86,6 +90,10 @@ pub fn router(e: Engine, web_dir: PathBuf) -> Router {
         )
         .route("/library/rescan", post(rescan))
         .route("/library/{hash}/note", axum::routing::put(set_note))
+        .route(
+            "/library/{hash}/priority",
+            axum::routing::put(upload_priority),
+        )
         .route("/notes/{hash}", get(notes).post(find_notes))
         .route(
             "/uploads",
@@ -228,6 +236,33 @@ async fn set_note(
     Json(b): Json<NoteBody>,
 ) -> ApiResult {
     a.e.set_note(&hash(&h)?, b.rating, &b.comment)
+        .map_err(bad)?;
+    ok(json!({ "ok": true }))
+}
+
+#[derive(Deserialize)]
+struct PriorityBody {
+    priority: openmule_core::Priority,
+}
+
+/// `{"priority": "low" | "normal" | "high" | "auto"}`.
+async fn download_priority(
+    State(a): State<App>,
+    Path(h): Path<String>,
+    Json(b): Json<PriorityBody>,
+) -> ApiResult {
+    a.e.set_download_priority(&hash(&h)?, b.priority)
+        .map_err(bad)?;
+    ok(json!({ "ok": true }))
+}
+
+/// Upload priority: also `very_low` and `very_high` ("release").
+async fn upload_priority(
+    State(a): State<App>,
+    Path(h): Path<String>,
+    Json(b): Json<PriorityBody>,
+) -> ApiResult {
+    a.e.set_upload_priority(&hash(&h)?, b.priority)
         .map_err(bad)?;
     ok(json!({ "ok": true }))
 }

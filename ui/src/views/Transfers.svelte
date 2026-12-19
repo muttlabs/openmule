@@ -5,6 +5,7 @@
   import Trail from "../lib/Trail.svelte";
   import Icon from "../lib/Icon.svelte";
   import Notes from "../lib/Notes.svelte";
+  import Priority from "../lib/Priority.svelte";
   import type { Download, Uploads } from "../lib/types";
 
   type Tab = "downloading" | "uploading" | "waiting" | "completed";
@@ -166,6 +167,7 @@
         {#if d.corrupted_parts}<dt>Repaired</dt><dd>{d.corrupted_parts} corrupt part{d.corrupted_parts > 1 ? "s" : ""} downloaded again</dd>{/if}
         <dt>Speed</dt><dd>{rate(d.rate)}</dd>
         <dt>Sources</dt><dd>{d.active_sources} sending, {d.queued_sources} queued, {d.sources} known</dd>
+        {#if d.status !== "complete"}<dt>Priority</dt><dd><Priority path={`/downloads/${d.hash}/priority`} value={d.priority} now={d.priority_now} /></dd>{/if}
         <dt>Hash</dt><dd style="font-family:ui-monospace,monospace;font-size:11.5px">{d.hash}</dd>
       </dl>
       {#if d.source_list?.length}

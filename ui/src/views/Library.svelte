@@ -5,6 +5,7 @@
   import type { SharedFile } from "../lib/types";
   import Icon from "../lib/Icon.svelte";
   import Notes from "../lib/Notes.svelte";
+  import Priority from "../lib/Priority.svelte";
 
   let files = $state<SharedFile[]>([]);
   let filter = $state("");
@@ -68,6 +69,7 @@
         <dt>Size</dt><dd>{bytes(f.size)}</dd>
         <dt>Uploaded</dt><dd>{f.uploaded ? bytes(f.uploaded) : "–"}</dd>
         <dt>Requests</dt><dd>{f.requests} ({f.accepted} accepted)</dd>
+        <dt>Priority</dt><dd><Priority path={`/library/${f.hash}/priority`} value={f.priority} now={f.priority_now} upload /></dd>
         <dt>Hash</dt><dd style="font-family:ui-monospace,monospace;font-size:11.5px">{f.hash}</dd>
       </dl>
       <Notes hash={f.hash} mine={{ rating: f.rating, comment: f.comment }} />

@@ -16,6 +16,7 @@ use openmule_proto::{EMBLOCKSIZE, Md4Hash, PARTSIZE};
 use openmule_storage::part_met::{self, PartMet};
 use serde::Serialize;
 
+use crate::Priority;
 use crate::util::{Gaps, unix_now, write_atomic};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -122,6 +123,7 @@ pub struct Download {
     pub last_source_ask: Option<Instant>,
     /// Complete parts whose hash is being checked off the engine lock.
     pub verifying: Vec<u64>,
+    pub priority: Priority,
 }
 
 impl Download {
@@ -284,6 +286,7 @@ impl Download {
                 ft::STATUS,
                 TagValue::U32(u32::from(self.status == Status::Paused)),
             ),
+            Tag::id(ft::DLPRIORITY, TagValue::U8(self.priority.to_met())),
         ];
         PartMet {
             version: if self.size > u64::from(u32::MAX) {
@@ -355,6 +358,9 @@ impl Download {
         if paused {
             d.status = Status::Paused;
         }
+        if let Some(p) = met.tags.iter().find(|t| t.id_of() == Some(ft::DLPRIORITY)) {
+            d.priority = Priority::from_met(p.as_u64().unwrap_or(5));
+        }
         Ok(d)
     }
 
@@ -385,6 +391,7 @@ impl Download {
             rate: 0,
             last_source_ask: None,
             verifying: Vec::new(),
+            priority: Priority::Auto,
         }
     }
 }
@@ -463,8 +470,11 @@ mod tests {
         assert!(d.pick_blocks(Some(&[false, true]), 3).is_empty());
         // Writing the end part completes part 1.
         assert_eq!(d.write(PARTSIZE, &[0; 1000]).unwrap(), [1]);
+        d.priority = Priority::High;
+        d.save().unwrap();
         let again = Download::load(&d.met_path).unwrap();
         assert_eq!(again.size, size);
+        assert_eq!(again.priority, Priority::High);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

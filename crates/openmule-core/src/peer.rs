@@ -593,9 +593,11 @@ impl Session {
                     if let Some(f) = st.shared.get_mut(&hash) {
                         f.requests += 1;
                     }
-                    let ratio = st.ratio(&self.peer.user_hash);
                     let user = self.peer.user_hash;
-                    let ratios = move |u: &Md4Hash| if *u == user { ratio } else { 1.0 };
+                    let mut weights = st.queue_weights();
+                    let own = st.ratio(&user) * st.upload_priority(&hash).upload_weight();
+                    weights.insert(user, own);
+                    let ratios = move |u: &Md4Hash| weights.get(u).copied().unwrap_or(1.0);
                     let res = st.uploads.request(
                         self.sid,
                         self.peer.user_hash,

@@ -117,12 +117,7 @@ fn on_ping(e: &Engine, from: SocketAddrV4, payload: &[u8]) -> Option<(Packet, Op
             None,
         ));
     };
-    let ratios: std::collections::HashMap<Md4Hash, f32> = st
-        .uploads
-        .waiting
-        .iter()
-        .map(|w| (w.user_hash, st.ratio(&w.user_hash)))
-        .collect();
+    let ratios = st.queue_weights();
     let ratio = |u: &Md4Hash| ratios.get(u).copied().unwrap_or(1.0);
     let Some((rank, queued_for)) = st.uploads.reask(*from.ip(), &ratio) else {
         // Unknown to us: it must connect over TCP to queue.

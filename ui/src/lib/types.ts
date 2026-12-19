@@ -20,6 +20,7 @@ export interface Download {
   rate: number; eta_secs: number | null; sources: number; active_sources: number; queued_sources: number;
   /** One char per part: '#' complete, '-' partly downloaded, ' ' missing. */
   parts: string; corrupted_parts: number; error: string | null; link: string; hint: string | null;
+  priority: Priority; priority_now: Priority;
   source_list?: SourceView[];
 }
 export interface SearchResult {
@@ -29,7 +30,11 @@ export interface SearchResult {
 }
 export interface Search { id: number; text: string; running: boolean; more: boolean; results: SearchResult[] }
 export interface SearchSummary { id: number; text: string; results: number }
-export interface SharedFile { hash: string; name: string; size: number; uploaded: number; requests: number; accepted: number; link: string; rating: number; comment: string }
+export type Priority = "very_low" | "low" | "normal" | "high" | "very_high" | "auto";
+export interface SharedFile {
+  hash: string; name: string; size: number; uploaded: number; requests: number; accepted: number; link: string;
+  rating: number; comment: string; priority: Priority; priority_now: Priority;
+}
 export interface Note { by: string; name: string; rating: number; comment: string }
 export interface Upload {
   nick: string; software: string; address: string; file: string; file_name: string;
