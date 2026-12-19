@@ -183,11 +183,25 @@ fn delete_args(proto: &str, port: u16) -> String {
     )
 }
 
+/// Maps `port`, recovering from the usual refusals: a stale mapping of ours (718
+/// ConflictInMappingEntry, left by an unclean exit) and routers that only take permanent
+/// leases (725 OnlyPermanentLeasesSupported).
 async fn add_mapping(g: &Gateway, proto: &str, port: u16) -> Result<(), String> {
+    if try_mapping(g, proto, port, LEASE).await.is_ok() {
+        return Ok(());
+    }
+    let _ = soap(g, "DeletePortMapping", &delete_args(proto, port)).await;
+    match try_mapping(g, proto, port, LEASE).await {
+        Ok(()) => Ok(()),
+        Err(_) => try_mapping(g, proto, port, 0).await,
+    }
+}
+
+async fn try_mapping(g: &Gateway, proto: &str, port: u16, lease: u32) -> Result<(), String> {
     let args = format!(
         "<NewRemoteHost></NewRemoteHost><NewExternalPort>{port}</NewExternalPort><NewProtocol>{proto}</NewProtocol>\
          <NewInternalPort>{port}</NewInternalPort><NewInternalClient>{}</NewInternalClient><NewEnabled>1</NewEnabled>\
-         <NewPortMappingDescription>openmule</NewPortMappingDescription><NewLeaseDuration>{LEASE}</NewLeaseDuration>",
+         <NewPortMappingDescription>openmule</NewPortMappingDescription><NewLeaseDuration>{lease}</NewLeaseDuration>",
         g.local_ip
     );
     soap(g, "AddPortMapping", &args).await.map(|_| ())

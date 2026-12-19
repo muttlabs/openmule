@@ -93,7 +93,22 @@ pub async fn request(
             return Ok(Vec::new());
         }
         if status != 200 {
-            return Err(io::Error::other(format!("HTTP {status} for {url}")));
+            // SOAP faults (UPnP) carry the reason in <errorCode>/<errorDescription>.
+            let body = String::from_utf8_lossy(&buf[end + 4..]);
+            let detail = ["errorCode", "errorDescription"]
+                .iter()
+                .filter_map(|t| {
+                    let (_, rest) = body.split_once(&format!("<{t}>"))?;
+                    Some(rest.split_once('<')?.0.trim().to_owned())
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            let detail = if detail.is_empty() {
+                String::new()
+            } else {
+                format!(" ({detail})")
+            };
+            return Err(io::Error::other(format!("HTTP {status} for {url}{detail}")));
         }
         return Ok(buf.split_off(end + 4));
     }
