@@ -20,6 +20,9 @@ RUN apk add --no-cache musl-dev
 WORKDIR /src
 COPY Cargo.toml Cargo.lock rustfmt.toml ./
 COPY crates ./crates
+# Only the manifest and sources of the desktop member: cargo loads every member.
+COPY apps/desktop/Cargo.toml apps/desktop/build.rs ./apps/desktop/
+COPY apps/desktop/src ./apps/desktop/src
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
     cargo build --release --locked -p openmule-daemon \

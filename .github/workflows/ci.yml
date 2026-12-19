@@ -74,3 +74,10 @@ jobs:
       - run: npm ci && npm run build
         working-directory: ui
       - run: cargo clippy -p openmule-desktop --locked
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: docker build -t openmule:ci .
+      - run: docker run --rm --entrypoint /usr/bin/openmuled openmule:ci print-config
