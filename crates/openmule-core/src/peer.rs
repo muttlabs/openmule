@@ -213,6 +213,12 @@ impl Session {
                 outgoing: self.outgoing,
             },
         );
+        // A queued client reconnecting (or called back by us) can now get its slot here.
+        let crypt = self.peer.supports_crypt();
+        self.e
+            .state()
+            .uploads
+            .attach(&self.peer.user_hash, self.sid, crypt);
         let res = self.main(&mut rd, &mut wr, &mut rx).await;
         tracing::debug!(
             "session with {} ({}) ended: {res:?}",
@@ -424,6 +430,8 @@ impl Session {
                         slots,
                         &ratios,
                     );
+                    st.uploads
+                        .attach(&user, self.sid, self.peer.supports_crypt());
                     if res.is_ok()
                         && let Some(f) = st.shared.get_mut(&hash)
                     {

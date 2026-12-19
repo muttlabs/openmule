@@ -30,6 +30,10 @@ pub struct Waiter {
     pub file: Md4Hash,
     pub since: Instant,
     pub last_seen: Instant,
+    /// The client supports the crypt layer (for connecting back to it).
+    pub crypt: bool,
+    /// When we last tried to connect back to give it a slot.
+    pub called: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -109,6 +113,8 @@ impl UploadQueue {
                 file,
                 since: now,
                 last_seen: now,
+                crypt: false,
+                called: None,
             }),
         }
         if self.active.len() < slots
@@ -162,6 +168,8 @@ impl UploadQueue {
             file: s.file,
             since: now,
             last_seen: now,
+            crypt: false,
+            called: None,
         });
     }
 
@@ -175,21 +183,48 @@ impl UploadQueue {
         }
     }
 
+    /// A new session with a waiting client: it can take a slot over it.
+    pub fn attach(&mut self, user: &Md4Hash, sid: u64, crypt: bool) {
+        if let Some(w) = self.waiting.iter_mut().find(|w| w.user_hash == *user) {
+            w.sid = Some(sid);
+            w.crypt = crypt;
+            w.last_seen = Instant::now();
+        }
+    }
+
+    /// A waiting client asked again over UDP; returns its rank (1-based) and file.
+    pub fn reask(
+        &mut self,
+        ip: std::net::Ipv4Addr,
+        ratio: &dyn Fn(&Md4Hash) -> f32,
+    ) -> Option<(u16, Md4Hash)> {
+        let w = self.waiting.iter_mut().find(|w| *w.addr.ip() == ip)?;
+        w.last_seen = Instant::now();
+        let (user, file) = (w.user_hash, w.file);
+        Some((
+            self.rank_of(&user, ratio).min(u16::MAX as usize) as u16,
+            file,
+        ))
+    }
+
     pub fn cancel(&mut self, user: &Md4Hash) {
         self.active.retain(|s| s.user_hash != *user);
         self.waiting.retain(|w| w.user_hash != *user);
     }
 
-    /// Fills free slots with the best connected waiters; returns their sessions.
-    pub fn grant(&mut self, slots: usize, ratio: &dyn Fn(&Md4Hash) -> f32) -> Vec<u64> {
+    /// Fills free slots with the best connected waiters; returns their sessions, and the
+    /// disconnected high-ID waiters to connect back to for the slots still free.
+    pub fn grant(
+        &mut self,
+        slots: usize,
+        ratio: &dyn Fn(&Md4Hash) -> f32,
+    ) -> (Vec<u64>, Vec<(SocketAddrV4, Option<Md4Hash>)>) {
         let now = Instant::now();
         self.waiting
             .retain(|w| now.duration_since(w.last_seen) < QUEUE_EXPIRY);
         let mut out = Vec::new();
         while self.active.len() < slots {
             let order = self.order(ratio);
-            // shortcut: only connected waiters are promoted; disconnected ones get their slot
-            // when they ask again (eMule reasks every ~20 min). Upgrade: connect back to high IDs.
             let Some(user) = order
                 .iter()
                 .map(|&i| &self.waiting[i])
@@ -200,7 +235,25 @@ impl UploadQueue {
             };
             out.extend(self.promote(&user));
         }
-        out
+        // eMule clients drop the connection once queued and expect a call when their turn
+        // comes. Call the best ones back; the new session attaches and is promoted then.
+        let free = slots.saturating_sub(self.active.len());
+        let mut call = Vec::new();
+        for i in self.order(ratio) {
+            if call.len() >= free {
+                break;
+            }
+            let w = &mut self.waiting[i];
+            if w.sid.is_none()
+                && !openmule_proto::msg::is_low_id(openmule_proto::msg::ip_to_id(*w.addr.ip()))
+                && w.called
+                    .is_none_or(|t| now.duration_since(t) > Duration::from_secs(120))
+            {
+                w.called = Some(now);
+                call.push((w.addr, w.crypt.then_some(w.user_hash)));
+            }
+        }
+        (out, call)
     }
 
     pub fn add_sent(&mut self, sid: u64, n: u64) -> u64 {
@@ -231,9 +284,19 @@ mod tests {
         let f = Md4Hash::default();
         assert_eq!(q.request(1, a, "", "", addr, f, 1, &one), Ok(()));
         assert_eq!(q.request(2, b, "", "", addr, f, 1, &one), Err(1));
-        assert!(q.grant(1, &one).is_empty());
+        assert!(q.grant(1, &one).0.is_empty());
         q.release(1);
-        assert_eq!(q.grant(1, &one), [2]);
+        assert_eq!(q.grant(1, &one).0, [2]);
         assert!(q.is_active(2));
+        // A disconnected waiter is called back once, not on every tick.
+        let c = Md4Hash::digest(b"c");
+        let far = SocketAddrV4::new([8, 8, 8, 8].into(), 4662);
+        assert_eq!(q.request(3, c, "", "", far, f, 1, &one), Err(1));
+        q.detach(3);
+        q.release(2);
+        assert_eq!(q.grant(1, &one), (vec![], vec![(far, None)]));
+        assert!(q.grant(1, &one).1.is_empty());
+        q.attach(&c, 4, true);
+        assert_eq!(q.grant(1, &one).0, [4]);
     }
 }

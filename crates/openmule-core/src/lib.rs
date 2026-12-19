@@ -1467,12 +1467,23 @@ impl Engine {
             .iter()
             .map(|w| (w.user_hash, st.ratio(&w.user_hash)))
             .collect();
-        let granted = st
+        let (granted, call) = st
             .uploads
             .grant(slots, &|u| ratios.get(u).copied().unwrap_or(1.0));
         for sid in granted {
             if let Some(s) = st.sessions.get(&sid) {
                 let _ = s.tx.send(peer::Cmd::Grant);
+            }
+        }
+        let connected: std::collections::HashSet<SocketAddrV4> =
+            st.sessions.values().map(|s| s.addr).collect();
+        drop(st);
+        let obfuscation = self.cfg().obfuscation;
+        for (addr, crypt) in call {
+            if !connected.contains(&addr) {
+                tracing::debug!("calling back {addr} for an upload slot");
+                let crypt = crypt.filter(|_| obfuscation);
+                tokio::spawn(peer::connect(self.clone(), addr, None, crypt));
             }
         }
     }
