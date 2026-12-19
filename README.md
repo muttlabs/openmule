@@ -1,4 +1,9 @@
-# openmule
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="design/openmule-brio/svg/firma-oscuro.svg">
+    <img alt="openmule" src="design/openmule-brio/svg/firma-claro.svg" height="64">
+  </picture>
+</h1>
 
 A modern, cross-platform client for the **eD2K** and **Kademlia (Kad)**
 networks, written in Rust. openmule aims to speak everything eMule and aMule

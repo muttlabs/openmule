@@ -71,8 +71,10 @@ button, input, select { font: inherit; color: inherit; }
   display: flex; flex-direction: column; padding: 18px 12px 14px;
 }
 .brand { display: flex; align-items: center; gap: 10px; padding: 0 8px 22px; color: #fff; }
-.brand svg { width: 30px; height: 30px; }
-.brand b { font: 700 20px/1 var(--font-display); letter-spacing: -0.02em; }
+/* Brand: mint mark on dark grounds, teal on light (design/openmule-brio). The wordmark is
+   Bricolage Grotesque 720 with tight spacing, always lower case. */
+.brand svg { width: 30px; height: 30px; color: #5ae0cf; }
+.brand b { font: 720 21px/1 var(--font-display); letter-spacing: -0.035em; color: #eef1f4; }
 .nav a {
   display: flex; align-items: center; gap: 12px; padding: 9px 10px; border-radius: var(--radius-s);
   color: inherit; text-decoration: none; font-weight: 500;
@@ -260,6 +262,10 @@ textarea.input { font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; 
 .login { min-height: 100%; display: grid; place-items: center; padding: 24px; }
 .login .panel { width: min(420px, 100%); display: grid; gap: 14px; }
 .login .brand { color: var(--ink); padding: 0; }
+.login .brand svg { color: #0e7c7b; }
+.login .brand b { color: #1b2230; }
+[data-theme="dark"] .login .brand svg { color: #5ae0cf; }
+[data-theme="dark"] .login .brand b { color: #eef1f4; }
 .trail { width: 170px; }
 .trail.big { width: 100%; }
 .chips { display: flex; gap: 6px; flex-wrap: wrap; }

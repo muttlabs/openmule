@@ -11,6 +11,7 @@
 
 use openmule_core::{Config, Engine};
 use tauri::menu::{Menu, MenuItem};
+use tauri::image::Image;
 use tauri::tray::{MouseButton, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_deep_link::DeepLinkExt;
@@ -161,8 +162,17 @@ fn tray(app: &AppHandle) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "Open openmule", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &quit])?;
+    // Tray marks from design/openmule-brio: a template image macOS tints to the menu bar,
+    // a light mark for the (usually dark) Windows taskbar and Linux panels.
+    #[cfg(target_os = "macos")]
+    let icon = Image::from_bytes(include_bytes!("../icons/tray/macos-template.png"))?;
+    #[cfg(windows)]
+    let icon = Image::from_bytes(include_bytes!("../icons/tray/windows.ico"))?;
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let icon = Image::from_bytes(include_bytes!("../icons/tray/linux.png"))?;
     TrayIconBuilder::with_id("main")
-        .icon(app.default_window_icon().cloned().expect("app icon"))
+        .icon(icon)
+        .icon_as_template(cfg!(target_os = "macos"))
         .tooltip("openmule")
         .menu(&menu)
         .show_menu_on_left_click(false)

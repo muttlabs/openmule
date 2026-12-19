@@ -19,7 +19,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 openmule-core.workspace = true
 openmule-api.workspace = true
-tauri = { version = "2", features = ["tray-icon"] }
+tauri = { version = "2", features = ["tray-icon", "image-png", "image-ico"] }
 tauri-plugin-deep-link = "2"
 tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 serde_json.workspace = true
