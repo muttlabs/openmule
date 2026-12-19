@@ -472,3 +472,57 @@ dialog.confirm h2 { margin: 0 0 6px; font: 600 15px/1.35 var(--font-ui); overflo
 dialog.confirm p { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.45; }
 dialog.confirm .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; flex-wrap: wrap; }
 dialog.confirm .btn.danger { background: var(--bad); border-color: var(--bad); color: #fff; }
+
+/* ---------- settings: sections, one at a time ---------- */
+.settings .sections { flex: 0 0 260px; min-width: 0; display: flex; flex-direction: column; gap: 2px; padding: 20px 10px 14px; border-right: 1px solid var(--line); background: var(--surface); overflow: auto; }
+.settings .sections h1 { font-size: 20px; margin: 0; padding: 0 10px 12px; }
+.settings .sec-search { width: auto; margin: 0 4px 10px; }
+.sec-list { display: flex; flex-direction: column; gap: 2px; }
+.sec { display: flex; align-items: flex-start; gap: 10px; width: 100%; padding: 7px 10px; border: 0; border-radius: 8px; background: none; color: var(--ink); text-align: left; font: inherit; cursor: pointer; min-width: 0; }
+.sec:hover { background: color-mix(in srgb, var(--ink) 5%, transparent); }
+.sec[aria-current="page"] { background: var(--ed2k-soft); }
+.sec .tile { width: 26px; height: 26px; border-radius: 7px; display: grid; place-items: center; flex: none; background: color-mix(in srgb, var(--ink) 7%, transparent); color: var(--muted); }
+.sec[aria-current="page"] .tile { background: var(--ed2k); color: #fff; }
+.sec .tile svg { width: 14px; height: 14px; stroke: currentColor; fill: none; stroke-width: 2; }
+.sec .txt { min-width: 0; line-height: 1.3; }
+.sec b { display: block; font-weight: 500; font-size: 13px; }
+.sec[aria-current="page"] b { font-weight: 600; }
+.sec small { display: block; font-size: 11.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sec-note { margin: auto 0 0; padding: 14px 10px 0; font-size: 12px; color: var(--muted); line-height: 1.45; }
+.restart { color: var(--queued); font-weight: 600; }
+.sec-pane { padding-top: 24px; }
+.sec-body { width: 100%; max-width: 780px; display: flex; flex-direction: column; }
+.sec-head h1 { margin: 0; }
+.sec-desc { margin: 6px 0 0; color: var(--muted); font-size: 13.5px; }
+.sec-hint { margin: 8px 4px 0; color: var(--muted); font-size: 12.5px; }
+.sec-select { display: none; margin-bottom: 14px; }
+.sec-head + .group, .sec-desc + .group { margin-top: 18px; }
+.group-title { font-size: 12px; font-weight: 600; color: var(--muted); margin: 22px 0 8px 4px; }
+.group { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-m); overflow: hidden; }
+.srow { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-top: 1px solid var(--line); font-size: 13px; min-width: 0; }
+.srow:first-child { border-top: 0; }
+.srow .lab { flex: 0 0 220px; min-width: 0; }
+.srow .lab.grow { flex: 1; }
+.srow .lab small { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; line-height: 1.35; }
+.srow > .input, .srow > .pick { flex: 1; min-width: 0; }
+.srow > .input.num-in { flex: 0 0 140px; text-align: right; }
+.srow .cat-name { flex: 0 0 170px; }
+.srow .switch { flex: 1; flex-direction: row-reverse; justify-content: space-between; min-width: 0; }
+.srow .switch .label { min-width: 0; }
+.srow.foot { background: var(--surface-2); flex-wrap: wrap; }
+.srow.foot small { color: var(--muted); font-size: 12px; flex: 1 1 240px; }
+.srow .fic { display: grid; place-items: center; color: var(--ed2k); }
+.srow .fic.muted { color: var(--faint); }
+.srow .fic svg { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 1.8; }
+.mono-path { font-family: var(--font-mono); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mono-path small { font-family: var(--font-ui); }
+.sec-pane .savebar { margin-top: auto; gap: 8px; }
+.sec-pane .savebar .grow { flex: 1; }
+@media (max-width: 860px) {
+  .settings .sections { display: none; }
+  .sec-select { display: block; }
+  .srow { flex-wrap: wrap; }
+  .srow .lab { flex-basis: 100%; }
+  .srow > .input.num-in { flex: 1; }
+  .srow .cat-name { flex: 1 1 calc(100% - 46px); }
+}

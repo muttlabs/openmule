@@ -6,6 +6,7 @@
   import Wizard from "../lib/Wizard.svelte";
   import { confirmIt } from "../lib/ask.svelte";
   import FolderButton from "../lib/FolderButton.svelte";
+  import Icon from "../lib/Icon.svelte";
   import { lang, languages, setLanguage, t } from "../lib/i18n";
   import type { Config } from "../lib/types";
 
@@ -81,6 +82,48 @@
     [t("Light (night mode)"), 2000, 100],
   ];
 
+  // Sections, like the system's settings app: one at a time, found by name or by any setting in them.
+  type Sec = "general" | "connections" | "folders" | "speed" | "network" | "remote" | "advanced";
+  const SECTIONS: { id: Sec; icon: string; label: string; keys: string[] }[] = [
+    { id: "general", icon: "settings", label: "General", keys: ["Your name on the network", "Language", "Connect on start", "Tell me when a new version is out", "Import from eMule or aMule…"] },
+    { id: "connections", icon: "swap", label: "Connections", keys: ["This computer", "Another openmule…", "Remember this connection"] },
+    { id: "folders", icon: "folder", label: "Sharing and folders", keys: ["Shared folders", "Finished downloads (Incoming)", "Downloads in progress (Temp)", "Categories"] },
+    { id: "speed", icon: "gauge", label: "Bandwidth", keys: ["Download limit (KB/s, 0 = none)", "Upload limit (KB/s, 0 = none)", "Upload slots", "Max connections", "Profiles"] },
+    { id: "network", icon: "plug", label: "Network and ports", keys: ["Connection", "Open ports on the router automatically", "Hide my traffic from simple filters", "Use the Kad network", "TCP port", "UDP port", "Proxy", "Network address to use"] },
+    { id: "remote", icon: "key", label: "Remote access", keys: ["Remote access address", "Access tokens"] },
+    { id: "advanced", icon: "sliders", label: "Advanced", keys: ["Server list URL", "Kad bootstrap (nodes.dat) URL", "Data folder"] },
+  ];
+  const fromHash = new URLSearchParams(location.hash.split("?")[1] ?? "").get("s") as Sec | null;
+  let section = $state<Sec>(SECTIONS.some((x) => x.id === fromHash) ? fromHash! : "general");
+  $effect(() => history.replaceState(null, "", `#/settings?s=${section}`));
+  let query = $state("");
+  const found = $derived.by(() => {
+    const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+    return SECTIONS.filter((x) => words.every((w) => [x.label, ...x.keys, x.id].some((k) => t(k).toLowerCase().includes(w) || k.toLowerCase().includes(w))));
+  });
+  const current = $derived(SECTIONS.find((x) => x.id === section)!);
+  const profileNow = $derived(cfg?.profiles.find((p) => p.max_download_kbps === cfg!.max_download_kbps && p.max_upload_kbps === cfg!.max_upload_kbps
+    && p.upload_slots === cfg!.upload_slots && p.max_connections === cfg!.max_connections)?.name);
+  function summary(id: Sec): string {
+    if (!cfg) return "";
+    switch (id) {
+      case "general": return `${cfg.nick} · ${languages.find(([c]) => c === lang)?.[1] ?? lang}`;
+      case "connections": return isLocal ? t("This computer") : conn.url.replace(/^https?:\/\//, "");
+      case "folders": return t("{n} folders · {m} categories", { n: lines(shared).length, m: cfg.categories.length });
+      case "speed": return profileNow ? t("Profile: {name}", { name: profileNow }) : `↓ ${cfg.max_download_kbps || "∞"} · ↑ ${cfg.max_upload_kbps || "∞"} KB/s`;
+      case "network": return `TCP ${cfg.tcp_port} · UDP ${cfg.udp_port}${cfg.kad ? " · Kad" : ""}`;
+      case "remote": return tokens.length === 1 ? t("1 token") : t("{n} tokens", { n: tokens.length });
+      case "advanced": return t("Only if you know what it does");
+    }
+  }
+
+  let newFolder = $state("");
+  const addFolder = (p: string) => { if (p.trim()) shared = [...lines(shared), p.trim()].join("\n"); newFolder = ""; };
+  async function unshare(dir: string) {
+    if (await confirmIt({ title: t("Stop sharing “{name}”?", { name: dir }), body: t("The files stay on your disk. Nothing changes until you save."), ok: t("Stop sharing") }))
+      shared = lines(shared).filter((d) => d !== dir).join("\n");
+  }
+
   async function save(e: SubmitEvent) {
     e.preventDefault();
     if (!cfg) return;
@@ -93,148 +136,210 @@
   }
 </script>
 
-<main class="content">
-  <section class="pane">
-    <div class="pagehead"><div><h1>{t("Settings")}</h1><p>{t("The defaults suit most people. Changes apply right away unless noted.")}</p></div></div>
+{#snippet restart()}<span class="restart" title={t("Needs a restart")}>↻</span>{/snippet}
+
+<main class="content settings">
+  <aside class="sections" aria-label={t("Settings sections")}>
+    <h1>{t("Settings")}</h1>
+    <label class="filter sec-search">
+      <Icon name="search" /><span class="sr-only">{t("Find a setting")}</span>
+      <input bind:value={query} placeholder={t("Find a setting")} autocomplete="off"
+        onkeydown={(e) => { if (e.key === "Enter" && found[0]) section = found[0].id; }} />
+    </label>
+    <nav class="sec-list">
+      {#each found as x (x.id)}
+        <button class="sec" aria-current={section === x.id ? "page" : undefined} onclick={() => (section = x.id)}>
+          <span class="tile"><Icon name={x.icon} /></span>
+          <span class="txt"><b>{t(x.label)}</b><small>{summary(x.id)}</small></span>
+        </button>
+      {:else}
+        <p class="muted" style="padding:6px 10px;font-size:13px">{t("No setting matches.")}</p>
+      {/each}
+    </nav>
+    <p class="sec-note">{t("Changes are kept when you save them. Those marked")} <span class="restart">↻</span> {t("need a restart.")}</p>
+  </aside>
+
+  <section class="pane sec-pane">
     {#if cfg}
-      <form class="grid" onsubmit={save}>
-        <div class="panel grid">
-          <h2>{t("General")}</h2>
-          <div class="form">
-            <label class="field"><span>{t("Your name on the network")}</span><input class="input" bind:value={cfg.nick} /></label>
-            <label class="field"><span>{t("Language")}</span>
+      <form id="settings-form" class="sec-body" onsubmit={save}>
+        <select class="input sec-select" aria-label={t("Settings sections")} bind:value={section}>
+          {#each SECTIONS as x (x.id)}<option value={x.id}>{t(x.label)}</option>{/each}
+        </select>
+        <div class="sec-head"><h1>{t(current.label)}</h1></div>
+
+        {#if section === "general"}
+          <div class="group">
+            <label class="srow"><span class="lab">{t("Your name on the network")}</span><input class="input" bind:value={cfg.nick} /></label>
+            <label class="srow"><span class="lab">{t("Language")}</span>
               <select class="input" value={lang} onchange={(e) => setLanguage(e.currentTarget.value)}>
                 {#each languages as [code, name] (code)}<option value={code}>{name}</option>{/each}
               </select></label>
           </div>
-          <Switch bind:checked={cfg.auto_connect} label={t("Connect on start")} hint={t("Log in to an eD2K server and join Kad when openmule starts.")} />
-          <Switch bind:checked={cfg.check_updates} label={t("Tell me when a new version is out")} hint={t("Checks openmule's release page once a day. Nothing is installed without you.")} />
-          <div class="row"><button type="button" class="btn" onclick={() => (importing = true)}>{t("Import from eMule or aMule…")}</button>
-            <small>{t("Credits, servers, hashed files, shared folders and unfinished downloads.")}</small></div>
-        </div>
+          <div class="group-title">{t("When openmule starts")}</div>
+          <div class="group">
+            <div class="srow"><Switch bind:checked={cfg.auto_connect} label={t("Connect on start")} hint={t("Log in to an eD2K server and join Kad when openmule starts.")} /></div>
+            <div class="srow"><Switch bind:checked={cfg.check_updates} label={t("Tell me when a new version is out")} hint={t("Checks openmule's release page once a day. Nothing is installed without you.")} /></div>
+          </div>
+          <div class="group-title">{t("Coming from eMule or aMule?")}</div>
+          <div class="group">
+            <div class="srow"><span class="lab grow">{t("Import from eMule or aMule…")}<small>{t("Credits, servers, hashed files, shared folders and unfinished downloads.")}</small></span>
+              <button type="button" class="btn" onclick={() => (importing = true)}>{t("Import…")}</button></div>
+          </div>
 
-        <div class="panel grid">
-          <h2>{t("Connections")}</h2>
-          <small>{t("Connected to {where}.", { where: isLocal ? t("this computer's openmule") : conn.url })}
-            {t("Switch to another openmule, for example one on a NAS or a server.")}</small>
-          <div class="chips">
-            {#if !isLocal}<button type="button" class="chip" onclick={() => conn.use({ url: "", token: "" })}>{t("This computer")}</button>{/if}
+        {:else if section === "connections"}
+          <p class="sec-desc">{t("Connected to {where}.", { where: isLocal ? t("this computer's openmule") : conn.url })} {t("Switch to another openmule, for example one on a NAS or a server.")}</p>
+          <div class="group">
+            {#if !isLocal}
+              <div class="srow"><span class="lab grow">{t("This computer")}</span><button type="button" class="btn" onclick={() => conn.use({ url: "", token: "" })}>{t("Connect")}</button></div>
+            {/if}
             {#each connections as c (c.name)}
-              <span class="row" style="gap:2px"><button type="button" class="chip" class:on={c.url === conn.url} onclick={() => conn.use(c)}>{c.name}</button>
-                <button type="button" class="btn ghost" aria-label={t("Forget {name}", { name: c.name })} onclick={() => { conn.forget(c.name); connections = conn.saved; }}>×</button></span>
+              <div class="srow"><span class="lab grow">{c.name}<small>{c.url}</small></span>
+                {#if c.url === conn.url}<span class="status dl">{t("Connected")}</span>{:else}<button type="button" class="btn" onclick={() => conn.use(c)}>{t("Connect")}</button>{/if}
+                <button type="button" class="icon-btn small" aria-label={t("Forget {name}", { name: c.name })}
+                  onclick={async () => { if (await confirmIt({ title: t("Forget “{name}”?", { name: c.name }), body: t("You can add it again with its address and token."), ok: t("Forget") })) { conn.forget(c.name); connections = conn.saved; } }}><Icon name="close" /></button></div>
             {/each}
-            <button type="button" class="chip" onclick={() => { sessionStorage.setItem("openmule.pick", "1"); location.reload(); }}>{t("Another openmule…")}</button>
+            <div class="srow foot"><button type="button" class="btn" onclick={() => { sessionStorage.setItem("openmule.pick", "1"); location.reload(); }}>{t("Another openmule…")}</button></div>
           </div>
-          <div class="row" style="gap:8px">
-            <label class="sr-only" for="conn-name">{t("Name for this connection")}</label>
-            <input id="conn-name" class="input" style="width:260px" placeholder={t("Name for this connection")} bind:value={connName} />
-            <button type="button" class="btn" disabled={!connName.trim()} onclick={rememberThis}>{t("Remember this connection")}</button>
-          </div>
-        </div>
+          {#if !isLocal}
+            <div class="group-title">{t("Remember this connection")}</div>
+            <div class="group">
+              <div class="srow">
+                <label class="sr-only" for="conn-name">{t("Name for this connection")}</label>
+                <input id="conn-name" class="input" style="flex:1" placeholder={t("Name for this connection")} bind:value={connName} />
+                <button type="button" class="btn" disabled={!connName.trim()} onclick={rememberThis}>{t("Remember")}</button>
+              </div>
+            </div>
+          {/if}
 
-        <div class="panel grid">
-          <h2>{t("Sharing and folders")}</h2>
-          <label class="field"><span>{t("Shared folders (one per line)")}</span>
-            <textarea class="input" rows="4" bind:value={shared} placeholder="/home/me/Shared"></textarea>
-            <small>{t("Finished downloads (Incoming) are always shared. Avoid sharing your whole home folder.")}</small>
-          </label>
-          <div><FolderButton label={t("Add a folder…")} onpick={(p) => (shared = [...lines(shared), p].join("\n"))} /></div>
-          <div class="form">
-            <label class="field"><span>{t("Finished downloads (Incoming)")}</span><div class="pick"><input class="input" bind:value={cfg.incoming_dir} /><FolderButton onpick={(p) => (cfg!.incoming_dir = p)} /></div></label>
-            <label class="field"><span>{t("Downloads in progress (Temp)")}</span><div class="pick"><input class="input" bind:value={cfg.temp_dir} /><FolderButton onpick={(p) => (cfg!.temp_dir = p)} /></div></label>
+        {:else if section === "folders"}
+          <p class="sec-desc">{t("What you share with the network and where your downloads go.")}</p>
+          <div class="group-title">{t("Shared folders")}</div>
+          <div class="group">
+            {#each lines(shared) as dir (dir)}
+              <div class="srow"><span class="fic"><Icon name="folder" /></span><span class="lab grow mono-path" title={dir}>{dir}</span>
+                <button type="button" class="icon-btn small" aria-label={t("Stop sharing {name}", { name: dir })} onclick={() => unshare(dir)}><Icon name="close" /></button></div>
+            {/each}
+            <div class="srow"><span class="fic muted"><Icon name="folder" /></span><span class="lab grow mono-path" title={cfg.incoming_dir}>{cfg.incoming_dir}<small>{t("Finished downloads, always shared")}</small></span></div>
+            <div class="srow foot">
+              <label class="sr-only" for="new-folder">{t("Folder to share")}</label>
+              <input id="new-folder" class="input" style="flex:1" placeholder={t("Folder to share, e.g. /home/me/Shared")} bind:value={newFolder}
+                onkeydown={(e) => { if (e.key === "Enter") { e.preventDefault(); addFolder(newFolder); } }} />
+              <button type="button" class="btn" disabled={!newFolder.trim()} onclick={() => addFolder(newFolder)}>{t("Add")}</button>
+              <FolderButton label={t("Choose…")} onpick={addFolder} />
+            </div>
           </div>
-          <div class="grid" style="gap:8px">
-            <span style="font-weight:600">{t("Categories")}</span>
-            <small class="muted">{t("Group downloads. A category can send its finished files to its own folder, which is shared too.")}</small>
+          <p class="sec-hint">{t("Avoid sharing your whole home folder.")}</p>
+          <div class="group-title">{t("Where downloads are saved")}</div>
+          <div class="group">
+            <label class="srow"><span class="lab">{t("Finished")}</span><span class="pick"><input class="input" bind:value={cfg.incoming_dir} /><FolderButton onpick={(p) => (cfg!.incoming_dir = p)} /></span></label>
+            <label class="srow"><span class="lab">{t("In progress (temporary)")}<small>{t("Best on a fast disk")}</small></span><span class="pick"><input class="input" bind:value={cfg.temp_dir} /><FolderButton onpick={(p) => (cfg!.temp_dir = p)} /></span></label>
+          </div>
+          <div class="group-title">{t("Categories")}</div>
+          <div class="group">
             {#each cfg.categories as c, i (i)}
-              <div class="row" style="gap:8px">
-                <input class="input" style="flex:1" placeholder={t("Name")} aria-label={t("Category name")} bind:value={c.name} />
-                <input class="input" style="flex:2" placeholder={t("Folder (empty = Incoming)")} aria-label={t("Category folder")} bind:value={c.incoming_dir} />
-                <FolderButton onpick={(p) => (c.incoming_dir = p)} />
-                <button type="button" class="btn ghost danger" onclick={() => removeAt(cfg!.categories, i, "category")}>{t("Remove")}</button>
+              <div class="srow">
+                <input class="input cat-name" placeholder={t("Name")} aria-label={t("Category name")} bind:value={c.name} />
+                <span class="pick"><input class="input" placeholder={t("Same as finished downloads")} aria-label={t("Category folder")} bind:value={c.incoming_dir} /><FolderButton onpick={(p) => (c.incoming_dir = p)} /></span>
+                <button type="button" class="icon-btn small" aria-label={t("Remove the category “{name}”?", { name: c.name })} onclick={() => removeAt(cfg!.categories, i, "category")}><Icon name="close" /></button>
               </div>
             {/each}
-            <div><button type="button" class="btn" onclick={() => cfg!.categories.push({ name: "", incoming_dir: "" })}>{t("Add category")}</button></div>
+            <div class="srow foot"><button type="button" class="btn" onclick={() => cfg!.categories.push({ name: "", incoming_dir: "" })}>{t("Add category")}</button>
+              <small>{t("Group downloads. A category can send its finished files to its own folder, which is shared too.")}</small></div>
           </div>
-        </div>
 
-        <div class="panel grid">
-          <h2>{t("Bandwidth")}</h2>
+        {:else if section === "speed"}
+          <div class="group-title">{t("How do you want to use your connection?")}</div>
           <div class="chips">
             {#each presets as [label, down, up] (label)}
               <button type="button" class="chip" class:on={cfg.max_download_kbps === down && cfg.max_upload_kbps === up}
                 onclick={() => { cfg!.max_download_kbps = down; cfg!.max_upload_kbps = up; }}>{label}</button>
             {/each}
           </div>
-          <div class="form">
-            <label class="field"><span>{t("Download limit (KB/s, 0 = none)")}</span><input class="input" type="number" min="0" bind:value={cfg.max_download_kbps} /></label>
-            <label class="field"><span>{t("Upload limit (KB/s, 0 = none)")}</span><input class="input" type="number" min="0" bind:value={cfg.max_upload_kbps} /></label>
-            <label class="field"><span>{t("Upload slots")}</span><input class="input" type="number" min="1" bind:value={cfg.upload_slots} /></label>
-            <label class="field"><span>{t("Max connections")}</span><input class="input" type="number" min="10" bind:value={cfg.max_connections} /></label>
+          <div class="group-title">{t("Limits")}</div>
+          <div class="group">
+            <label class="srow"><span class="lab">{t("Download limit")}<small>{t("KB/s, 0 = none")}</small></span><input class="input num-in" type="number" min="0" bind:value={cfg.max_download_kbps} /></label>
+            <label class="srow"><span class="lab">{t("Upload limit")}<small>{t("KB/s, 0 = none")}</small></span><input class="input num-in" type="number" min="0" bind:value={cfg.max_upload_kbps} /></label>
+            <label class="srow"><span class="lab">{t("Upload slots")}</span><input class="input num-in" type="number" min="1" bind:value={cfg.upload_slots} /></label>
+            <label class="srow"><span class="lab">{t("Max connections")}</span><input class="input num-in" type="number" min="10" bind:value={cfg.max_connections} /></label>
           </div>
-          <h3 style="margin:8px 0 0">{t("Profiles")}</h3>
-          <small>{t("Save these limits under a name, then switch from the top bar (for example “Night” or “Gaming”).")}</small>
-          {#each cfg.profiles as p, i (p.name)}
-            <div class="row" style="gap:8px">
-              <button type="button" class="chip" onclick={() => applyProfile(p)}>{p.name}</button>
-              <small style="flex:1">↓ {p.max_download_kbps || "∞"} · ↑ {p.max_upload_kbps || "∞"} KB/s · {t("{n} slots", { n: p.upload_slots })} · {t("{n} connections", { n: p.max_connections })}</small>
-              <button type="button" class="btn ghost danger" onclick={() => removeAt(cfg!.profiles, i, "profile")}>{t("Remove")}</button>
+          <div class="group-title">{t("Profiles")}</div>
+          <div class="group">
+            {#each cfg.profiles as p, i (p.name)}
+              <div class="srow">
+                <span class="lab grow">{p.name}<small>↓ {p.max_download_kbps || "∞"} · ↑ {p.max_upload_kbps || "∞"} KB/s · {t("{n} slots", { n: p.upload_slots })} · {t("{n} connections", { n: p.max_connections })}</small></span>
+                <button type="button" class="btn" onclick={() => applyProfile(p)}>{t("Use")}</button>
+                <button type="button" class="icon-btn small" aria-label={t("Remove the profile “{name}”?", { name: p.name })} onclick={() => removeAt(cfg!.profiles, i, "profile")}><Icon name="close" /></button>
+              </div>
+            {/each}
+            <div class="srow foot">
+              <label class="sr-only" for="profile-name">{t("Profile name")}</label>
+              <input id="profile-name" class="input" style="flex:1;max-width:240px" placeholder={t("Profile name")} bind:value={profileName} />
+              <button type="button" class="btn" disabled={!profileName.trim()} onclick={saveProfile}>{t("Save current limits as profile")}</button>
             </div>
-          {/each}
-          <div class="row" style="gap:8px">
-            <label class="sr-only" for="profile-name">{t("Profile name")}</label>
-            <input id="profile-name" class="input" style="max-width:220px" placeholder={t("Profile name")} bind:value={profileName} />
-            <button type="button" class="btn" disabled={!profileName.trim()} onclick={saveProfile}>{t("Save current limits as profile")}</button>
           </div>
-        </div>
+          <p class="sec-hint">{t("Save these limits under a name, then switch from the top bar (for example “Night” or “Gaming”).")}</p>
 
-        <div class="panel grid">
-          <h2>{t("Connection")}</h2>
-          <Switch bind:checked={cfg.upnp} label={t("Open ports on the router automatically")} hint={t("UPnP, PCP or NAT-PMP. Gives you a High ID, so more people can send you files.")} />
-          <Switch bind:checked={cfg.obfuscation} label={t("Hide my traffic from simple filters")} hint={t("Protocol obfuscation, as in eMule and aMule.")} />
-          <Switch bind:checked={cfg.kad} label={t("Use the Kad network")} hint={t("Serverless search and sources. Needs a restart to turn on or off.")} />
-          <div class="form">
-            <label class="field"><span>{t("TCP port")}</span><input class="input" type="number" min="1" max="65535" bind:value={cfg.tcp_port} /><small>{t("Needs a restart")}</small></label>
-            <label class="field"><span>{t("UDP port")}</span><input class="input" type="number" min="1" max="65535" bind:value={cfg.udp_port} /><small>{t("Needs a restart")}</small></label>
-            <label class="field"><span>Proxy</span><input class="input" placeholder="socks5://host:1080" bind:value={cfg.proxy} /><small>{t("Optional. socks5:// or http://, with user:pass@ if needed. Covers TCP; Kad and other UDP traffic stay direct.")}</small></label>
-            <label class="field"><span>{t("Network address to use")}</span><input class="input" placeholder={t("Any")} bind:value={cfg.bind_address} /><small>{t("Optional. Your IPv4 address on one interface (a VPN, say), so all eD2K and Kad traffic goes through it. Needs a restart.")}</small></label>
+        {:else if section === "network"}
+          <div class="group">
+            <div class="srow"><Switch bind:checked={cfg.upnp} label={t("Open ports on the router automatically")} hint={t("UPnP, PCP or NAT-PMP. Gives you a High ID, so more people can send you files.")} /></div>
+            <div class="srow"><Switch bind:checked={cfg.obfuscation} label={t("Hide my traffic from simple filters")} hint={t("Protocol obfuscation, as in eMule and aMule.")} /></div>
+            <div class="srow"><Switch bind:checked={cfg.kad} label={t("Use the Kad network")} hint={t("Serverless search and sources.")} restart /></div>
           </div>
-        </div>
+          <div class="group-title">{t("Ports")}</div>
+          <div class="group">
+            <label class="srow"><span class="lab">{t("TCP port")} {@render restart()}</span><input class="input num-in" type="number" min="1" max="65535" bind:value={cfg.tcp_port} /></label>
+            <label class="srow"><span class="lab">{t("UDP port")} {@render restart()}</span><input class="input num-in" type="number" min="1" max="65535" bind:value={cfg.udp_port} /></label>
+          </div>
+          <div class="group-title">{t("Optional")}</div>
+          <div class="group">
+            <label class="srow"><span class="lab">Proxy<small>{t("socks5:// or http://, with user:pass@ if needed. Covers TCP; Kad and other UDP traffic stay direct.")}</small></span><input class="input" placeholder="socks5://host:1080" bind:value={cfg.proxy} /></label>
+            <label class="srow"><span class="lab">{t("Network address to use")} {@render restart()}<small>{t("Your IPv4 address on one interface (a VPN, say), so all eD2K and Kad traffic goes through it.")}</small></span><input class="input" placeholder={t("Any")} bind:value={cfg.bind_address} /></label>
+          </div>
 
-        <details class="panel">
-          <summary style="cursor:pointer;font-weight:600">{t("Advanced")}</summary>
-          <div class="form" style="margin-top:14px">
-            <label class="field"><span>{t("Server list URL")}</span><input class="input" bind:value={cfg.server_met_url} /></label>
-            <label class="field"><span>{t("Kad bootstrap (nodes.dat) URL")}</span><input class="input" bind:value={cfg.nodes_dat_url} /></label>
-            <label class="field"><span>{t("Remote access address")}</span><input class="input" bind:value={cfg.api_bind} /><small>{t("127.0.0.1 keeps it local. Other addresses require the access token. Needs a restart.")}</small></label>
-            <label class="field"><span>{t("Data folder")}</span><input class="input" value={cfg.data_dir} readonly /></label>
+        {:else if section === "remote"}
+          <p class="sec-desc">{t("Control this openmule from a browser, a phone or another computer.")}</p>
+          <div class="group">
+            <label class="srow"><span class="lab">{t("Remote access address")} {@render restart()}<small>{t("127.0.0.1 keeps it local. Other addresses require the access token.")}</small></span><input class="input" bind:value={cfg.api_bind} /></label>
           </div>
-          <div class="grid" style="gap:8px;margin-top:14px">
-            <span style="font-weight:600">{t("Access tokens")}</span>
-            <small class="muted">{t("Give apps and dashboards their own token with only the rights they need. Revoke one at any time.")}</small>
+          <div class="group-title">{t("Access tokens")}</div>
+          <div class="group">
             {#each tokens as tok (tok.name)}
-              <div class="row" style="gap:8px"><span style="flex:1">{tok.name} <span class="muted">· {SCOPES[tok.scope]} · {tok.hint}…</span></span>
+              <div class="srow"><span class="lab grow">{tok.name}<small>{SCOPES[tok.scope]} · {tok.hint}…</small></span>
                 <button type="button" class="btn ghost danger" onclick={() => revoke(tok)}>{t("Revoke")}</button></div>
             {/each}
-            <div class="row" style="gap:8px">
+            <div class="srow foot">
               <input class="input" style="flex:1" placeholder={t("Name, e.g. Phone")} aria-label={t("Token name")} bind:value={tokenName} />
               <select class="input" style="width:auto" aria-label={t("Token rights")} bind:value={tokenScope}>
                 {#each Object.entries(SCOPES) as [v, l] (v)}<option value={v}>{l}</option>{/each}
               </select>
               <button type="button" class="btn" disabled={!tokenName.trim()} onclick={createToken}>{t("Create")}</button>
             </div>
-            {#if fresh}
-              <div class="row" style="gap:8px"><small style="flex:1">{t("Token for {name} (shown once):", { name: fresh.name })} <code style="word-break:break-all">{fresh.token}</code></small>
-                <button type="button" class="btn ghost" onclick={() => copy(fresh!.token).then(() => toast(t("Token copied")), fail)}>{t("Copy")}</button></div>
-            {/if}
           </div>
-        </details>
+          {#if fresh}
+            <div class="group" style="margin-top:10px">
+              <div class="srow"><span class="lab grow">{t("Token for {name} (shown once):", { name: fresh.name })}<small><code style="word-break:break-all">{fresh.token}</code></small></span>
+                <button type="button" class="btn" onclick={() => copy(fresh!.token).then(() => toast(t("Token copied")), fail)}>{t("Copy")}</button></div>
+            </div>
+          {/if}
+          <p class="sec-hint">{t("Give apps and dashboards their own token with only the rights they need. Revoke one at any time.")}</p>
 
-        <div class="row savebar">
-          <button class="btn primary" type="submit" disabled={!dirty}>{t("Save changes")}</button>
-          {#if dirty}<button class="btn ghost" type="button" onclick={async () => { if (await confirmIt({ title: t("Discard your changes?"), body: t("Settings go back to how they were last saved."), ok: t("Discard"), no: t("Keep editing") })) load(); }}>{t("Discard")}</button>{/if}
-        </div>
+        {:else}
+          <p class="sec-desc">{t("The defaults suit most people.")}</p>
+          <div class="group">
+            <label class="srow"><span class="lab">{t("Server list URL")}</span><input class="input" bind:value={cfg.server_met_url} /></label>
+            <label class="srow"><span class="lab">{t("Kad bootstrap (nodes.dat) URL")}</span><input class="input" bind:value={cfg.nodes_dat_url} /></label>
+            <label class="srow"><span class="lab">{t("Data folder")}</span><input class="input" value={cfg.data_dir} readonly /></label>
+          </div>
+        {/if}
+
       </form>
+      {#if dirty}
+        <div class="row savebar">
+          <span class="muted grow">{t("Unsaved changes")}</span>
+          <button class="btn ghost" type="button" onclick={async () => { if (await confirmIt({ title: t("Discard your changes?"), body: t("Settings go back to how they were last saved."), ok: t("Discard"), no: t("Keep editing") })) load(); }}>{t("Discard")}</button>
+          <button class="btn primary" type="submit" form="settings-form">{t("Save changes")}</button>
+        </div>
+      {/if}
     {/if}
   </section>
 </main>
