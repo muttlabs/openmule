@@ -43,6 +43,9 @@
 
   // The first-run assistant, until the daemon's config says it was done.
   let setup = $state(false);
+  // Settings → "Another openmule…" asks for the connection screen once.
+  let picking = $state(sessionStorage.getItem("openmule.pick") === "1");
+  sessionStorage.removeItem("openmule.pick");
   let cfg = $state<Config | null>(null);
   let checked = false;
   $effect(() => {
@@ -91,8 +94,8 @@
   }
 </script>
 
-{#if app.authorized === false || (app.offline && !app.status)}
-  <Login offline={app.authorized !== false} />
+{#if picking || app.authorized === false || (app.offline && !app.status)}
+  <Login offline={!picking && app.authorized !== false} done={() => (picking = false)} />
 {:else}
   <div class="app">
     <nav class="nav" class:open={menuOpen} aria-label="Main">

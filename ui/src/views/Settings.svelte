@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { del, get, post, put } from "../lib/api";
+  import { conn, del, get, post, put } from "../lib/api";
   import { copy } from "../lib/format";
   import { act, fail, toast } from "../lib/state.svelte";
   import Switch from "../lib/Switch.svelte";
@@ -11,6 +11,14 @@
   let saved = $state("");
   let shared = $state("");
   let importing = $state(false);
+  // Which openmule this window controls (kept in this browser / desktop app, not the daemon).
+  let connections = $state(conn.saved);
+  let connName = $state("");
+  const isLocal = !conn.url || conn.url === (window as { __OPENMULE_URL__?: string }).__OPENMULE_URL__;
+  function rememberThis() {
+    conn.remember({ name: connName.trim(), url: conn.url, token: conn.token });
+    connections = conn.saved; connName = "";
+  }
 
   async function load() {
     try {
@@ -91,6 +99,25 @@
           <Switch bind:checked={cfg.check_updates} label="Tell me when a new version is out" hint="Checks openmule's release page once a day. Nothing is installed without you." />
           <div class="row"><button type="button" class="btn" onclick={() => (importing = true)}>{t("Import from eMule or aMule…")}</button>
             <small>Credits, servers, hashed files, shared folders and unfinished downloads.</small></div>
+        </div>
+
+        <div class="panel grid">
+          <h2>{t("Connections")}</h2>
+          <small>{t("Connected to {where}.", { where: isLocal ? t("this computer's openmule") : conn.url })}
+            {t("Switch to another openmule, for example one on a NAS or a server.")}</small>
+          <div class="chips">
+            {#if !isLocal}<button type="button" class="chip" onclick={() => conn.use({ url: "", token: "" })}>{t("This computer")}</button>{/if}
+            {#each connections as c (c.name)}
+              <span class="row" style="gap:2px"><button type="button" class="chip" class:on={c.url === conn.url} onclick={() => conn.use(c)}>{c.name}</button>
+                <button type="button" class="btn ghost" aria-label={t("Forget {name}", { name: c.name })} onclick={() => { conn.forget(c.name); connections = conn.saved; }}>×</button></span>
+            {/each}
+            <button type="button" class="chip" onclick={() => { sessionStorage.setItem("openmule.pick", "1"); location.reload(); }}>{t("Another openmule…")}</button>
+          </div>
+          <div class="row" style="gap:8px">
+            <label class="sr-only" for="conn-name">{t("Name for this connection")}</label>
+            <input id="conn-name" class="input" style="max-width:220px" placeholder={t("Name for this connection")} bind:value={connName} />
+            <button type="button" class="btn" disabled={!connName.trim()} onclick={rememberThis}>{t("Remember this connection")}</button>
+          </div>
         </div>
 
         <div class="panel grid">

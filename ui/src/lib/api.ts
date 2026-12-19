@@ -4,9 +4,12 @@ import type { EngineEvent } from "./types";
 
 const KEY_URL = "openmule.url";
 const KEY_TOKEN = "openmule.token";
+const KEY_SAVED = "openmule.connections";
+
+/** A remembered openmule to connect to (this computer's, a NAS, a seedbox…). */
+export interface Connection { name: string; url: string; token: string }
 
 export const conn = {
-  /** Base URL of the daemon; empty means the page's own origin. */
   /** Base URL of the daemon; empty means the page's own origin. The desktop app injects
    * the address of its embedded engine as `window.__OPENMULE_URL__`. */
   get url(): string {
@@ -16,6 +19,21 @@ export const conn = {
   save(url: string, token: string) {
     localStorage.setItem(KEY_URL, url.replace(/\/+$/, ""));
     localStorage.setItem(KEY_TOKEN, token);
+  },
+  get saved(): Connection[] {
+    try { return JSON.parse(localStorage.getItem(KEY_SAVED) ?? "[]"); } catch { return []; }
+  },
+  remember(c: Connection) {
+    const list = this.saved.filter((x) => x.name !== c.name);
+    localStorage.setItem(KEY_SAVED, JSON.stringify([...list, { ...c, url: c.url.replace(/\/+$/, "") }]));
+  },
+  forget(name: string) {
+    localStorage.setItem(KEY_SAVED, JSON.stringify(this.saved.filter((x) => x.name !== name)));
+  },
+  /** Switch to another openmule; reloads so every view starts clean. */
+  use(c: Pick<Connection, "url" | "token">) {
+    this.save(c.url, c.token);
+    location.reload();
   },
 };
 
