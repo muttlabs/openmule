@@ -3,7 +3,7 @@
   import Icon from "./lib/Icon.svelte";
   import Logo from "./lib/Logo.svelte";
   import { rate } from "./lib/format";
-  import { act, addOrSearch, app, go, start, type View } from "./lib/state.svelte";
+  import { act, addOrSearch, app, filterOf, go, start, type Filter, type View } from "./lib/state.svelte";
   import { post } from "./lib/api";
   import Login from "./views/Login.svelte";
   import Transfers from "./views/Transfers.svelte";
@@ -17,10 +17,21 @@
   import { get } from "./lib/api";
   import type { Config } from "./lib/types";
 
-  const nav: [View, string][] = [
-    ["transfers", "Transfers"], ["search", "Search"], ["library", "Library"],
-    ["network", "Network"], ["stats", "Statistics"],
+  // Sidebar, grouped like a source list: download states, categories, sharing, tools.
+  const states: [Filter, string, string][] = [
+    ["all", "All", "transfers"], ["active", "Active", "down"], ["queued", "Queued", "queue"],
+    ["sources", "No sources", "nosrc"], ["paused", "Paused", "pause"], ["completed", "Completed", "check"],
   ];
+  const tools: [View, string][] = [["search", "Search"], ["network", "Network"], ["stats", "Statistics"]];
+  const counts = $derived.by(() => {
+    const c: Record<string, number> = { all: app.downloads.length };
+    for (const d of app.downloads) {
+      const f = filterOf(d);
+      c[f] = (c[f] ?? 0) + 1;
+      c[`cat:${d.category}`] = (c[`cat:${d.category}`] ?? 0) + 1;
+    }
+    return c;
+  });
 
   let input = $state("");
   let box: HTMLInputElement | undefined = $state();
@@ -94,6 +105,13 @@
     menuOpen = false;
     go(v);
   }
+  function show(filter: Filter, category: string | null = null) {
+    app.filter = filter;
+    app.category = category;
+    navigate("transfers");
+  }
+  const on = (filter: Filter, category: string | null = null) =>
+    app.view === "transfers" && app.filter === filter && app.category === category ? "page" : undefined;
 </script>
 
 {#if picking || app.authorized === false || (app.offline && !app.status)}
@@ -102,27 +120,40 @@
   <div class="app">
     <nav class="nav" class:open={menuOpen} aria-label={t("Main")}>
       <div class="brand"><Logo /><b>openmule</b></div>
-      {#each nav as [id, label] (id)}
+      <h2>{t("Downloads")}</h2>
+      {#each states as [f, label, icon] (f)}
+        <a href="#/transfers" aria-current={on(f)} onclick={(e) => { e.preventDefault(); show(f); }}>
+          <Icon name={icon} />{t(label)}{#if counts[f]}<span class="count">{counts[f]}</span>{/if}
+        </a>
+      {/each}
+      {#if cfg?.categories.length}
+        <h2>{t("Categories")}</h2>
+        {#each cfg.categories as c, i (c.name)}
+          <a href="#/transfers" aria-current={on("all", c.name)} onclick={(e) => { e.preventDefault(); show("all", c.name); }}>
+            <i class="dot" style:--c={`var(--cat-${i % 6})`}></i>{c.name}{#if counts[`cat:${c.name}`]}<span class="count">{counts[`cat:${c.name}`]}</span>{/if}
+          </a>
+        {/each}
+      {/if}
+      <h2>{t("Sharing")}</h2>
+      <a href="#/transfers" aria-current={on("uploading")} onclick={(e) => { e.preventDefault(); show("uploading"); }}>
+        <Icon name="up" />{t("Uploading")}{#if app.uploads.active.length}<span class="count">{app.uploads.active.length}</span>{/if}
+      </a>
+      <a href="#/transfers" aria-current={on("waiting")} onclick={(e) => { e.preventDefault(); show("waiting"); }}>
+        <Icon name="queue" />{t("Waiting queue")}{#if app.uploads.waiting.length}<span class="count">{app.uploads.waiting.length}</span>{/if}
+      </a>
+      <a href="#/library" aria-current={app.view === "library" ? "page" : undefined} onclick={(e) => { e.preventDefault(); navigate("library"); }}>
+        <Icon name="library" />{t("Library")}{#if s?.shared_files}<span class="count">{s.shared_files.toLocaleString()}</span>{/if}
+      </a>
+      <h2>{t("Tools")}</h2>
+      {#each tools as [id, label] (id)}
         <a href={`#/${id}`} aria-current={app.view === id ? "page" : undefined} onclick={(e) => { e.preventDefault(); navigate(id); }}>
           <Icon name={id} />{t(label)}
-          {#if id === "transfers" && s?.downloads}<span class="count">{s.downloads}</span>{/if}
-          {#if id === "library" && s?.shared_files}<span class="count">{s.shared_files.toLocaleString()}</span>{/if}
         </a>
       {/each}
       <div class="spacer"></div>
       <a href="#/settings" aria-current={app.view === "settings" ? "page" : undefined} onclick={(e) => { e.preventDefault(); navigate("settings"); }}>
         <Icon name="settings" />{t("Settings")}
       </a>
-      <div class="meters">
-        <div class="meter"><span class="dir down">↓</span><strong>{rate(s?.download_rate ?? 0)}</strong><small>{s ? (s.connections === 1 ? t("1 connection") : t("{n} connections", { n: s.connections })) : "…"}</small></div>
-        <div class="meter"><span class="dir up">↑</span><strong>{rate(s?.upload_rate ?? 0)}</strong><small>{s ? (s.shared_files === 1 ? t("1 file shared") : t("{n} files shared", { n: s.shared_files })) : "…"}</small></div>
-        <div class="netstate">
-          {#if app.offline}<span class="pill warn">{t("Daemon unreachable")}</span>{/if}
-          {#if s?.update}<a class="pill kad" href={s.update.url} target={desktop ? undefined : "_blank"} rel="noopener">{t("openmule {v} is out", { v: s.update.version })}</a>{/if}
-          {#if ed2k}<span class="pill" class:ed2k={s?.server?.high_id} class:warn={!s?.server?.high_id}>{ed2k}</span>{/if}
-          {#if kad}<span class="pill" class:kad={s?.kad.connected && !s?.kad.firewalled} class:warn={!s?.kad.connected || s?.kad.firewalled}>{kad}</span>{/if}
-        </div>
-      </div>
     </nav>
     <div class="main">
       <header class="topbar">
@@ -156,6 +187,17 @@
       {:else if app.view === "network"}<Network />
       {:else if app.view === "stats"}<Stats />
       {:else}<Settings />{/if}
+      <footer class="statusbar" role="status">
+        {#if app.offline}<span class="pill warn">{t("Daemon unreachable")}</span>{/if}
+        {#if ed2k}<span><i class="dot" style:--c={s?.server?.high_id ? "var(--ed2k)" : "var(--queued)"}></i>{ed2k}{#if s?.server} · {s.server.name}{/if}</span>{/if}
+        {#if kad}<span><i class="dot" style:--c={s?.kad.connected && !s?.kad.firewalled ? "var(--kad)" : "var(--queued)"}></i>{kad}{#if s?.kad.connected} · {t("{n} contacts", { n: s.kad.contacts.toLocaleString() })}{/if}</span>{/if}
+        {#if s?.update}<a href={s.update.url} target={desktop ? undefined : "_blank"} rel="noopener">{t("openmule {v} is out", { v: s.update.version })}</a>{/if}
+        <span class="grow"></span>
+        <span class="num" title={t("Download speed")}>↓ {rate(s?.download_rate ?? 0)}</span>
+        <span class="num" title={t("Upload speed")}>↑ {rate(s?.upload_rate ?? 0)}</span>
+        {#if profile}<span class="hide-sm">{t("Profile: {name}", { name: profile })}</span>{/if}
+        <span class="keys hide-sm"><kbd>⌘K</kbd> {t("add or search")} <kbd>↑↓</kbd> {t("select")} <kbd>P</kbd> {t("pause")}</span>
+      </footer>
     </div>
   </div>
 {/if}

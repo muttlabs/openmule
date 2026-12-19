@@ -1,12 +1,23 @@
 // App-wide reactive state: polled status, live events, toasts and the current view.
 import { ApiError, events, get, post } from "./api";
-import type { EngineEvent, Status } from "./types";
+import type { Download, EngineEvent, Status, Uploads } from "./types";
 import { t } from "./i18n";
 
 export type View = "transfers" | "search" | "library" | "network" | "stats" | "settings";
 const VIEWS: View[] = ["transfers", "search", "library", "network", "stats", "settings"];
 
 interface Toast { id: number; text: string; error: boolean }
+
+/** The sidebar's transfer lists: download states plus the two upload lists. */
+export type Filter = "all" | "active" | "queued" | "sources" | "paused" | "completed" | "uploading" | "waiting";
+
+/** Which sidebar filter a download falls under (besides "all"). */
+export function filterOf(d: Download): Filter {
+  if (d.status === "complete") return "completed";
+  if (d.status === "paused" || d.status === "error") return "paused";
+  if (d.rate > 0 || d.status === "completing") return "active";
+  return d.sources === 0 ? "sources" : "queued";
+}
 
 function viewFromHash(): View {
   const v = location.hash.replace(/^#\/?/, "").split("?")[0] as View;
@@ -24,6 +35,12 @@ export const app = $state({
   history: [] as { down: number; up: number }[],
   /** A search typed into the top bar, handed to the Search view. */
   pendingSearch: "",
+  /** Downloads and uploads, shared by the sidebar counts and the Transfers view. */
+  downloads: [] as Download[],
+  uploads: { active: [], waiting: [] } as Uploads,
+  filter: "all" as Filter,
+  /** Category filter: null for every category, "" for downloads without one. */
+  category: null as string | null,
   /** Bumped by SSE events so views can refresh without waiting for their poll. */
   tick: 0,
 });
@@ -58,6 +75,7 @@ export async function act<T>(fn: () => Promise<T>, done?: string | ((r: T) => st
     const r = await fn();
     if (done) toast(typeof done === "string" ? done : done(r));
     app.tick++;
+    refreshLists();
     return r;
   } catch (e) {
     fail(e);
@@ -92,6 +110,12 @@ async function refreshStatus() {
   }
 }
 
+export async function refreshLists() {
+  try {
+    [app.downloads, app.uploads] = await Promise.all([get<Download[]>("/downloads"), get<Uploads>("/uploads")]);
+  } catch { /* the shell shows connection problems */ }
+}
+
 let stopEvents: (() => void) | null = null;
 
 function onEvent(e: EngineEvent) {
@@ -107,7 +131,7 @@ function onEvent(e: EngineEvent) {
       if (e.level === "warn" || e.level === "error") toast(e.message, e.level === "error");
       break;
   }
-  if (e.type !== "stats" && e.type !== "log") app.tick++;
+  if (e.type !== "stats" && e.type !== "log") { app.tick++; refreshLists(); }
 }
 
 function notify(title: string, body: string) {
@@ -123,7 +147,9 @@ export async function start() {
   stopEvents?.();
   await refreshStatus();
   if (app.authorized === false) return;
-  timer = setInterval(refreshStatus, 1000);
+  refreshLists();
+  let n = 0;
+  timer = setInterval(() => { refreshStatus(); if (++n % 2 === 0) refreshLists(); }, 1000);
   stopEvents = events(onEvent);
   if ("Notification" in window && Notification.permission === "default") {
     // Asked once, on the first user gesture, as browsers require.
