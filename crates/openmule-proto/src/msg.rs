@@ -124,11 +124,12 @@ pub struct HelloInfo {
 impl HelloInfo {
     fn tags(&self) -> Vec<Tag> {
         let udp = u32::from(self.kad_udp_port) << 16 | u32::from(self.udp_port);
-        // MiscOptions1: AICH v1, unicode, UDP v4, no compression, no SUI, SX1 v3 (deprecated,
-        // SX2 used), ext. requests v0, comments v1, no peercache, shares hidden, multipacket.
-        let misc1 = 1 << 29 | 1 << 28 | 4 << 24 | 3 << 12 | 1 << 4 | 1 << 2 | 1 << 1;
-        // MiscOptions2: file identifiers, SX2, ext multipacket, large files, Kad version.
-        let misc2 = 1 << 13 | 1 << 10 | 1 << 5 | 1 << 4 | 0x0A;
+        // MiscOptions1: unicode, comments v1, shared files hidden. Everything else (AICH,
+        // UDP reasks, compression, SX1, extended requests, multipacket) is announced as
+        // unsupported so peers fall back to the plain request sequence.
+        let misc1 = 1 << 28 | 1 << 4 | 1 << 2;
+        // MiscOptions2: SX2, crypt layer supported + requested, large files, Kad version.
+        let misc2 = 1 << 10 | 1 << 8 | 1 << 7 | 1 << 4 | 0x0A;
         let (ma, mi, up) = self.version;
         let ver = OPENMULE_CLIENT_ID << 24 | ma << 17 | mi << 10 | up << 7;
         vec![

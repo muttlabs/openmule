@@ -15,6 +15,7 @@ openmule-proto = { path = "crates/openmule-proto" }
 openmule-kad = { path = "crates/openmule-kad" }
 openmule-storage = { path = "crates/openmule-storage" }
 md4 = "0.11"
+md-5 = "0.11"
 sha1 = "0.11"
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 thiserror = "2"

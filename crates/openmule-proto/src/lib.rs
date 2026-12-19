@@ -4,6 +4,7 @@
 //! `docs/protocol/` for the prose description and upstream references.
 
 pub mod aich;
+pub mod crypt;
 pub mod hash;
 pub mod io;
 pub mod link;
