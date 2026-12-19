@@ -4,12 +4,13 @@
   import { bytes, ftype } from "../lib/format";
   import { act, app, fail } from "../lib/state.svelte";
   import type { Search, SearchResult } from "../lib/types";
+  import { t } from "../lib/i18n";
 
   const TYPES: [string, string][] = [
-    ["", "Any type"], ["Video", "Video"], ["Audio", "Audio"], ["Image", "Images"],
-    ["Doc", "Documents"], ["Pro", "Programs"], ["Iso", "Disk images"], ["Arc", "Archives"],
+    ["", t("Any type")], ["Video", t("Video")], ["Audio", t("Audio")], ["Image", t("Images")],
+    ["Doc", t("Documents")], ["Pro", t("Programs")], ["Iso", t("Disk images")], ["Arc", t("Archives")],
   ];
-  const NETWORKS: [string, string][] = [["all", "eD2K + Kad"], ["server", "eD2K servers"], ["kad", "Kad"]];
+  const NETWORKS: [string, string][] = [["all", "eD2K + Kad"], ["server", t("eD2K servers")], ["kad", "Kad"]];
 
   let text = $state("");
   let type = $state("");
@@ -73,7 +74,7 @@
   }
 
   async function download(r: SearchResult) {
-    await act(() => post<{ message?: string }>("/downloads", { search_id: search!.id, hash: r.hash }), `Downloading ${r.name}`);
+    await act(() => post<{ message?: string }>("/downloads", { search_id: search!.id, hash: r.hash }), t("Downloading {name}", { name: r.name }));
     r.known = true;
   }
 
@@ -87,45 +88,45 @@
 <main class="content">
   <section class="pane">
     <div class="pagehead">
-      <div><h1>Search</h1><p>Searches eD2K servers and Kad at once. Results with more sources download faster.</p></div>
+      <div><h1>{t("Search")}</h1><p>{t("Searches eD2K servers and Kad at once. Results with more sources download faster.")}</p></div>
     </div>
     <form class="toolbar" onsubmit={run}>
-      <input class="input" style="flex:1;min-width:200px" bind:value={text} placeholder="What are you looking for?" aria-label="Search text" />
-      <select class="input" bind:value={type} aria-label="File type">
+      <input class="input" style="flex:1;min-width:200px" bind:value={text} placeholder={t("What are you looking for?")} aria-label={t("Search text")} />
+      <select class="input" bind:value={type} aria-label={t("File type")}>
         {#each TYPES as [v, l] (v)}<option value={v}>{l}</option>{/each}
       </select>
-      <button class="btn primary" type="submit" disabled={!text.trim()}>Search</button>
-      <button class="btn ghost" type="button" onclick={() => (showFilters = !showFilters)}>{showFilters ? "Fewer options" : "More options"}</button>
+      <button class="btn primary" type="submit" disabled={!text.trim()}>{t("Search")}</button>
+      <button class="btn ghost" type="button" onclick={() => (showFilters = !showFilters)}>{t(showFilters ? "Fewer options" : "More options")}</button>
     </form>
     {#if showFilters}
       <div class="toolbar">
-        <label class="field"><span>Network</span>
+        <label class="field"><span>{t("Network")}</span>
           <select class="input" bind:value={network}>{#each NETWORKS as [v, l] (v)}<option value={v}>{l}</option>{/each}</select>
         </label>
-        <label class="field"><span>Minimum size (MB)</span><input class="input" type="number" min="0" bind:value={minSize} style="width:140px" /></label>
+        <label class="field"><span>{t("Minimum size (MB)")}</span><input class="input" type="number" min="0" bind:value={minSize} style="width:140px" /></label>
       </div>
     {/if}
 
     {#if search}
       <div class="toolbar">
         <span class="muted">
-          {search.results.length} result{search.results.length === 1 ? "" : "s"} for “{search.text}”{search.running ? " · still searching…" : ""}
+          {t(search.results.length === 1 ? "1 result for “{text}”" : "{n} results for “{text}”", { n: search.results.length, text: search.text })}{search.running ? ` · ${t("still searching…")}` : ""}
         </span>
         <span style="flex:1"></span>
-        <label class="row muted" style="font-size:13px;gap:6px"><input type="checkbox" bind:checked={hideKnown} />Hide files I have</label>
-        <select class="input" bind:value={sort} aria-label="Sort by">
-          <option value="sources">Most sources</option><option value="size">Largest</option><option value="name">Name</option>
+        <label class="row muted" style="font-size:13px;gap:6px"><input type="checkbox" bind:checked={hideKnown} />{t("Hide files I have")}</label>
+        <select class="input" bind:value={sort} aria-label={t("Sort by")}>
+          <option value="sources">{t("Most sources")}</option><option value="size">{t("Largest")}</option><option value="name">{t("Name")}</option>
         </select>
-        {#if search.more}<button class="btn" onclick={more}>More results</button>{/if}
+        {#if search.more}<button class="btn" onclick={more}>{t("More results")}</button>{/if}
       </div>
       {#if results.length === 0}
         <div class="table empty">
-          {#if search.running}<h3>Searching…</h3><p>Results appear as servers and Kad nodes answer.</p>
-          {:else}<h3>No results</h3><p>Try fewer or different words, or another file type.</p>{/if}
+          {#if search.running}<h3>{t("Searching…")}</h3><p>{t("Results appear as servers and Kad nodes answer.")}</p>
+          {:else}<h3>{t("No results")}</h3><p>{t("Try fewer or different words, or another file type.")}</p>{/if}
         </div>
       {:else}
         <div class="table"><table>
-          <thead><tr><th>Name</th><th class="num">Size</th><th class="num">Sources</th><th></th></tr></thead>
+          <thead><tr><th>{t("Name")}</th><th class="num">{t("Size")}</th><th class="num">{t("Sources")}</th><th></th></tr></thead>
           <tbody>
             {#each results as r (r.hash)}
               {@const [cls, label] = ftype(r.name)}
@@ -135,10 +136,10 @@
                   {#if meta(r)}<div class="sub">{meta(r)}</div>{/if}
                 </div></div></td>
                 <td class="num">{bytes(r.size)}</td>
-                <td class="num">{r.sources}{#if r.complete_sources}<span class="muted"> · {r.complete_sources} full</span>{/if}</td>
+                <td class="num">{r.sources}{#if r.complete_sources}<span class="muted"> · {t("{n} complete", { n: r.complete_sources })}</span>{/if}</td>
                 <td class="num">
-                  {#if r.known}<span class="muted">Already have it</span>
-                  {:else}<button class="btn small primary" onclick={() => download(r)}>Download</button>{/if}
+                  {#if r.known}<span class="muted">{t("Already have it")}</span>
+                  {:else}<button class="btn small primary" onclick={() => download(r)}>{t("Download")}</button>{/if}
                 </td>
               </tr>
             {/each}
@@ -146,7 +147,7 @@
         </table></div>
       {/if}
     {:else}
-      <div class="table empty"><h3>Find files on eD2K and Kad</h3><p>Type a few words and press Enter. You can also type in the box at the top from any page.</p></div>
+      <div class="table empty"><h3>{t("Find files on eD2K and Kad")}</h3><p>{t("Type a few words and press Enter. You can also type in the box at the top from any page.")}</p></div>
     {/if}
   </section>
 </main>
