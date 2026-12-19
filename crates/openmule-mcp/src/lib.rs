@@ -153,6 +153,12 @@ pub fn tools() -> Vec<Value> {
             &[],
         ),
         tool(
+            "import_emule",
+            "Import an eMule or aMule profile from this machine: credits, servers, known files, shared folders; optionally the identity (user hash + key, needs a restart) and unfinished downloads (moved). Without path, the first profile found.",
+            json!({ "path": { "type": "string" }, "identity": { "type": "boolean" }, "downloads": { "type": "boolean" } }),
+            &[],
+        ),
+        tool(
             "add_link",
             "Handle any ed2k:// link: file (download), server (add), serverlist or nodeslist (import).",
             json!({ "link": { "type": "string" } }),
@@ -231,6 +237,22 @@ pub async fn call(e: &Engine, name: &str, a: &Value) -> Result<Value, String> {
             };
             let (name, added, skipped) = e.import_collection(&data).await?;
             Ok(json!({ "name": name, "added": added, "skipped": skipped }))
+        }
+        "import_emule" => {
+            let path = match arg_str(a, "path") {
+                Some(p) => std::path::PathBuf::from(p),
+                None => openmule_core::migrate::find_profiles()
+                    .into_iter()
+                    .next()
+                    .ok_or("no eMule or aMule profile found on this machine")?
+                    .path,
+            };
+            let flag = |k| a.get(k).and_then(Value::as_bool).unwrap_or(false);
+            let opts = openmule_core::migrate::ImportOptions {
+                identity: flag("identity"),
+                downloads: flag("downloads"),
+            };
+            Ok(to_value(e.import_profile(&path, opts).await?))
         }
         "search" => {
             let mb = |k| {

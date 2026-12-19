@@ -10,6 +10,7 @@ pub mod http;
 pub mod kad;
 pub mod library;
 pub mod limiter;
+pub mod migrate;
 pub mod nat;
 pub mod pcp;
 pub mod peer;

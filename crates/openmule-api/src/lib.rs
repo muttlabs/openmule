@@ -67,6 +67,11 @@ pub fn router(e: Engine, web_dir: PathBuf) -> Router {
         )
         .route("/links", post(add_link))
         .route("/collections", post(import_collection))
+        .route(
+            "/import/profiles",
+            get(|| async { ok(openmule_core::migrate::find_profiles()) }),
+        )
+        .route("/import", post(import_profile))
         .route("/collections/export", post(export_collection))
         .route("/servers", get(servers).post(add_server))
         .route("/servers/connect", post(connect))
@@ -198,7 +203,9 @@ fn granted(cfg: &Config, presented: Option<&str>, loopback: bool) -> Option<Scop
 
 /// The scope a request needs: settings and tokens are admin, other changes control.
 fn needed(method: &axum::http::Method, path: &str) -> Scope {
+    // Importing reads folders on the daemon's machine and replaces our identity.
     let admin = path.starts_with("/api/v1/tokens")
+        || path.starts_with("/api/v1/import")
         || (path.starts_with("/api/v1/config") && method != axum::http::Method::GET);
     if admin {
         Scope::Admin
@@ -275,6 +282,18 @@ async fn import_collection(State(a): State<App>, Json(b): Json<ImportBody>) -> A
     let data = openmule_core::util::from_base64(&b.data).map_err(bad)?;
     let (name, added, skipped) = a.e.import_collection(&data).await.map_err(bad)?;
     ok(json!({ "name": name, "added": added, "skipped": skipped }))
+}
+
+#[derive(Deserialize)]
+struct ProfileBody {
+    path: PathBuf,
+    #[serde(flatten)]
+    opts: openmule_core::migrate::ImportOptions,
+}
+
+/// Imports an eMule/aMule profile folder (see `/import/profiles`).
+async fn import_profile(State(a): State<App>, Json(b): Json<ProfileBody>) -> ApiResult {
+    ok(a.e.import_profile(&b.path, b.opts).await.map_err(bad)?)
 }
 
 #[derive(Deserialize)]
@@ -710,6 +729,10 @@ mod tests {
         assert_eq!(needed(&Method::GET, "/api/v1/config"), Scope::Read);
         assert_eq!(needed(&Method::PUT, "/api/v1/config"), Scope::Admin);
         assert_eq!(needed(&Method::GET, "/api/v1/tokens"), Scope::Admin);
+        assert_eq!(
+            needed(&Method::GET, "/api/v1/import/profiles"),
+            Scope::Admin
+        );
         // Without a main token, loopback is admin and scoped tokens still work.
         c.api_token.clear();
         assert_eq!(granted(&c, None, true), Some(Scope::Admin));
