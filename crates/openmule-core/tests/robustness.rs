@@ -123,6 +123,9 @@ fn parsers_survive_garbage() {
         let _ = PeerHello::decode(&b, rng.below(2) == 0);
         let _ = msg::decode_hashset_answer(&b);
         let _ = msg::decode_answer_sources2(&b);
+        let _ = msg::decode_global_results(&b);
+        let _ = msg::decode_global_sources(&b);
+        let _ = msg::ServerStatus::decode(&b);
         let _ = msg::decode_part_status(&mut openmule_proto::io::Reader::new(&b));
         let _ = crypt::decrypt_kad(&b, [7; 16], 1234);
         let _ = crypt::decrypt_ed2k_udp(&b, &hash, std::net::Ipv4Addr::new(1, 2, 3, 4));
