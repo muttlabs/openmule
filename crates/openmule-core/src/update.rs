@@ -1,5 +1,5 @@
 //! "A new version is out" notice: once a day, read the latest GitHub release.
-//! Nothing is downloaded or installed; the UI links to the release page.
+//! The desktop app can install it (Tauri updater); elsewhere the UI links to the release.
 
 use std::time::Duration;
 
@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Engine, VERSION};
 
-const LATEST: &str = "https://api.github.com/repos/waninkoko/openmule/releases/latest";
+const LATEST: &str = "https://api.github.com/repos/muttlabs/openmule/releases/latest";
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct UpdateInfo {

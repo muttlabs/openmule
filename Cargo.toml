@@ -10,7 +10,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
 license = "GPL-3.0-or-later"
-repository = "https://example.invalid/openmule" # TODO: set once hosting is decided
+repository = "https://github.com/muttlabs/openmule"
 authors = ["The openmule contributors"]
 
 [workspace.dependencies]
