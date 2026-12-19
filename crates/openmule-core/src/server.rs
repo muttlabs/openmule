@@ -314,7 +314,7 @@ async fn session(
                         tracing::debug!("server: {} sources for {hash} ({n} new)", sources.len());
                     }
                     Ok(ServerMsg::CallbackRequested { ip, port }) => {
-                        let blocked = e.state().ip_filter.lookup(ip).is_some();
+                        let blocked = e.state().blocked(ip);
                         if !blocked {
                             tokio::spawn(crate::peer::connect(e.clone(), SocketAddrV4::new(ip, port), None, None));
                         }

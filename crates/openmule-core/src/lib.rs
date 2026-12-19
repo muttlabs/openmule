@@ -350,6 +350,9 @@ pub struct Totals {
     pub down_rate: u64,
 }
 
+/// How long a client that sent corrupt data stays banned.
+pub const BAN_TIME: Duration = Duration::from_secs(2 * 3600);
+
 pub struct State {
     pub servers: Vec<ServerInfo>,
     pub server: Option<ConnectedServer>,
@@ -392,6 +395,8 @@ pub struct State {
     pub buddy: Option<SocketAddrV4>,
     /// Direct UDP callback requests we followed, by requester IP (flood guard).
     pub direct_callbacks: HashMap<Ipv4Addr, Instant>,
+    /// Clients that sent corrupt data, until when (the corruption black box).
+    pub banned: HashMap<Ipv4Addr, Instant>,
 }
 
 impl State {
@@ -402,6 +407,35 @@ impl State {
             return 1.0;
         }
         self.credits.get(user).map_or(1.0, Credit::score_ratio)
+    }
+
+    /// IP filter or a corruption ban.
+    pub fn blocked(&self, ip: Ipv4Addr) -> bool {
+        self.ip_filter.lookup(ip).is_some()
+            || self.banned.get(&ip).is_some_and(|&t| t > Instant::now())
+    }
+
+    /// Bans `ip` for two hours (eMule's ban time) and drops it as a source.
+    /// Returns false if it was already banned.
+    pub fn ban(&mut self, ip: Ipv4Addr) -> bool {
+        let fresh = !self.blocked(ip);
+        self.banned.insert(ip, Instant::now() + BAN_TIME);
+        let id = msg::ip_to_id(ip);
+        for d in self.downloads.values_mut() {
+            d.sources.retain(|&(cid, _), _| cid != id);
+        }
+        fresh
+    }
+
+    /// The black box verdict on a repaired part: like eMule, a client is
+    /// banned when more than 32% of what it sent for the part was corrupt.
+    /// `bytes` is (good, corrupt) per sender. Returns the newly banned IPs.
+    pub fn judge_corruption(&mut self, bytes: HashMap<Ipv4Addr, (u64, u64)>) -> Vec<Ipv4Addr> {
+        bytes
+            .into_iter()
+            .filter(|&(_, (good, bad))| bad * 100 > (good + bad) * 32)
+            .filter_map(|(ip, _)| self.ban(ip).then_some(ip))
+            .collect()
     }
 
     /// Upload priority of a shared file, resolved against its queue.
@@ -622,6 +656,7 @@ impl Engine {
                 buddy_serving: None,
                 buddy: None,
                 direct_callbacks: HashMap::new(),
+                banned: HashMap::new(),
                 port_mapped: None,
             }),
             events,
@@ -1160,7 +1195,7 @@ impl Engine {
         if client_id == our && port == self.tcp_port {
             return false;
         }
-        if !msg::is_low_id(client_id) && st.ip_filter.lookup(msg::id_to_ip(client_id)).is_some() {
+        if !msg::is_low_id(client_id) && st.blocked(msg::id_to_ip(client_id)) {
             return false;
         }
         let Some(d) = st

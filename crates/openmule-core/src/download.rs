@@ -139,6 +139,8 @@ pub struct Download {
     pub aich_votes: HashMap<std::net::Ipv4Addr, AichHash>,
     /// Corrupt parts to repair with AICH recovery data; `true` = asked.
     pub aich_pending: std::collections::BTreeMap<u64, bool>,
+    /// Who sent each AICH block (by start offset) of unverified parts.
+    pub senders: HashMap<u64, Vec<std::net::Ipv4Addr>>,
 }
 
 /// eMule trusts a source-reported AICH hash once this many IPs report one…
@@ -225,11 +227,47 @@ impl Download {
         false
     }
 
+    /// Notes that `ip` sent `range`, for the corruption black box.
+    pub fn record_sender(&mut self, range: Range<u64>, ip: std::net::Ipv4Addr) {
+        let mut b = aich_block_start(range.start);
+        while b < range.end {
+            let v = self.senders.entry(b).or_default();
+            if !v.contains(&ip) {
+                v.push(ip);
+            }
+            b = (b + EMBLOCKSIZE).min((b / PARTSIZE + 1) * PARTSIZE);
+        }
+    }
+
+    /// Bytes each sender contributed to `part`, as (in intact blocks, in
+    /// damaged ones), given the intact blocks recovery found. Forgets the part.
+    pub fn blame(
+        &mut self,
+        part: u64,
+        good: &[Range<u64>],
+    ) -> HashMap<std::net::Ipv4Addr, (u64, u64)> {
+        let r = self.part_range(part);
+        let mut out: HashMap<_, (u64, u64)> = HashMap::new();
+        let mut b = r.start;
+        while b < r.end {
+            let end = (b + EMBLOCKSIZE).min(r.end);
+            let ok = good.iter().any(|g| g.start == b);
+            for ip in self.senders.remove(&b).unwrap_or_default() {
+                let e = out.entry(ip).or_default();
+                if ok { e.0 += end - b } else { e.1 += end - b }
+            }
+            b = end;
+        }
+        out
+    }
+
     /// Records a part check's result; a corrupt part is missing again.
     pub fn verified(&mut self, i: u64, good: bool) {
         self.verifying.retain(|&x| x != i);
         if good {
             self.aich_pending.remove(&i);
+            let r = self.part_range(i);
+            self.senders.retain(|s, _| !r.contains(s));
         } else {
             self.gaps.add(self.part_range(i));
             self.corrupted_parts += 1;
@@ -511,6 +549,7 @@ impl Download {
             aich: None,
             aich_votes: HashMap::new(),
             aich_pending: Default::default(),
+            senders: HashMap::new(),
         }
     }
 }
@@ -565,6 +604,12 @@ pub fn write_block(path: &Path, start: u64, data: &[u8]) -> std::io::Result<()> 
 }
 
 /// Whether `range` of the file at `path` hashes to `expected` (blocking I/O).
+/// Start of the AICH block holding `offset` (blocks restart at each part).
+fn aich_block_start(offset: u64) -> u64 {
+    let part = offset / PARTSIZE * PARTSIZE;
+    part + (offset - part) / EMBLOCKSIZE * EMBLOCKSIZE
+}
+
 /// Hashes each AICH block of a part on disk against `blocks` (from recovery
 /// data) and returns the ranges that are intact.
 pub fn good_blocks(
@@ -644,6 +689,25 @@ mod tests {
         assert_eq!(order, [0, 3, 1, 2]);
         d.save().unwrap();
         assert!(Download::load(&d.met_path).unwrap().preview);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn blame_splits_bytes_by_block_verdict() {
+        let dir = std::env::temp_dir().join(format!("om-dlb-{}", std::process::id()));
+        let mut d = Download::create(&dir, Md4Hash::default(), "b", PARTSIZE).unwrap();
+        let (a, b) = ("10.0.0.1".parse().unwrap(), "10.0.0.2".parse().unwrap());
+        d.record_sender(0..2 * EMBLOCKSIZE, a);
+        d.record_sender(2 * EMBLOCKSIZE..3 * EMBLOCKSIZE + 5, b);
+        // Block 2 is damaged; blocks 0, 1 and 3 are intact.
+        let good: Vec<_> = [0, 1, 3]
+            .iter()
+            .map(|&i| i * EMBLOCKSIZE..(i + 1) * EMBLOCKSIZE)
+            .collect();
+        let blame = d.blame(0, &good);
+        assert_eq!(blame[&a], (2 * EMBLOCKSIZE, 0));
+        assert_eq!(blame[&b], (EMBLOCKSIZE, EMBLOCKSIZE));
+        assert!(d.senders.is_empty());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

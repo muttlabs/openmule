@@ -71,7 +71,7 @@ pub async fn listen(e: Engine, l: TcpListener) {
         let (blocked, full) = {
             let st = e.state();
             (
-                st.ip_filter.lookup(*addr.ip()).is_some(),
+                st.blocked(*addr.ip()),
                 st.sessions.len() >= e.cfg().max_connections + 20,
             )
         };
@@ -1175,6 +1175,17 @@ impl Session {
                 return Ok(());
             };
             d.aich_pending.remove(&part);
+            let blame = d.blame(part, &good);
+            let banned = st.judge_corruption(blame);
+            for ip in banned {
+                self.e.log(
+                    "warn",
+                    format!("Banned {ip} for two hours: it sent corrupt data"),
+                );
+            }
+            let Some(d) = st.downloads.get_mut(&f) else {
+                return Ok(());
+            };
             let mut complete = false;
             for b in &good {
                 if !d.fill(b.start, b.end).is_empty() {
@@ -1319,6 +1330,9 @@ impl Session {
         if Some(part.hash) != self.dl_file || self.dl != Dl::Downloading {
             return Ok(());
         }
+        if self.e.state().blocked(*self.addr.ip()) {
+            return Err(io::Error::other("banned: sent corrupt data"));
+        }
         let n = part.data.len() as u64;
         self.e.down_limit.acquire(part.data.len()).await;
         let end = part.start + n;
@@ -1358,6 +1372,7 @@ impl Session {
                     d.error = Some(format!("write failed: {err}"));
                     return Err(err);
                 }
+                d.record_sender(start..end, *self.addr.ip());
                 for i in d.fill(start, end) {
                     if let Some(h) = d.expected_hash(i) {
                         d.verifying.push(i);
