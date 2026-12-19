@@ -758,7 +758,7 @@ impl Session {
                 .state()
                 .downloads
                 .get(&f)
-                .is_some_and(|d| d.gaps.is_empty());
+                .is_some_and(|d| d.is_done());
             self.end_download(SourceState::NoNeededParts, Duration::from_secs(600));
             wr.send(&msg::hash_packet(
                 proto::EDONKEY,
@@ -791,9 +791,7 @@ impl Session {
         let n = part.data.len() as u64;
         self.e.down_limit.acquire(part.data.len()).await;
         let end = part.start + n;
-        // shortcut: disk writes and part hashing run under the engine lock; move them to a
-        // per-file writer task if profiling shows contention with many parallel downloads.
-        let (completed_parts, done_blocks, finished, corrupt) = {
+        let path = {
             let mut st = self.e.state();
             st.totals.downloaded += n;
             st.totals.down_window += n;
@@ -802,21 +800,62 @@ impl Session {
                 return Ok(());
             };
             d.rate_bytes += n;
-            let parts = match d.write(part.start, &part.data) {
-                Ok(p) => p,
-                Err(err) => {
+            if end > d.size {
+                return Err(invalid("block beyond end of file"));
+            }
+            d.gaps
+                .intersects(&(part.start..end))
+                .then(|| d.data_path.clone())
+        };
+        // Disk I/O and part hashing run off the engine lock.
+        let mut checks = Vec::new();
+        if let Some(path) = path {
+            let data = part.data;
+            let start = part.start;
+            let p = path.clone();
+            let res =
+                tokio::task::spawn_blocking(move || crate::download::write_block(&p, start, &data))
+                    .await
+                    .map_err(io::Error::other)?;
+            {
+                let mut st = self.e.state();
+                let Some(d) = st.downloads.get_mut(&part.hash) else {
+                    return Ok(());
+                };
+                if let Err(err) = res {
                     d.status = Status::Error;
                     d.error = Some(format!("write failed: {err}"));
                     return Err(err);
                 }
-            };
-            let mut corrupt = Vec::new();
-            for &i in &parts {
-                // Multi-part files are checked per part; single-part ones at the end.
-                if !d.part_hashes.is_empty() && !d.verify_part(i)? {
-                    corrupt.push(i);
+                for i in d.fill(start, end) {
+                    if let Some(h) = d.expected_hash(i) {
+                        d.verifying.push(i);
+                        checks.push((i, d.part_range(i), h));
+                    }
                 }
             }
+            for (i, r, h) in checks.drain(..) {
+                let p = path.clone();
+                let good =
+                    tokio::task::spawn_blocking(move || crate::download::check_part(&p, r, h))
+                        .await
+                        .map_err(io::Error::other)??;
+                if !good {
+                    self.e.log(
+                        "warn",
+                        format!("Part {i} of a download was corrupt and will be downloaded again"),
+                    );
+                }
+                if let Some(d) = self.e.state().downloads.get_mut(&part.hash) {
+                    d.verified(i, good);
+                }
+            }
+        }
+        let (done_blocks, finished) = {
+            let mut st = self.e.state();
+            let Some(d) = st.downloads.get_mut(&part.hash) else {
+                return Ok(());
+            };
             let done: Vec<Range<u64>> = self
                 .requested
                 .iter()
@@ -826,20 +865,8 @@ impl Session {
             for r in &done {
                 d.unreserve(r);
             }
-            let mut finished = d.gaps.is_empty();
-            if finished && d.part_hashes.is_empty() && !d.verify_part(0)? {
-                corrupt.push(0);
-                finished = false;
-            }
-            (parts, done, finished, corrupt)
+            (done, d.is_done())
         };
-        let _ = (completed_parts, end);
-        for i in corrupt {
-            self.e.log(
-                "warn",
-                format!("Part {i} of a download was corrupt and will be downloaded again"),
-            );
-        }
         self.requested.retain(|r| !done_blocks.contains(r));
         if finished {
             let f = part.hash;
@@ -859,7 +886,7 @@ impl Session {
             .state()
             .downloads
             .get(&f)
-            .is_some_and(|d| d.status == Status::Downloading && d.gaps.is_empty());
+            .is_some_and(|d| d.status == Status::Downloading && d.is_done());
         if complete {
             tokio::task::spawn_blocking(move || e.complete(&f));
         }

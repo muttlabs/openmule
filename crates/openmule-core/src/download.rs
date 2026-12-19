@@ -105,6 +105,8 @@ pub struct Download {
     pub rate_bytes: u64,
     pub rate: u64,
     pub last_source_ask: Option<Instant>,
+    /// Complete parts whose hash is being checked off the engine lock.
+    pub verifying: Vec<u64>,
 }
 
 impl Download {
@@ -134,8 +136,49 @@ impl Download {
     /// Complete parts, for `OP_FILESTATUS`.
     pub fn part_status(&self) -> Vec<bool> {
         (0..self.part_count())
-            .map(|i| !self.gaps.intersects(&self.part_range(i)))
+            .map(|i| !self.gaps.intersects(&self.part_range(i)) && !self.verifying.contains(&i))
             .collect()
+    }
+
+    /// Every byte is here and every part checked.
+    pub fn is_done(&self) -> bool {
+        self.gaps.is_empty() && self.verifying.is_empty()
+    }
+
+    /// The hash part `i` must match: the file hash for one-part files, else the
+    /// hash set entry (`None` while the hash set is missing).
+    pub fn expected_hash(&self, i: u64) -> Option<Md4Hash> {
+        if part_hash_count(self.size) == 0 {
+            Some(self.hash)
+        } else {
+            self.part_hashes.get(i as usize).copied()
+        }
+    }
+
+    /// Marks `start..end` as received; returns the parts this completed.
+    pub fn fill(&mut self, start: u64, end: u64) -> Vec<u64> {
+        let first = start / PARTSIZE;
+        let last = (end - 1) / PARTSIZE;
+        let before: Vec<bool> = (first..=last)
+            .map(|i| self.gaps.intersects(&self.part_range(i)))
+            .collect();
+        self.gaps.fill(start..end);
+        self.dirty = true;
+        (first..=last)
+            .zip(before)
+            .filter(|&(i, was_missing)| was_missing && !self.gaps.intersects(&self.part_range(i)))
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    /// Records a part check's result; a corrupt part is missing again.
+    pub fn verified(&mut self, i: u64, good: bool) {
+        self.verifying.retain(|&x| x != i);
+        if !good {
+            self.gaps.add(self.part_range(i));
+            self.corrupted_parts += 1;
+            self.dirty = true;
+        }
     }
 
     /// Picks up to `n` blocks the source has, that are missing and not being
@@ -191,6 +234,7 @@ impl Download {
     }
 
     /// Writes received data; returns the parts that just became complete.
+    #[cfg(test)]
     pub fn write(&mut self, start: u64, data: &[u8]) -> std::io::Result<Vec<u64>> {
         let end = start + data.len() as u64;
         if end > self.size {
@@ -206,40 +250,7 @@ impl Download {
             .open(&self.data_path)?;
         f.seek(SeekFrom::Start(start))?;
         f.write_all(data)?;
-        let first = start / PARTSIZE;
-        let last = (end - 1) / PARTSIZE;
-        let before: Vec<bool> = (first..=last)
-            .map(|i| self.gaps.intersects(&self.part_range(i)))
-            .collect();
-        self.gaps.fill(start..end);
-        self.dirty = true;
-        Ok((first..=last)
-            .zip(before)
-            .filter(|&(i, was_missing)| was_missing && !self.gaps.intersects(&self.part_range(i)))
-            .map(|(i, _)| i)
-            .collect())
-    }
-
-    /// Checks a finished part against the hash set; a corrupt part is
-    /// marked missing again. Returns whether it is good.
-    pub fn verify_part(&mut self, i: u64) -> std::io::Result<bool> {
-        let r = self.part_range(i);
-        let expected = if self.part_hashes.is_empty() {
-            self.hash
-        } else {
-            self.part_hashes[i as usize]
-        };
-        let mut f = File::open(&self.data_path)?;
-        f.seek(SeekFrom::Start(r.start))?;
-        let mut buf = vec![0; (r.end - r.start) as usize];
-        f.read_exact(&mut buf)?;
-        if Md4Hash::digest(&buf) == expected {
-            return Ok(true);
-        }
-        self.gaps.add(r);
-        self.corrupted_parts += 1;
-        self.dirty = true;
-        Ok(false)
+        Ok(self.fill(start, end))
     }
 
     pub fn met(&self) -> PartMet {
@@ -269,7 +280,14 @@ impl Download {
             hash: self.hash,
             part_hashes: self.part_hashes.clone(),
             tags,
-            gaps: self.gaps.0.clone(),
+            gaps: {
+                // Unchecked parts are saved as missing, so a crash never trusts them.
+                let mut g = self.gaps.clone();
+                for &i in &self.verifying {
+                    g.add(self.part_range(i));
+                }
+                g.0
+            },
         }
     }
 
@@ -351,6 +369,7 @@ impl Download {
             rate_bytes: 0,
             rate: 0,
             last_source_ask: None,
+            verifying: Vec::new(),
         }
     }
 }
@@ -393,6 +412,26 @@ pub fn unique_path(dir: &Path, name: &str) -> PathBuf {
         .expect("free name")
 }
 
+/// Writes a received block to the part file (blocking I/O; run off the engine lock).
+pub fn write_block(path: &Path, start: u64, data: &[u8]) -> std::io::Result<()> {
+    let mut f = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)?;
+    f.seek(SeekFrom::Start(start))?;
+    f.write_all(data)
+}
+
+/// Whether `range` of the file at `path` hashes to `expected` (blocking I/O).
+pub fn check_part(path: &Path, range: Range<u64>, expected: Md4Hash) -> std::io::Result<bool> {
+    let mut f = File::open(path)?;
+    f.seek(SeekFrom::Start(range.start))?;
+    let mut buf = vec![0; (range.end - range.start) as usize];
+    f.read_exact(&mut buf)?;
+    Ok(Md4Hash::digest(&buf) == expected)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -411,6 +450,28 @@ mod tests {
         assert_eq!(d.write(PARTSIZE, &[0; 1000]).unwrap(), [1]);
         let again = Download::load(&d.met_path).unwrap();
         assert_eq!(again.size, size);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn unchecked_parts_stay_missing() {
+        let dir = std::env::temp_dir().join(format!("om-dlv-{}", std::process::id()));
+        let data = vec![7u8; 1000];
+        let mut d = Download::create(&dir, Md4Hash::digest(&data), "y", 1000).unwrap();
+        write_block(&d.data_path, 0, &data).unwrap();
+        assert_eq!(d.fill(0, 1000), [0]);
+        d.verifying.push(0);
+        assert!(!d.is_done() && d.part_status() == [false]);
+        assert_eq!(d.met().gaps, [0..1000]);
+        let h = d.expected_hash(0).unwrap();
+        d.verified(0, check_part(&d.data_path, 0..1000, h).unwrap());
+        assert!(d.is_done() && d.met().gaps.is_empty());
+        d.gaps.add(0..1000);
+        d.fill(0, 1000);
+        d.verifying.push(0);
+        d.verified(0, false);
+        assert_eq!(d.corrupted_parts, 1);
+        assert!(!d.is_done());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
