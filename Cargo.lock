@@ -2688,6 +2688,7 @@ dependencies = [
  "openmule-storage",
  "rsa",
  "serde",
+ "serde_json",
  "sha1 0.10.7",
  "tokio",
  "tokio-rustls",

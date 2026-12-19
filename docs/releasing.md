@@ -1,7 +1,7 @@
 # Releasing
 
-1. Bump `VERSION` in `crates/openmule-core/src/lib.rs`, the workspace `version` in
-   `Cargo.toml` and `version` in `apps/desktop/tauri.conf.json` (if set) to the same number.
+1. Bump `VERSION` in `crates/openmule-core/src/lib.rs` and the workspace `version` in
+   `Cargo.toml` (the desktop app takes it from there) to the same number.
 2. Commit, then tag and push: `git tag v0.2.0 && git push origin v0.2.0`.
 3. `.github/workflows/release.yml` builds everything and attaches it to a **draft** release:
    - desktop installers (Linux AppImage/deb/rpm, Windows MSI/NSIS, macOS dmg for Apple
