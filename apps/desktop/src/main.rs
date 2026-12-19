@@ -42,6 +42,8 @@ fn main() {
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .invoke_handler(tauri::generate_handler![install_update])
         .manage(Local(engine))
         .setup(move |app| {
             #[cfg(any(windows, target_os = "linux"))]
@@ -90,6 +92,33 @@ fn main() {
                 tauri::async_runtime::block_on(e.shutdown());
             }
         });
+}
+
+/// Downloads the latest release from GitHub, checks its signature, installs it and restarts.
+/// Returns `false` when there is nothing newer. The engine saves its part files first, since
+/// the Windows installer closes the app by itself.
+#[tauri::command]
+async fn install_update(app: AppHandle) -> Result<bool, String> {
+    use tauri_plugin_updater::UpdaterExt;
+    let Some(update) = app
+        .updater()
+        .map_err(|e| e.to_string())?
+        .check()
+        .await
+        .map_err(|e| e.to_string())?
+    else {
+        return Ok(false);
+    };
+    tracing::info!("installing openmule {}", update.version);
+    let bytes = update
+        .download(|_, _| {}, || {})
+        .await
+        .map_err(|e| e.to_string())?;
+    if let Some(e) = app.state::<Local>().0.clone() {
+        e.shutdown().await;
+    }
+    update.install(bytes).map_err(|e| e.to_string())?;
+    app.restart()
 }
 
 fn open_in_browser(url: &str) {

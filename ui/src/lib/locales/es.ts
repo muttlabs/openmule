@@ -580,4 +580,12 @@ export default {
   "The files stay on your disk. Nothing changes until you save.": "Los archivos se quedan en tu disco. No cambia nada hasta que guardes.",
   "Stop sharing": "Dejar de compartir",
   "Network and ports": "Red y puertos",
+  "Updating to {v}…": "Actualizando a {v}…",
+  "Update to openmule {v}": "Actualizar a openmule {v}",
+  "Update to openmule {v}?": "¿Actualizar a openmule {v}?",
+  "Update and restart": "Actualizar y reiniciar",
+  "Later": "Más tarde",
+  "openmule downloads the new version, installs it and opens again. Downloads in progress carry on where they were.": "openmule descarga la nueva versión, la instala y se vuelve a abrir. Las descargas en curso siguen donde estaban.",
+  "You already have the latest version": "Ya tienes la última versión",
+  "The update could not be installed: {error}": "No se pudo instalar la actualización: {error}",
 } satisfies Record<string, string>;

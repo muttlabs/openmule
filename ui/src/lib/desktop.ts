@@ -13,4 +13,6 @@ export async function pickFolder(): Promise<string | null> {
   return ((await invoke("plugin:dialog|open", { options: { directory: true } })) as string | null) ?? null;
 }
 export const openPath = (path: string) => invoke("plugin:opener|open_path", { path });
+/** Installs the latest release and restarts; `false` when there is nothing newer. */
+export const installUpdate = () => invoke("install_update", {}) as Promise<boolean>;
 export const reveal = (path: string) => invoke("plugin:opener|reveal_item_in_dir", { paths: [path] });

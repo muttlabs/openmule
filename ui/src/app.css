@@ -527,3 +527,6 @@ dialog.confirm .btn.danger { background: var(--bad); border-color: var(--bad); c
   .srow .cat-name { flex: 1 1 calc(100% - 46px); }
 }
 table.list th.filler { width: auto; }
+/* A button that reads like a link, for actions in running text (the status bar). */
+.linkish { border: 0; padding: 0; background: none; font: inherit; color: var(--ed2k); cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+.linkish:disabled { color: var(--muted); cursor: default; text-decoration: none; }

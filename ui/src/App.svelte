@@ -3,7 +3,7 @@
   import Icon from "./lib/Icon.svelte";
   import Logo from "./lib/Logo.svelte";
   import { rate } from "./lib/format";
-  import { act, addOrSearch, app, filterOf, go, start, type Filter, type View } from "./lib/state.svelte";
+  import { act, addOrSearch, app, filterOf, go, start, toast, type Filter, type View } from "./lib/state.svelte";
   import { post } from "./lib/api";
   import Login from "./views/Login.svelte";
   import Transfers from "./views/Transfers.svelte";
@@ -16,6 +16,8 @@
   import ContextMenu from "./lib/ContextMenu.svelte";
   import Confirm from "./lib/Confirm.svelte";
   import { menuAt } from "./lib/menu.svelte";
+  import { confirmIt } from "./lib/ask.svelte";
+  import { installUpdate, local } from "./lib/desktop";
   import { lang, t } from "./lib/i18n";
   import { get } from "./lib/api";
   import type { Config } from "./lib/types";
@@ -82,6 +84,21 @@
     && p.upload_slots === cfg!.upload_slots && p.max_connections === cfg!.max_connections)?.name ?? "");
   async function useProfile(name: string) {
     if (await act(() => post(`/profiles/${encodeURIComponent(name)}/use`), t("Using “{name}”", { name }))) cfg = await get<Config>("/config");
+  }
+
+  // The desktop app installs releases itself (signed, from GitHub); elsewhere the notice links to the release.
+  let updating = $state(false);
+  async function update(u: { version: string; url: string }) {
+    if (!(await confirmIt({ title: t("Update to openmule {v}?", { v: u.version }), danger: false, ok: t("Update and restart"), no: t("Later"),
+      body: t("openmule downloads the new version, installs it and opens again. Downloads in progress carry on where they were.") }))) return;
+    updating = true;
+    try {
+      if (!(await installUpdate())) { toast(t("You already have the latest version")); updating = false; }
+    } catch (e) {
+      updating = false;
+      toast(t("The update could not be installed: {error}", { error: String(e) }), true);
+      location.href = u.url; // the desktop shell opens web pages in the browser
+    }
   }
 
   onMount(() => {
@@ -200,7 +217,10 @@
         {#if app.offline}<span class="pill warn">{t("Daemon unreachable")}</span>{/if}
         {#if ed2k}<span><i class="dot" style:--c={s?.server?.high_id ? "var(--ed2k)" : "var(--queued)"}></i><span>{ed2k}{#if s?.server}<span class="hide-sm">{" · "}{s.server.name}</span>{/if}</span></span>{/if}
         {#if kad}<span><i class="dot" style:--c={s?.kad.connected && !s?.kad.firewalled ? "var(--kad)" : "var(--queued)"}></i><span>{kad}{#if s?.kad.connected}<span class="hide-sm">{" · "}{t("{n} contacts", { n: s.kad.contacts.toLocaleString(lang) })}</span>{/if}</span></span>{/if}
-        {#if s?.update}<a href={s.update.url} target={desktop ? undefined : "_blank"} rel="noopener">{t("openmule {v} is out", { v: s.update.version })}</a>{/if}
+        {#if s?.update}
+          {#if local}<button class="linkish" disabled={updating} onclick={() => update(s.update!)}>{t(updating ? "Updating to {v}…" : "Update to openmule {v}", { v: s.update.version })}</button>
+          {:else}<a href={s.update.url} target={desktop ? undefined : "_blank"} rel="noopener">{t("openmule {v} is out", { v: s.update.version })}</a>{/if}
+        {/if}
         <span class="grow"></span>
         <span class="num" title={t("Download speed")}>↓ {rate(s?.download_rate ?? 0)}</span>
         <span class="num" title={t("Upload speed")}>↑ {rate(s?.upload_rate ?? 0)}</span>

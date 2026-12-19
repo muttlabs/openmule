@@ -27,6 +27,10 @@
     "licenseFile": "../../LICENSE"
   },
   "plugins": {
-    "deep-link": { "desktop": { "schemes": ["ed2k"] } }
+    "deep-link": { "desktop": { "schemes": ["ed2k"] } },
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDk2MzVCMTRGQ0NCOTc2MjIKUldRaWRybk1UN0UxbGhkM2hjSGphamZuV0xIYjVIdllhQUhNTUJCZzYxQngyVnVXamdRQzdLZ2YK",
+      "endpoints": ["https://github.com/muttlabs/openmule/releases/latest/download/latest.json"]
+    }
   }
 }
