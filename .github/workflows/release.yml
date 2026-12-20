@@ -31,7 +31,8 @@ jobs:
           pre=""; [[ "$TAG" == *-* ]] && pre="--prerelease"
           gh release view "$TAG" >/dev/null 2>&1 \
             || gh release create "$TAG" --draft $pre --verify-tag --generate-notes --title "openmule $TAG"
-          id=$(gh api "repos/$GH_REPO/releases?per_page=100" --jq ".[] | select(.tag_name == \"$TAG\") | .id" | head -1)
+          id=$(gh release view "$TAG" --json databaseId --jq .databaseId)
+          [[ -n "$id" ]] || { echo "::error::no release id for $TAG"; exit 1; }
           echo "id=$id" >> "$GITHUB_OUTPUT"
       # Linux arm64 runners are free for public repositories only.
       - id: matrix
@@ -101,18 +102,25 @@ jobs:
           if (-not $conf.bundle.windows) { $conf.bundle | Add-Member windows ([pscustomobject]@{}) }
           $conf.bundle.windows | Add-Member -Force wix @{ version = $env:TAG.TrimStart('v').Split('-')[0] }
           $conf | ConvertTo-Json -Depth 20 | Set-Content apps/desktop/tauri.conf.json
-      - uses: tauri-apps/tauri-action@v0
+      # macOS signing and notarization, exported only when set: Tauri treats an empty variable
+      # as a certificate to import. Without them the app is signed ad hoc.
+      - if: runner.os == 'macOS'
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          # macOS signing and notarization; unsigned builds when these are empty.
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          for v in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+            if [[ -n "${!v}" ]]; then printf '%s<<EOF_%s\n%s\nEOF_%s\n' "$v" "$v" "${!v}" "$v" >> "$GITHUB_ENV"; fi
+          done
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           projectPath: apps/desktop
           releaseId: ${{ needs.release.outputs.id }}
