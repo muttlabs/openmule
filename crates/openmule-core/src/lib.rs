@@ -2127,7 +2127,8 @@ impl Engine {
         };
         let incoming = self.cfg().incoming_for(&category);
         let _ = std::fs::create_dir_all(&incoming);
-        let dest = download::unique_path(&incoming, &name);
+        // Names loaded from imported part.met files never went through add_download.
+        let dest = download::unique_path(&incoming, &download::sanitize_name(&name));
         let moved = std::fs::rename(&data, &dest)
             .or_else(|_| std::fs::copy(&data, &dest).and_then(|_| std::fs::remove_file(&data)));
         let mut st = self.state();

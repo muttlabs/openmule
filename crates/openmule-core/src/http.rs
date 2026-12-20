@@ -44,7 +44,13 @@ pub async fn request_via(
     body: &[u8],
 ) -> io::Result<Vec<u8>> {
     let mut url = url.to_owned();
+    let mut headers = headers;
+    let mut first_host: Option<String> = None;
     for _ in 0..4 {
+        // URLs come from links and servers: no spaces or line breaks into the request.
+        if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            return Err(io::Error::other(format!("invalid URL: {url:?}")));
+        }
         let (tls, rest) = match url.split_once("://") {
             Some(("http", r)) => (false, r),
             Some(("https", r)) => (true, r),
@@ -61,6 +67,10 @@ pub async fn request_via(
             ),
             None => (host, if tls { 443 } else { 80 }),
         };
+        // Credentials only go to the host they were meant for, not where it redirects.
+        if first_host.get_or_insert_with(|| host.to_owned()) != host {
+            headers = &[];
+        }
         let s = timeout(
             Duration::from_secs(15),
             crate::proxy::connect(proxy, bind, name, port),
@@ -187,5 +197,13 @@ mod tests {
     async fn https_download() {
         let body = super::get("https://www.rust-lang.org/").await.unwrap();
         assert!(String::from_utf8_lossy(&body).contains("Rust"));
+    }
+
+    #[tokio::test]
+    async fn urls_cannot_inject_request_lines() {
+        let e = super::get("http://127.0.0.1:9/a\r\nX-Evil: 1")
+            .await
+            .unwrap_err();
+        assert!(e.to_string().starts_with("invalid URL"), "{e}");
     }
 }

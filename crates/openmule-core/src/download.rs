@@ -572,7 +572,38 @@ pub fn sanitize_name(name: &str) -> String {
             }
         })
         .collect();
-    let s = s.trim().trim_start_matches('.').to_owned();
+    // Windows drops trailing dots and spaces, and a leading dot hides the file.
+    let mut s = s
+        .trim()
+        .trim_start_matches('.')
+        .trim_end_matches(['.', ' '])
+        .to_owned();
+    // Keep within the usual 255-byte file name limit, extension included.
+    while s.len() > 240 {
+        let cut = s.rsplit_once('.').filter(|(_, e)| e.len() <= 16);
+        let (stem, ext) = cut.map_or((s.as_str(), ""), |(a, e)| (a, e));
+        let mut stem = stem.to_owned();
+        stem.pop();
+        s = if ext.is_empty() {
+            stem
+        } else {
+            format!("{stem}.{ext}")
+        };
+    }
+    // Device names Windows will not create a file under, whatever the extension.
+    let base = s
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_ascii_uppercase();
+    let reserved = matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (base.len() == 4
+            && (base.starts_with("COM") || base.starts_with("LPT"))
+            && base.as_bytes()[3].is_ascii_digit());
+    if reserved {
+        s.insert(0, '_');
+    }
     if s.is_empty() { "unnamed".into() } else { s }
 }
 
@@ -737,5 +768,12 @@ mod tests {
     fn names_are_sanitized() {
         assert_eq!(sanitize_name("../a/b:c"), "_a_b_c");
         assert_eq!(sanitize_name(""), "unnamed");
+        assert_eq!(sanitize_name(".."), "unnamed");
+        assert_eq!(sanitize_name("a.txt. . "), "a.txt");
+        assert_eq!(sanitize_name("nul.txt"), "_nul.txt");
+        assert_eq!(sanitize_name("COM1"), "_COM1");
+        assert_eq!(sanitize_name("console.txt"), "console.txt");
+        let long = sanitize_name(&format!("{}.mkv", "é".repeat(200)));
+        assert!(long.len() <= 240 && long.ends_with(".mkv"), "{long}");
     }
 }
