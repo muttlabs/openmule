@@ -88,7 +88,8 @@ writes one JSON object per line.
 
 ## Docker
 
-Images for amd64, arm64 and armv7 are published at `ghcr.io/muttlabs/openmule`. Tags:
+Images for amd64, arm64 and armv7 are published on Docker Hub as `muttlabs/openmule`, and the same
+images as `ghcr.io/muttlabs/openmule` on GitHub. Tags:
 `latest`, `X.Y` and `X.Y.Z` for releases, `X.Y.Z-rc.N` for pre-releases.
 
 ```sh
@@ -96,7 +97,7 @@ mkdir -p config incoming temp
 docker run -d --name openmule --restart unless-stopped --user "$(id -u):$(id -g)" \
   -p 4662:4662/tcp -p 4672:4672/udp -p 4680:4680/tcp \
   -v "$PWD/config:/config" -v "$PWD/incoming:/data/incoming" -v "$PWD/temp:/data/temp" \
-  ghcr.io/muttlabs/openmule:latest
+  muttlabs/openmule:latest
 docker logs openmule              # shows the access token generated on first start
 ```
 
@@ -179,7 +180,7 @@ Settings are stored in `openmule.toml` in the data folder and can be changed in
   downloads it, checks its signature against openmule's update key, installs it and restarts;
   downloads in progress carry on.
 - **Daemon and Docker:** the web UI tells you a new version is out. Replace the binary, or
-  `docker pull ghcr.io/muttlabs/openmule:latest` and recreate the container.
+  `docker pull muttlabs/openmule:latest` and recreate the container.
 - Turn the daily check off with `check_updates = false`.
 
 ## Where your data lives

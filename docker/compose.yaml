@@ -2,7 +2,7 @@
 # Publish 4662/tcp and 4672/udp on your router too, for a High ID.
 services:
   openmule:
-    image: openmule:latest   # or build: ..
+    image: muttlabs/openmule:latest   # or build: ..
     restart: unless-stopped
     # Files are written as this user; match your NAS/share owner.
     user: "1000:1000"

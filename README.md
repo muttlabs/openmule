@@ -81,7 +81,7 @@ mkdir -p config incoming temp
 docker run -d --name openmule --user "$(id -u):$(id -g)" \
   -p 4662:4662/tcp -p 4672:4672/udp -p 4680:4680/tcp \
   -v "$PWD/config:/config" -v "$PWD/incoming:/data/incoming" -v "$PWD/temp:/data/temp" \
-  ghcr.io/muttlabs/openmule:latest
+  muttlabs/openmule:latest
 ```
 
 Then open `http://<host>:4680` and sign in with the access token printed in the log
