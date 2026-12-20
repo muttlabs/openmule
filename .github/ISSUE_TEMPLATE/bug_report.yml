@@ -1,0 +1,54 @@
+name: Bug report
+description: Something does not work as it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report this. Please search the existing issues first.
+        Remove private details (IP addresses, file names, tokens) from logs before posting.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. …
+        2. …
+  - type: input
+    id: version
+    attributes:
+      label: openmule version
+      description: Shown on the Network page, or by `openmuled --version`.
+    validations:
+      required: true
+  - type: dropdown
+    id: flavour
+    attributes:
+      label: How do you run it?
+      options:
+        - Desktop app
+        - openmuled daemon
+        - Docker
+        - Web UI in a browser (remote)
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      placeholder: e.g. Windows 11, macOS 15 on Apple silicon, Ubuntu 24.04
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: From the Log panel on the Network page, or the daemon output with `OPENMULE_LOG=debug`.
+      render: text

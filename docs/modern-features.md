@@ -1,6 +1,7 @@
-# Proposed modern features (for the owner to choose)
+# Ideas for modern features
 
-Everything here is a **proposal**. None is committed until selected. Effort:
+Everything here is a **proposal**: none is committed until it lands on the
+[roadmap](roadmap.md). Comments and new ideas are welcome in an issue. Effort:
 S ≤ 1 week, M ≤ 1 month, L > 1 month (one developer).
 
 ## Experience

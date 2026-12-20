@@ -1,5 +1,7 @@
 # Releasing
 
+How maintainers publish a new version.
+
 1. Bump `VERSION` in `crates/openmule-core/src/lib.rs` and the workspace `version` in
    `Cargo.toml` (the desktop app takes it from there) to the same number.
 2. Commit, then tag and push: `git tag v0.2.0 && git push origin v0.2.0`.
@@ -38,8 +40,10 @@ workflow, so local builds don't need the key.
 
 ## Signing (repository secrets)
 
-Without these, the installers are built unsigned (macOS Gatekeeper and Windows SmartScreen
-will warn).
+All of these are optional. openmule's own releases are not signed with Apple or Windows
+certificates (macOS Gatekeeper and Windows SmartScreen ask users to confirm the first launch;
+see [install.md](install.md)), while forks that have certificates can add them here. The macOS
+app is signed ad hoc, so Gatekeeper reports an unverified developer rather than a damaged app.
 
 | Secret | What |
 |---|---|

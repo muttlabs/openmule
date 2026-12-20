@@ -24,7 +24,8 @@
     ],
     "category": "Utility",
     "shortDescription": "eD2K and Kad file sharing",
-    "licenseFile": "../../LICENSE"
+    "licenseFile": "../../LICENSE",
+    "macOS": { "signingIdentity": "-" }
   },
   "plugins": {
     "deep-link": { "desktop": { "schemes": ["ed2k"] } },

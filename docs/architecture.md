@@ -10,7 +10,7 @@ shows how the pieces fit.
                 │  Svelte UI  ── same bundle ──►  served by openmuled      │
                 │     │ HTTP/SSE (loopback + token)                        │
 ┌──────────┐    │  ┌──▼──────────────┐                                     │
-│ Browser /│────┼─►│  openmule-api   │  REST + SSE, auth, OpenAPI          │
+│ Browser /│────┼─►│  openmule-api   │  REST + SSE, auth, MCP              │
 │ phone    │    │  └──┬──────────────┘                                     │
 └──────────┘    │     │ commands / queries / events                        │
                 │  ┌──▼──────────────────────────────────────────────┐     │
@@ -56,7 +56,7 @@ shows how the pieces fit.
 | Mode | Engine runs in | Controlled by |
 |---|---|---|
 | Desktop | the desktop app (embedded `openmuled` core) | its own window; optionally the web UI, API and MCP too |
-| Headless server | `openmuled` (binary, systemd service or Docker image) | web UI, REST API, MCP, `openmule-cli`, or the desktop app connected remotely |
+| Headless server | `openmuled` (binary, systemd service or Docker image) | web UI, REST API, MCP, or the desktop app connected remotely |
 
 Both modes run the same engine and API code (ADR 0005, ADR 0008).
 
@@ -70,17 +70,21 @@ Both modes run the same engine and API code (ADR 0005, ADR 0008).
 
 ## Testing strategy
 
-1. Unit tests per format/codec (round-trip + malformed input), vectors from
-   upstream and aMule's `unittests/`.
-2. `cargo fuzz` targets on every parser (packets, tags, met files, links).
-3. Simulated network: N sans-IO peers + fake server in one process, virtual
-   time — downloads, SX2, Kad lookups, corruption recovery.
-4. Interop: CI job running aMule's `amuled` (container) as peer and
-   `ed2k-server`/Lugdunum-compatible test server.
+1. Unit tests per format and codec (round-trip and malformed input), with vectors
+   from upstream and aMule's `unittests/`.
+2. A deterministic fuzz-style test (`crates/openmule-core/tests/robustness.rs`) feeds
+   random and mutated input to every parser that reads network or disk data.
+   `OPENMULE_FUZZ_ROUNDS` raises the round count for longer runs.
+3. Integration tests run two engines on localhost: transfers, AICH corruption
+   recovery, UDP re-asks, eMule/aMule import.
+4. Interop: `scripts/interop-amule.sh` transfers files both ways with aMule's
+   `amuled` in Docker.
+5. UI unit tests with Vitest (`ui/`, `npm test`).
 
 ## Cross-platform notes
 
 - Sockets via Tokio (IOCP / epoll / kqueue). Sparse files where supported.
 - File names: UTF-8 everywhere internally; Windows long paths enabled.
-- Packaging: MSI/NSIS (Windows), DMG (universal, notarized), AppImage + Flatpak
-  + .deb/.rpm (Linux); `openmuled` also as static musl binary and container.
+- Packaging: NSIS and MSI (Windows), DMG for Apple silicon and Intel (macOS),
+  AppImage, .deb and .rpm (Linux); `openmuled` also as static musl binaries and a
+  container image. See [releasing.md](releasing.md).

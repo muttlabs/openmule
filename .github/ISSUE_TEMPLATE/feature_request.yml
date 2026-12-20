@@ -1,0 +1,20 @@
+name: Feature request
+description: Suggest an idea or an improvement.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem would it solve?
+      description: Describe the situation and why the current behaviour falls short.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like?
+  - type: textarea
+    id: other
+    attributes:
+      label: Anything else?
+      description: How eMule or aMule handle it, alternatives you considered, mockups.

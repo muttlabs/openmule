@@ -1,7 +1,7 @@
 # ADR 0004 – UI technology
 
 ## Requirements
-1. Windows, Linux, macOS with one code base (owner requirement).
+1. Windows, Linux, macOS with one code base (project requirement).
 2. Modern, attractive, themeable (light/dark), accessible, localizable.
 3. Data-heavy views: virtualized tables with 100k+ rows (shared files,
    search results), live progress bars, charts.
@@ -38,12 +38,12 @@ non-Rust code and is strictly a client of a typed API (TypeScript types are
 generated from Rust DTOs, e.g. with `ts-rs`/`specta`).
 
 ## Consequences
-- Contributors need Node (pnpm) only for UI work; engine work needs Rust only.
+- Contributors need Node (npm) only for UI work; engine work needs Rust only.
 - Linux desktop depends on WebKitGTK 4.1; we test on it in CI.
 - Every UI action is an API call ⇒ the API is complete and scriptable.
 
 ## Alternatives / revisit
-**Dioxus** is the runner-up: same delivery model in Rust only. If the owner
-prefers "Rust everywhere" over ecosystem maturity, the API-first architecture
+**Dioxus** is the runner-up: same delivery model in Rust only. If the project
+ever prefers "Rust everywhere" over ecosystem maturity, the API-first architecture
 makes switching cheap because no engine code depends on the UI. Re-evaluate
 at milestone M3 when the UI work starts.

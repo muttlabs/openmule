@@ -1,82 +1,142 @@
-<h1>
+<h1 align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="design/openmule-brio/svg/wordmark-dark.svg">
-    <img alt="openmule" src="design/openmule-brio/svg/wordmark-light.svg" height="64">
+    <source media="(prefers-color-scheme: dark)" srcset="design/brand/svg/wordmark-dark.svg">
+    <img alt="openmule" src="design/brand/svg/wordmark-light.svg" height="64">
   </picture>
 </h1>
 
-A modern, cross-platform client for the **eD2K** and **Kademlia (Kad)**
-networks, written in Rust. openmule aims to speak everything eMule and aMule
-speak — servers, Kad, source exchange, AICH, obfuscation, LowID callbacks — with
-a clean, modern UI for Windows, Linux and macOS, a headless daemon and a
-web/mobile remote.
+<p align="center">
+  A modern, open-source client for the <b>eD2K</b> and <b>Kad</b> file-sharing networks.<br>
+  Desktop app for Windows, macOS and Linux, a headless daemon, and a web UI for any browser.
+</p>
 
-> **Status: pre-release.** openmule connects to eD2K servers (plain or
-> obfuscated) and Kad, searches, downloads from and uploads to real eMule/aMule
-> peers with AICH repair, a corruption black box, priorities, categories,
-> preview and endgame, maps ports with UPnP, PCP or NAT-PMP, imports
-> eMule/aMule profiles and collections, and ships a web UI in 14 languages,
-> a desktop app, an HTTP/MCP API with scoped tokens and a container image. It
-> has not had a 1.0 release or a 24-hour soak test yet. See the
-> [roadmap](docs/roadmap.md).
+<p align="center">
+  <a href="https://github.com/muttlabs/openmule/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/muttlabs/openmule/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="LICENSE"><img alt="License: GPL-3.0-or-later" src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue"></a>
+  <img alt="Written in Rust" src="https://img.shields.io/badge/written%20in-Rust-orange">
+</p>
 
-## Ways to run it
+---
 
-| | What | How |
-|---|---|---|
-| Desktop | Tauri app with the engine built in, tray icon, `ed2k://` handler. Attaches to a running `openmuled` instead if one holds the ports | `cd ui && npm ci && npm run build`, then `cargo run -p openmule-desktop` |
-| Headless | `openmuled` daemon: REST + SSE API, web UI and MCP on port 4680 | `cargo run -p openmule-daemon --release` |
-| Docker | 14 MB static image, non-root, health check | `docker build -t openmule .`, then see [docker/compose.yaml](docker/compose.yaml) |
-| Remote | Any browser (phone too) on `http://<host>:4680`, or the desktop app pointed at a remote daemon | log in with the API token printed on first start |
-| AI agents | MCP over streamable HTTP at `/mcp`, or stdio via `openmuled mcp --url … --token …` | |
+openmule speaks the same protocols as eMule and aMule, so it shares files with everyone
+already on those networks. It is written from scratch in
+Rust, with a clean interface, sensible defaults and no ads, bundled toolbars or
+telemetry.
 
-Settings live in `openmule.toml` in the data directory (`openmuled
-print-config` shows them); every key can be set with an `OPENMULE_<KEY>`
-environment variable, e.g. `OPENMULE_TCP_PORT`, `OPENMULE_API_BIND`,
-`OPENMULE_API_TOKEN`, `OPENMULE_SHARED_DIRS`, `OPENMULE_LOG`.
+> [!NOTE]
+> **openmule is pre-release software.** It already downloads from and uploads to real
+> eMule and aMule users, but it has not reached 1.0 yet. Expect rough edges, and please
+> [report what you find](https://github.com/muttlabs/openmule/issues).
 
-## What's here
+## Features
 
-| Path | Purpose |
+- **Both networks at once.** eD2K servers and the serverless Kad network, searched and
+  used for sources together.
+- **Compatible with eMule and aMule.** Source exchange, credits and secure
+  identification, protocol obfuscation, Low ID callbacks, Kad buddies, comments and
+  ratings.
+- **Downloads that repair themselves.** Corrupt data is caught by part hashes, pinned to
+  the exact block with AICH and fetched again; peers that keep sending bad data are
+  banned.
+- **Gets a High ID for you.** Opens its ports on the router with UPnP, PCP or NAT-PMP, and
+  explains in plain words what to do when that is not possible.
+- **Move over in one step.** Imports credits, servers, already hashed files, shared folders
+  and unfinished downloads from eMule or aMule.
+- **Runs where you need it.** Desktop app with a tray icon and `ed2k://` link handling, a
+  headless daemon for servers and NAS boxes, a small Docker image, and a web UI that also
+  works on phones.
+- **Remote control and automation.** A REST API with scoped access tokens, and an
+  [MCP](https://modelcontextprotocol.io) server so AI assistants can search and download
+  for you.
+- **Everyday comforts.** Categories, priorities, in-order download for previews,
+  bandwidth profiles, light and dark themes, 14 languages.
+
+## Install
+
+Builds for every platform are published on the
+[Releases](https://github.com/muttlabs/openmule/releases) page.
+
+| Platform | Download |
 |---|---|
-| `crates/openmule-proto` | MD4/ed2k and AICH hashing, tags, packet framing (incl. zlib), opcodes, messages, obfuscation, `ed2k://` links |
-| `crates/openmule-kad` | Kad IDs, routing table, lookups, Kad2 packets, `nodes.dat` |
-| `crates/openmule-storage` | `server.met`, `known.met`, `known2_64.met`, `*.part.met`, `clients.met`, IP filter, collections |
-| `crates/openmule-core` | The engine: servers, Kad, peers, downloads, uploads and credits, sharing, search, bandwidth, UPnP/PCP/NAT-PMP, eMule/aMule import |
-| `crates/openmule-api` | REST + SSE API, auth, web UI hosting |
-| `crates/openmule-mcp` | MCP tools over the engine |
-| `crates/openmule-daemon` | `openmuled` |
-| `crates/openmule-tool` | Developer CLI: `hash`, `dump` data files, parse `link`s |
-| `apps/desktop` | Tauri 2 desktop shell (not a default workspace member) |
-| `ui/` | Svelte 5 + TypeScript web UI shared by the daemon and the desktop app |
-| `scripts/interop-amule.sh` | End-to-end test: transfers files both ways with aMule in Docker |
+| Windows 10 and 11 (x64, Arm64) | `.exe` installer (or `.msi` for x64) |
+| macOS (Apple silicon, Intel) | `.dmg` |
+| Linux (x64) | `.AppImage`, `.deb` or `.rpm` |
+| Headless (Linux, Windows, macOS; x64, Arm64, Armv7) | `openmuled` archive, or the Docker image below |
+
+The installers are not signed with paid Apple or Microsoft certificates, so your system
+asks for confirmation the first time; see [Installing](docs/install.md). Updates are
+signed with openmule's own key and the desktop app installs them for you.
+
+### Docker
 
 ```sh
-cargo test --workspace                 # everything except the desktop app
-cd ui && npm ci && npm run dev         # UI dev server, proxies /api to OPENMULE_URL
-scripts/interop-amule.sh               # needs Docker
+mkdir -p config incoming temp
+docker run -d --name openmule --user "$(id -u):$(id -g)" \
+  -p 4662:4662/tcp -p 4672:4672/udp -p 4680:4680/tcp \
+  -v "$PWD/config:/config" -v "$PWD/incoming:/data/incoming" -v "$PWD/temp:/data/temp" \
+  ghcr.io/muttlabs/openmule:latest
 ```
+
+Then open `http://<host>:4680` and sign in with the access token printed in the log
+(`docker logs openmule`). A fuller example is in [docker/compose.yaml](docker/compose.yaml).
+
+## Getting started
+
+1. Open openmule. A short first-run assistant asks for your name on the network, your
+   folders, and whether to import an existing eMule or aMule profile.
+2. Paste an `ed2k://` link anywhere, or type in the search box at the top.
+3. Check the **Network** page: a High ID on eD2K and an open Kad mean others can reach
+   you, which gives you more sources and faster downloads.
+
+Everything else is explained in [Installing and using openmule](docs/install.md).
+
+## Build from source
+
+You need [Rust](https://rustup.rs) 1.88 or newer and [Node.js](https://nodejs.org) 20.19
+or newer. The desktop app also needs the
+[Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your system.
+
+```sh
+git clone https://github.com/muttlabs/openmule.git
+cd openmule
+(cd ui && npm ci && npm run build)       # the web UI
+
+cargo run -p openmule-daemon --release   # headless daemon, web UI on http://127.0.0.1:4680
+cargo run -p openmule-desktop --release  # or the desktop app
+```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for running the tests and the UI dev server.
 
 ## Documentation
 
-Start at [`docs/`](docs/README.md): architecture, decision records (ADRs),
-protocol notes, the eMule/aMule feature inventory, the roadmap and the list of
-proposed modern features. Releases: [docs/releasing.md](docs/releasing.md).
+- [Installing and using openmule](docs/install.md)
+- [Configuration](docs/install.md#configuration): every setting is in `openmule.toml` and
+  can be set with an `OPENMULE_<KEY>` environment variable
+- [Architecture](docs/architecture.md) and [design decisions](docs/adr/README.md)
+- Protocol notes: [eD2K](docs/protocol/ed2k.md), [Kad](docs/protocol/kad.md),
+  [obfuscation](docs/protocol/obfuscation.md), [file formats](docs/protocol/file-formats.md)
+- [Roadmap](docs/roadmap.md)
+
+## Contributing
+
+Bug reports, translations, ideas and code are all welcome. Read
+[CONTRIBUTING.md](CONTRIBUTING.md) to get started, and the
+[code of conduct](CODE_OF_CONDUCT.md). Security problems go through
+[SECURITY.md](SECURITY.md), not public issues.
 
 ## Credits
 
-openmule stands on the shoulders of the projects that built and still maintain
-the eD2K/Kad ecosystem. Its protocol logic is derived from:
+openmule stands on the shoulders of the projects that built and still maintain the
+eD2K and Kad ecosystem. Its protocol logic is derived from:
 
-- **eMule** — Merkur, the eMule team and the eMule Community developers
-  (<https://github.com/irwir/eMule>).
-- **aMule** — the aMule team and contributors, now maintained at
-  <https://github.com/amule-org/amule>.
+- **[eMule](https://github.com/irwir/eMule)**: Merkur, the eMule team and the eMule
+  Community developers.
+- **[aMule](https://github.com/amule-org/amule)**: the aMule team and contributors.
 
 openmule is an independent project, not affiliated with or endorsed by either.
 
 ## License
 
-GPL-3.0-or-later (see [LICENSE](LICENSE) and
-[ADR 0001](docs/adr/0001-license.md)). eMule and aMule are licensed
-GPL-2.0-or-later.
+openmule is free software under the [GNU General Public License v3.0 or later](LICENSE).
+eMule and aMule are licensed GPL-2.0-or-later; see
+[ADR 0001](docs/adr/0001-license.md) for how the two fit together.

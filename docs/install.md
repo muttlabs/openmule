@@ -1,0 +1,195 @@
+# Installing and using openmule
+
+- [Desktop app](#desktop-app): [Windows](#windows) · [macOS](#macos) · [Linux](#linux)
+- [Headless daemon](#headless-daemon) · [Docker](#docker)
+- [First steps](#first-steps) · [Getting a High ID](#getting-a-high-id)
+- [Remote access](#remote-access) · [Configuration](#configuration) ·
+  [Updates](#updates) · [Where your data lives](#where-your-data-lives)
+
+Download everything from the [Releases](https://github.com/muttlabs/openmule/releases)
+page. Pre-releases (versions like `0.2.0-rc.1`) are marked as such; pick the latest
+non-pre-release unless you want to help test.
+
+## Desktop app
+
+The desktop app contains the whole engine: install it and you are done. It keeps running
+in the tray (menu bar on macOS) when you close the window; choose **Quit** from the tray
+menu to stop it.
+
+openmule's installers are not signed with paid Apple or Microsoft developer certificates.
+The project is free and run by volunteers, and those certificates cost hundreds of dollars a
+year. Your system therefore asks you to confirm the first launch, as described below. If you
+want to check a download, compare it with the release on GitHub, or build it yourself from
+source.
+
+### Windows
+
+1. Download `openmule_<version>_x64-setup.exe` (or `_arm64-setup.exe` on Arm devices).
+   An `.msi` is available for x64 too, for managed installs.
+2. Run it. If Windows SmartScreen says *"Windows protected your PC"*, click
+   **More info**, then **Run anyway**.
+3. Allow openmule through Windows Firewall when asked (both private and public networks if
+   you want other users to reach you).
+
+Windows 10 and 11 are supported. The installer adds the Microsoft Edge WebView2 runtime if
+it is missing.
+
+### macOS
+
+1. Download `openmule_<version>_aarch64.dmg` for Apple silicon (M1 and later) or
+   `_x64.dmg` for Intel Macs.
+2. Open it and drag **openmule** to **Applications**.
+3. Open openmule. macOS says it cannot verify the developer: click **Done** (or
+   **OK**), then open **System Settings → Privacy & Security**, scroll down and click
+   **Open Anyway** next to the message about openmule. Confirm once more.
+
+You only do this once; later versions installed by the built-in updater open normally.
+If macOS instead says the app *"is damaged and can't be opened"*, remove the download
+quarantine flag in Terminal and open it again:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/openmule.app
+```
+
+### Linux
+
+| Format | For | Install |
+|---|---|---|
+| `.AppImage` | any distribution | `chmod +x openmule_*.AppImage`, then run it |
+| `.deb` | Debian, Ubuntu, Mint… | `sudo apt install ./openmule_*.deb` |
+| `.rpm` | Fedora, openSUSE… | `sudo dnf install ./openmule-*.rpm` |
+
+The app needs WebKitGTK 4.1, which the `.deb` and `.rpm` packages pull in. `ed2k://` links
+open in openmule after the first start.
+
+## Headless daemon
+
+`openmuled` runs the engine without a window, for servers, NAS boxes and always-on
+machines. Download the archive for your system, unpack it and start it:
+
+```sh
+./openmuled                       # uses the default data folder
+./openmuled --data-dir /srv/openmule
+./openmuled --config /etc/openmule/openmule.toml
+```
+
+The web UI is then on <http://127.0.0.1:4680>. To reach it from other devices, see
+[Remote access](#remote-access). Other commands:
+
+```sh
+openmuled print-config            # the effective settings, as TOML
+openmuled health                  # exit code 0 when the daemon answers
+openmuled mcp --url URL --token T # MCP over stdio, for AI assistants
+openmuled --version
+```
+
+Logs go to standard output. `OPENMULE_LOG=debug` shows more, `OPENMULE_LOG_FORMAT=json`
+writes one JSON object per line.
+
+## Docker
+
+Images for amd64, arm64 and armv7 are published at `ghcr.io/muttlabs/openmule`. Tags:
+`latest`, `X.Y` and `X.Y.Z` for releases, `X.Y.Z-rc.N` for pre-releases.
+
+```sh
+mkdir -p config incoming temp
+docker run -d --name openmule --restart unless-stopped --user "$(id -u):$(id -g)" \
+  -p 4662:4662/tcp -p 4672:4672/udp -p 4680:4680/tcp \
+  -v "$PWD/config:/config" -v "$PWD/incoming:/data/incoming" -v "$PWD/temp:/data/temp" \
+  ghcr.io/muttlabs/openmule:latest
+docker logs openmule              # shows the access token generated on first start
+```
+
+| Path in the container | What |
+|---|---|
+| `/config` | settings, server list, credits, known files |
+| `/data/temp` | unfinished downloads |
+| `/data/incoming` | finished downloads (shared) |
+
+Mount extra folders to share and list them in `OPENMULE_SHARED_DIRS` (comma-separated).
+[docker/compose.yaml](../docker/compose.yaml) is a complete Compose example, including how
+to route all traffic through a VPN container.
+
+## First steps
+
+1. **First-run assistant.** It asks for your name on the network, where finished downloads
+   go, which folders to share, and whether to import an eMule or aMule profile (credits,
+   servers, hashed files, shared folders and unfinished downloads). Close the other client
+   before importing.
+2. **Add downloads.** Paste an `ed2k://` link anywhere in the window (or click one in your
+   browser), or type words in the box at the top to search eD2K and Kad.
+3. **Watch them.** Select a download to see its parts, sources and why it may be slow.
+   Finished files go to your *Incoming* folder and are shared automatically.
+
+Sharing matters on these networks: the more you share, the more credits you earn, and the
+sooner other users let you download from them.
+
+## Getting a High ID
+
+Other users can only connect to you directly when your ports are reachable. eD2K calls this
+a **High ID**; on Kad the network status reads **open**. With a Low ID or a firewalled Kad you
+still download, but from fewer sources and more slowly.
+
+- openmule asks your router to open its ports with UPnP, PCP or NAT-PMP. This works on most
+  home routers; enable UPnP in the router's settings if it is off.
+- Otherwise forward the ports by hand in your router: **TCP 4662** and **UDP 4672** to the
+  computer running openmule (the **Network** page shows the ports in use).
+- Allow openmule through any firewall on the computer itself.
+
+## Remote access
+
+The daemon and the Docker image serve the web UI and the API on port 4680. By default the
+daemon only listens on `127.0.0.1`. To control it from your phone or another computer:
+
+1. Set `api_bind = "0.0.0.0:4680"` (or `OPENMULE_API_BIND`).
+2. Restart. A random access token is generated and printed in the log, unless you set
+   `api_token` yourself.
+3. Open `http://<host>:4680` and enter the token. In the desktop app, use
+   **Connections → Another openmule…**.
+
+Give dashboards and scripts their own tokens with limited rights under **Settings →
+Remote access**. The API is plain HTTP: outside your home network, put it behind a reverse
+proxy with HTTPS or a VPN.
+
+## Configuration
+
+Settings are stored in `openmule.toml` in the data folder and can be changed in
+**Settings**. Every key can also be set with an environment variable named
+`OPENMULE_<KEY>`, which wins over the file. The most useful ones:
+
+| Key | Default | What |
+|---|---|---|
+| `nick` | | your name on the network |
+| `tcp_port`, `udp_port` | `4662`, `4672` | ports other users connect to |
+| `incoming_dir`, `temp_dir` | `Incoming`, `Temp` in the data folder | finished and unfinished downloads |
+| `shared_dirs` | | extra folders to share (comma-separated in the environment) |
+| `max_download_kbps`, `max_upload_kbps` | `0` | limits in KiB/s; `0` means none |
+| `kad`, `upnp`, `obfuscation`, `auto_connect` | `true` | turn features off with `false` |
+| `api_bind` | `127.0.0.1:4680` | where the web UI and API listen |
+| `api_token` | | access token; required when `api_bind` is not loopback |
+| `proxy` | | `socks5://[user:pass@]host:port` or `http://…`, for TCP traffic |
+| `bind_address` | | a local IPv4 address (a VPN's, say) that all eD2K and Kad traffic uses |
+| `check_updates` | `true` | look for a new release once a day |
+
+`openmuled print-config` prints the complete list with the current values.
+
+## Updates
+
+- **Desktop app:** when a new version is out, the status bar offers to update. openmule
+  downloads it, checks its signature against openmule's update key, installs it and restarts;
+  downloads in progress carry on.
+- **Daemon and Docker:** the web UI tells you a new version is out. Replace the binary, or
+  `docker pull ghcr.io/muttlabs/openmule:latest` and recreate the container.
+- Turn the daily check off with `check_updates = false`.
+
+## Where your data lives
+
+| System | Data folder |
+|---|---|
+| Windows | `%APPDATA%\openmule` |
+| macOS | `~/Library/Application Support/openmule` |
+| Linux | `$XDG_CONFIG_HOME/openmule`, usually `~/.config/openmule` |
+
+It holds your settings, identity and credits, the server list and the `Temp` and `Incoming`
+folders unless you moved them. Uninstalling openmule leaves it in place; delete it by hand
+to remove everything.
