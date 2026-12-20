@@ -218,7 +218,7 @@ fn tray(app: &AppHandle) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", open_text, true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", quit_text, true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &quit])?;
-    // Tray marks from design/openmule-brio: a template image macOS tints to the menu bar,
+    // Tray marks from design/brand: a template image macOS tints to the menu bar,
     // a light mark for the (usually dark) Windows taskbar and Linux panels.
     #[cfg(target_os = "macos")]
     let icon = Image::from_bytes(include_bytes!("../icons/tray/macos-template.png"))?;

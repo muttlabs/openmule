@@ -81,7 +81,7 @@ button, input, select { font: inherit; color: inherit; }
   display: flex; flex-direction: column; gap: 1px; padding: 14px 10px 12px; overflow-y: auto;
 }
 .brand { display: flex; align-items: center; gap: 9px; padding: 2px 8px 8px; }
-/* Brand: teal mark on light grounds, mint on dark (design/openmule-brio). The wordmark is
+/* Brand: teal mark on light grounds, mint on dark (design/brand). The wordmark is
    Bricolage Grotesque 720 with tight spacing, always lower case. */
 .brand svg { width: 24px; height: 24px; color: #0e7c7b; }
 .brand b { font: 720 18px/1 var(--font-display); letter-spacing: -0.035em; color: var(--ink); }

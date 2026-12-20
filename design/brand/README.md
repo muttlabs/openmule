@@ -1,4 +1,4 @@
-# openmule · Brío (brand)
+# openmule brand
 
 `sample.png` compares the wordmarks and the icon at 72, 48, 32, 24 and 16 px. In file names,
 *light* and *dark* name the background the asset is for; *black* and *white* name the colour of

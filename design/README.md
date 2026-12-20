@@ -1,5 +1,11 @@
 # Design
 
+## Brand (`brand/`)
+
+The openmule logo, wordmark, app and tray icons, favicons and social images, with usage
+notes and colours: see [brand/README.md](brand/README.md). The logo is an original
+mule mark; it reuses no eMule or aMule artwork.
+
 ## Mockups (`mockups/`)
 
 Static HTML/CSS mockups of the main views (transfers, search, library, network,
@@ -26,13 +32,13 @@ Direction:
 - **Copy.** Plain language for users ("Open ports on the router
   automatically", not "UPnP"). Technical terms appear in secondary text.
 
-The mockups are layout and visual references, not production code. The real UI
-will be the Svelte app described in ADR 0004.
+The mockups were the starting point for the real UI (the Svelte app in `ui/`, see
+ADR 0004), which has since moved on; they are kept as a visual reference.
 
-## Logo (`logo/`)
+## Early logo sketches (`logo/`)
 
-Four original options, all built around the mule. None reuses eMule or aMule
-artwork.
+Four early options, all built around the mule, from before the final brand above was
+drawn. Kept for reference only.
 
 | Option | File | Idea |
 |---|---|---|
@@ -43,4 +49,4 @@ artwork.
 
 `*-512.png` files are raster previews. `preview.png` (from `preview.html`)
 shows each option with the wordmark on light and dark backgrounds and at 64,
-32 and 16 px. The mockups use option A as a placeholder.
+32 and 16 px.
