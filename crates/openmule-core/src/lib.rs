@@ -54,7 +54,7 @@ use limiter::Limiter;
 use upload::{UploadQueue, UploadView};
 use util::ser_hash;
 
-pub const VERSION: (u32, u32, u32) = (0, 1, 0);
+pub const VERSION: (u32, u32, u32) = (0, 1, 1);
 
 /// Something front-ends may want to react to.
 #[derive(Debug, Clone, Serialize)]

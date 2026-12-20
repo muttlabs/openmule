@@ -90,6 +90,17 @@ jobs:
           $conf = Get-Content apps/desktop/tauri.conf.json | ConvertFrom-Json
           $conf.bundle | Add-Member -Force windows @{ certificateThumbprint = $cert.Thumbprint; digestAlgorithm = "sha256"; timestampUrl = "http://timestamp.digicert.com" }
           $conf | ConvertTo-Json -Depth 20 | Set-Content apps/desktop/tauri.conf.json
+      # MSI (WiX) takes numeric versions only, so a pre-release like 0.2.0-rc.1 builds as MSI 0.2.0.
+      # shortcut: the final 0.2.0 MSI won't upgrade over an rc MSI (reinstall it); NSIS and updates are unaffected.
+      - if: runner.os == 'Windows' && contains(github.ref_name, '-')
+        shell: pwsh
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          $conf = Get-Content apps/desktop/tauri.conf.json | ConvertFrom-Json
+          if (-not $conf.bundle.windows) { $conf.bundle | Add-Member windows ([pscustomobject]@{}) }
+          $conf.bundle.windows | Add-Member -Force wix @{ version = $env:TAG.TrimStart('v').Split('-')[0] }
+          $conf | ConvertTo-Json -Depth 20 | Set-Content apps/desktop/tauri.conf.json
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
