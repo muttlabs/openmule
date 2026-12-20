@@ -142,13 +142,19 @@ async fn aich_repairs_a_corrupt_part() {
     bob.add_link(&format!("{link}|sources,127.0.0.1:{}|/", alice.tcp_port))
         .await
         .unwrap();
-    let repaired = |e: &Engine| {
-        e.logs()
-            .iter()
-            .any(|l| format!("{l:?}").contains("AICH repaired part 0: 52 of 53"))
-    };
-    wait_for("AICH repair", 120, || repaired(&bob)).await;
+    let logged = |e: &Engine, text: &str| e.logs().iter().any(|l| format!("{l:?}").contains(text));
+    wait_for("the bad part", 120, || {
+        logged(&bob, "Part 0 of a download was corrupt")
+    })
+    .await;
+    // Bob holds the bad block now. Heal Alice's copy before he fetches the block again,
+    // or the part fails twice and Bob bans her (the recovery data comes from her hash
+    // tree, not the file, so this does not hide the damage from AICH).
     std::fs::write(&path, &data).unwrap();
+    wait_for("AICH repair", 120, || {
+        logged(&bob, "AICH repaired part 0: 52 of 53")
+    })
+    .await;
     wait_for("download", 120, || {
         bob.downloads()
             .first()
@@ -157,6 +163,41 @@ async fn aich_repairs_a_corrupt_part() {
     .await;
     let got = std::fs::read(cb.incoming_dir.join("sample.bin")).unwrap();
     assert_eq!(hash::hash_reader(&got[..]).unwrap().file, expected);
+    alice.shutdown().await;
+    bob.shutdown().await;
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A source that keeps sending the same bad block is banned, and the engine stays
+/// responsive afterwards (banning once deadlocked the engine's state lock).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn persistent_corruption_bans_the_source() {
+    use openmule_proto::EMBLOCKSIZE;
+    let root: PathBuf = std::env::temp_dir().join(format!("openmule-ban-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let (ca, cb) = (config(&root, "alice"), config(&root, "bob"));
+    std::fs::create_dir_all(&ca.shared_dirs[0]).unwrap();
+    let mut data = pseudo_random(PARTSIZE as usize + 50_000);
+    let path = ca.shared_dirs[0].join("sample.bin");
+    std::fs::write(&path, &data).unwrap();
+
+    let alice = Engine::start(ca).await.unwrap();
+    let bob = Engine::start(cb).await.unwrap();
+    wait_for("alice to hash", 60, || alice.library().len() == 1).await;
+    let link = alice.library()[0].link.clone();
+    data[5 * EMBLOCKSIZE as usize + 10] ^= 0xFF;
+    std::fs::write(&path, &data).unwrap();
+    bob.add_link(&format!("{link}|sources,127.0.0.1:{}|/", alice.tcp_port))
+        .await
+        .unwrap();
+    wait_for("the ban", 120, || {
+        bob.logs()
+            .iter()
+            .any(|l| format!("{l:?}").contains("Banned 127.0.0.1"))
+    })
+    .await;
+    assert_eq!(bob.downloads().len(), 1);
+    assert_ne!(bob.downloads()[0].status, Status::Complete);
     alice.shutdown().await;
     bob.shutdown().await;
     let _ = std::fs::remove_dir_all(&root);

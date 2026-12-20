@@ -1169,7 +1169,7 @@ impl Session {
             tokio::task::spawn_blocking(move || crate::download::good_blocks(&path, r, &blocks))
                 .await
                 .map_err(io::Error::other)??;
-        let complete = {
+        let (complete, banned) = {
             let mut st = self.e.state();
             let Some(d) = st.downloads.get_mut(&f) else {
                 return Ok(());
@@ -1177,24 +1177,24 @@ impl Session {
             d.aich_pending.remove(&part);
             let blame = d.blame(part, &good);
             let banned = st.judge_corruption(blame);
-            for ip in banned {
-                self.e.log(
-                    "warn",
-                    format!("Banned {ip} for two hours: it sent corrupt data"),
-                );
-            }
-            let Some(d) = st.downloads.get_mut(&f) else {
-                return Ok(());
-            };
             let mut complete = false;
-            for b in &good {
-                if !d.fill(b.start, b.end).is_empty() {
-                    complete = true;
-                    d.verifying.push(part);
+            if let Some(d) = st.downloads.get_mut(&f) {
+                for b in &good {
+                    if !d.fill(b.start, b.end).is_empty() {
+                        complete = true;
+                        d.verifying.push(part);
+                    }
                 }
             }
-            complete
+            (complete, banned)
         };
+        // Logged after the state lock is released: `log` takes it too.
+        for ip in banned {
+            self.e.log(
+                "warn",
+                format!("Banned {ip} for two hours: it sent corrupt data"),
+            );
+        }
         self.e.log(
             "info",
             format!(
