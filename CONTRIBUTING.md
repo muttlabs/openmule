@@ -26,8 +26,8 @@ Security problems are the exception: report them privately as described in
 
 You need:
 
-- [Rust](https://rustup.rs) 1.88 or newer (the minimum supported version is checked in CI);
-- [Node.js](https://nodejs.org) 20.19 or newer, for the web UI;
+- [Rust](https://rustup.rs) 1.90 or newer (the minimum supported version is checked in CI);
+- [Node.js](https://nodejs.org) 22.12 or newer, for the web UI;
 - for the desktop app, the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/)
   for your system (WebKitGTK 4.1 on Linux, WebView2 on Windows, Xcode tools on macOS);
 - optionally Docker, for the interoperability test with aMule.

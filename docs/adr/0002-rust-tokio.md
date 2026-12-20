@@ -5,7 +5,7 @@ The engine juggles thousands of TCP connections, two UDP sockets, timers
 (re-asks every 29 min, publish cycles), disk I/O and an HTTP API.
 
 ## Decision
-- Rust edition 2024, MSRV = latest stable minus two releases (currently 1.88
+- Rust edition 2024, MSRV = latest stable minus two releases (currently 1.90
   floor), `unsafe_code = "forbid"` workspace-wide.
 - **Tokio** (multi-threaded runtime) for sockets, timers and the API server.
 - Protocol and file-format crates stay **runtime-agnostic and synchronous**

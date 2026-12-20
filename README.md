@@ -100,7 +100,7 @@ Everything else is explained in [Installing and using openmule](docs/install.md)
 
 ## Build from source
 
-You need [Rust](https://rustup.rs) 1.88 or newer and [Node.js](https://nodejs.org) 20.19
+You need [Rust](https://rustup.rs) 1.90 or newer and [Node.js](https://nodejs.org) 22.12
 or newer. The desktop app also needs the
 [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your system.
 

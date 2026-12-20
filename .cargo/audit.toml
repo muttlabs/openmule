@@ -1,0 +1,9 @@
+# Advisories `cargo audit` (and CI) accept, each with the reason.
+[advisories]
+ignore = [
+    # Marvin attack: a timing side channel in RSA *decryption*. openmule only signs
+    # and verifies eMule Secure User Identification challenges, with the 384-bit keys
+    # the protocol fixes, so there is no decryption oracle to time. Revisit when moving
+    # to rsa 0.10.
+    "RUSTSEC-2023-0071",
+]
