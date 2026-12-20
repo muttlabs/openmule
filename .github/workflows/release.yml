@@ -180,8 +180,8 @@ jobs:
     needs: headless
     runs-on: ubuntu-latest
     env:
-      # Docker Hub too, once DOCKERHUB_USERNAME and DOCKERHUB_TOKEN are set (repository vars/secrets).
-      HAS_HUB: ${{ vars.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' }}
+      # Docker Hub too, once DOCKERHUB_USERNAME (variable or secret) and the DOCKERHUB_TOKEN secret are set.
+      HAS_HUB: ${{ (vars.DOCKERHUB_USERNAME || secrets.DOCKERHUB_USERNAME) != '' && secrets.DOCKERHUB_TOKEN != '' }}
       HUB_IMAGE: docker.io/${{ vars.DOCKERHUB_IMAGE || 'muttlabs/openmule' }}
     steps:
       - uses: actions/checkout@v5
@@ -208,7 +208,7 @@ jobs:
       - if: env.HAS_HUB == 'true'
         uses: docker/login-action@v3
         with:
-          username: ${{ vars.DOCKERHUB_USERNAME }}
+          username: ${{ vars.DOCKERHUB_USERNAME || secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
       - uses: docker/metadata-action@v5
         id: meta
