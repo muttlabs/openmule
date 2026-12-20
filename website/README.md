@@ -1,0 +1,22 @@
+# openmule website
+
+The site at <https://openmule.muttlabs.io>: a landing page (`src/pages/index.astro`) and the
+documentation, built with [Astro](https://astro.build) and [Starlight](https://starlight.astro.build).
+
+The documentation pages are the repository's own [`docs/`](../docs) files, loaded by
+`src/repo-docs.mjs`: edit them there. Their links work on GitHub and are rewritten for the site.
+The sidebar is in `astro.config.mjs`; a new page in `docs/` needs an entry there (pages in
+`docs/adr/` and `docs/protocol/` are listed automatically).
+
+```sh
+npm ci
+npm run dev      # http://localhost:4321
+npm run build    # tests, then the static site in dist/
+```
+
+## Deployment
+
+Cloudflare Workers serves `dist/` as static assets (`wrangler.jsonc`). The Worker is connected
+to this repository with Workers Builds: root directory `website`, build command
+`npm run build`, deploy command `npx wrangler deploy`. Pushes to `main` go live, and pull
+requests get a preview URL.

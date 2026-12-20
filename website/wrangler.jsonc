@@ -1,0 +1,11 @@
+// Cloudflare Workers: serves the built site as static assets (Workers Builds runs `npm run build`, then `npx wrangler deploy`).
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "openmule-website",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./dist",
+    "not_found_handling": "404-page"
+  },
+  "routes": [{ "pattern": "openmule.muttlabs.io", "custom_domain": true }]
+}

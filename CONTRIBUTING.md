@@ -64,6 +64,7 @@ The desktop app is not a default workspace member, so build it explicitly:
 | `ui/` | Svelte 5 + TypeScript web UI, shared by the daemon and the desktop app |
 | `docs/` | architecture, decision records, protocol notes |
 | `design/` | brand assets and design references |
+| `website/` | the project website (Astro + Starlight); its docs pages are built from `docs/` |
 
 [docs/architecture.md](docs/architecture.md) explains how the pieces fit together.
 

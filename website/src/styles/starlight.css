@@ -1,0 +1,42 @@
+/* openmule's brand on Starlight's theme variables (design/brand/README.md). */
+@import '@fontsource-variable/instrument-sans';
+@import '@fontsource-variable/jetbrains-mono';
+@import '@fontsource-variable/bricolage-grotesque';
+
+:root {
+  --sl-font: 'Instrument Sans Variable', system-ui, sans-serif;
+  --sl-font-mono: 'JetBrains Mono Variable', ui-monospace, monospace;
+  --sl-color-accent-low: #12302f;
+  --sl-color-accent: #3fb8aa;
+  --sl-color-accent-high: #5ae0cf;
+  --sl-color-white: #eef1f4;
+  --sl-color-gray-1: #dde3eb;
+  --sl-color-gray-2: #c9d1de;
+  --sl-color-gray-3: #9aa6ba;
+  --sl-color-gray-4: #5f6b80;
+  --sl-color-gray-5: #2b3850;
+  --sl-color-gray-6: #1a2130;
+  --sl-color-black: #121722;
+}
+
+:root[data-theme='light'] {
+  --sl-color-accent-low: #c9ece8;
+  --sl-color-accent: #0e7c7b;
+  --sl-color-accent-high: #0a4f4e;
+  --sl-color-white: #1b2230;
+  --sl-color-gray-1: #262f3f;
+  --sl-color-gray-2: #3d4759;
+  --sl-color-gray-3: #5f6b80;
+  --sl-color-gray-4: #8a95a8;
+  --sl-color-gray-5: #d5dbe3;
+  --sl-color-gray-6: #eef1f4;
+  --sl-color-gray-7: #f6f8fa;
+  --sl-color-black: #ffffff;
+}
+
+.sl-markdown-content h1,
+.sl-markdown-content h2,
+h1#_top {
+  font-family: 'Bricolage Grotesque Variable', var(--sl-font);
+  letter-spacing: -0.02em;
+}
