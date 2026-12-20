@@ -16,6 +16,13 @@
   <img alt="Written in Rust" src="https://img.shields.io/badge/written%20in-Rust-orange">
 </p>
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/transfers-dark.png">
+    <img alt="The openmule desktop app: a list of downloads with progress, speed and sources, and the details of the selected download" src="docs/images/transfers-light.png" width="900">
+  </picture>
+</p>
+
 ---
 
 openmule speaks the same protocols as eMule and aMule, so it shares files with everyone
