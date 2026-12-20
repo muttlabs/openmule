@@ -140,7 +140,9 @@ still download, but from fewer sources and more slowly.
 ## Remote access
 
 The daemon and the Docker image serve the web UI and the API on port 4680. By default the
-daemon only listens on `127.0.0.1`. To control it from your phone or another computer:
+daemon only listens on `127.0.0.1` and needs no token there: programs on the same computer
+and openmule's own UI may use it, but web pages from other sites open in your browser may
+not. To control it from your phone or another computer:
 
 1. Set `api_bind = "0.0.0.0:4680"` (or `OPENMULE_API_BIND`).
 2. Restart. A random access token is generated and printed in the log, unless you set

@@ -26,7 +26,7 @@ openmule-core = { path = "crates/openmule-core" }
 openmule-mcp = { path = "crates/openmule-mcp" }
 openmule-api = { path = "crates/openmule-api" }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
-tower-http = { version = "0.7", features = ["fs", "cors"] }
+tower-http = { version = "0.7", features = ["fs", "cors", "set-header"] }
 futures-util = { version = "0.3", default-features = false }
 tokio = { version = "1.47", features = ["rt-multi-thread", "net", "io-util", "sync", "time", "macros", "fs", "signal"] }
 serde = { version = "1", features = ["derive"] }

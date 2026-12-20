@@ -25,6 +25,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tower_http::cors::CorsLayer;
 use tower_http::services::{ServeDir, ServeFile};
+use tower_http::set_header::SetResponseHeaderLayer;
 
 type ApiResult = Result<Response, ApiError>;
 
@@ -128,6 +129,19 @@ pub fn router(e: Engine, web_dir: PathBuf) -> Router {
         .layer(middleware::from_fn_with_state(app.clone(), auth))
         .route("/healthz", get(|| async { "ok" }))
         .fallback_service(web)
+        // The web UI keeps its token in the page: no other site may frame it.
+        .layer(SetResponseHeaderLayer::overriding(
+            header::X_FRAME_OPTIONS,
+            header::HeaderValue::from_static("DENY"),
+        ))
+        .layer(SetResponseHeaderLayer::overriding(
+            header::CONTENT_SECURITY_POLICY,
+            header::HeaderValue::from_static("frame-ancestors 'none'"),
+        ))
+        .layer(SetResponseHeaderLayer::overriding(
+            header::X_CONTENT_TYPE_OPTIONS,
+            header::HeaderValue::from_static("nosniff"),
+        ))
         // Token auth (not cookies), so any origin may call the API: the desktop
         // app and remote web UIs need this.
         .layer(CorsLayer::permissive())
@@ -221,7 +235,8 @@ async fn auth(State(a): State<App>, req: Request, next: Next) -> Response {
     let loopback = req
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
-        .is_none_or(|c| c.0.ip().is_loopback());
+        .is_none_or(|c| c.0.ip().is_loopback())
+        && local_page(req.headers());
     let bearer = req
         .headers()
         .get(header::AUTHORIZATION)
@@ -249,6 +264,32 @@ async fn auth(State(a): State<App>, req: Request, next: Next) -> Response {
         )
         .into_response(),
     }
+}
+
+/// Whether a loopback request may use the token-free admin grant. A web page on any
+/// other site can reach loopback through the user's browser (and DNS rebinding can
+/// make it look same-origin), so the `Host` must be a loopback name and the `Origin`,
+/// which browsers always send on cross-site calls, our own UI's.
+fn local_page(headers: &axum::http::HeaderMap) -> bool {
+    fn name(authority: &str) -> String {
+        let end = if authority.starts_with('[') {
+            authority.find(']').map_or(authority.len(), |i| i + 1)
+        } else {
+            authority.find(':').unwrap_or(authority.len())
+        };
+        authority[..end].to_ascii_lowercase()
+    }
+    let loopback_name = |n: &str| matches!(n, "localhost" | "127.0.0.1" | "[::1]");
+    let header = |h| headers.get(h).map(|v| v.to_str().unwrap_or("?"));
+    let host_ok = header(header::HOST).is_none_or(|h| loopback_name(&name(h)));
+    let origin_ok = header(header::ORIGIN).is_none_or(|o| {
+        // The desktop app's webview: tauri://localhost, or http(s)://tauri.localhost on Windows.
+        o == "tauri://localhost"
+            || o.strip_prefix("http://")
+                .or_else(|| o.strip_prefix("https://"))
+                .is_some_and(|a| loopback_name(&name(a)) || name(a) == "tauri.localhost")
+    });
+    host_ok && origin_ok
 }
 
 fn constant_eq(a: &[u8], b: &[u8]) -> bool {
@@ -763,6 +804,40 @@ mod tests {
         // An existing token is kept.
         assert_eq!(ensure_token(&mut c), None);
         assert_eq!(c.api_token, t);
+    }
+
+    #[test]
+    fn only_local_pages_get_the_loopback_grant() {
+        use axum::http::{HeaderMap, HeaderValue};
+        let h = |host: Option<&'static str>, origin: Option<&'static str>| {
+            let mut m = HeaderMap::new();
+            if let Some(v) = host {
+                m.insert(header::HOST, HeaderValue::from_static(v));
+            }
+            if let Some(v) = origin {
+                m.insert(header::ORIGIN, HeaderValue::from_static(v));
+            }
+            local_page(&m)
+        };
+        // curl, scripts and MCP clients send no Origin.
+        assert!(h(None, None));
+        assert!(h(Some("127.0.0.1:4680"), None));
+        assert!(h(Some("[::1]:4680"), Some("http://[::1]:4680")));
+        assert!(h(Some("LOCALHOST:4680"), Some("http://localhost:5173")));
+        assert!(h(Some("127.0.0.1:4680"), Some("tauri://localhost")));
+        assert!(h(Some("127.0.0.1:4680"), Some("http://tauri.localhost")));
+        // Another site in the user's browser, and DNS rebinding.
+        assert!(!h(Some("127.0.0.1:4680"), Some("https://evil.example")));
+        assert!(!h(
+            Some("127.0.0.1:4680"),
+            Some("http://localhost.evil.example")
+        ));
+        assert!(!h(Some("127.0.0.1:4680"), Some("null")));
+        assert!(!h(
+            Some("evil.example:4680"),
+            Some("http://evil.example:4680")
+        ));
+        assert!(!h(Some("evil.example:4680"), None));
     }
 
     #[test]
