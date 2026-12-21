@@ -34,6 +34,8 @@ pub mod server {
     pub const SERVERIDENT: u8 = 0x41;
     pub const FOUNDSOURCES: u8 = 0x42;
     pub const FOUNDSOURCES_OBFU: u8 = 0x44;
+    /// Our IPv6 address for the server to test and publish (16 bytes, zeros = none).
+    pub const IPV6_UPDATE: u8 = 0x63;
 }
 
 /// Client <-> server (UDP, protocol 0xE3).
@@ -228,4 +230,6 @@ pub mod st {
     pub const UDPKEYIP: u8 = 0x96;
     pub const TCPPORTOBFUSCATION: u8 = 0x97;
     pub const UDPPORTOBFUSCATION: u8 = 0x98;
+    /// The server's verdict on our IPv6: bit 0 held, bit 1 reachable, bit 2 probed.
+    pub const IPV6_STATUS: u8 = 0xAB;
 }

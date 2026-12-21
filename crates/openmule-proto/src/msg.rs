@@ -3,7 +3,7 @@
 //! Layouts follow eMule's `ServerSocket.cpp`, `BaseClient.cpp`,
 //! `DownloadClient.cpp`, `UploadClient.cpp` and `ListenSocket.cpp`.
 
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, Ipv6Addr};
 
 use crate::io::{Reader, Writer};
 use crate::opcodes::{client, emule, ft, proto, server, server_udp};
@@ -23,6 +23,8 @@ pub mod ct {
     pub const EMULE_BUDDYIP: u8 = 0xFC;
     pub const EMULE_BUDDYUDP: u8 = 0xFD;
     pub const EMULE_MISCOPTIONS2: u8 = 0xFE;
+    /// The client's IPv6 address, 16 raw bytes in a hash tag (eMuleAI, emule-qt, aMule).
+    pub const MOD_IP_V6: u8 = 0xAE;
 }
 
 /// Server capability flags we send at login (`SRVCAP_*`).
@@ -41,6 +43,12 @@ pub mod srvflag {
     pub const UNICODE: u32 = 0x0010;
     pub const LARGEFILES: u32 = 0x0100;
     pub const TCPOBFUSCATION: u32 = 0x0400;
+    /// Sends IPv6 sources (the `0xFFFFFFFF` sentinel) to clients that give an IPv6.
+    pub const IPV6: u32 = 0x4000;
+    /// Takes `OP_IPV6_UPDATE`; trusted only with `IPV6` (alone it means something else).
+    pub const IPV6_UPDATE: u32 = 0x8000;
+    /// Dials the IPv6 we send before publishing it and reports `IPV6_STATUS`.
+    pub const IPV6_PROBE: u32 = 0x0040_0000;
 }
 
 /// Server UDP flags from `OP_GLOBSERVSTATRES` (`SRV_UDPFLG_*`).
@@ -60,6 +68,30 @@ pub const EDONKEY_VERSION: u32 = 0x3C;
 pub const OPENMULE_CLIENT_ID: u32 = 0x6F;
 /// IDs below this are LowIDs (firewalled clients).
 pub const LOW_ID_LIMIT: u32 = 0x0100_0000;
+/// Source ID that means "no IPv4: the record carries an IPv6 instead".
+pub const IPV6_SENTINEL: u32 = 0xFFFF_FFFF;
+
+/// A global unicast IPv6 (2000::/3, not the documentation range): the only kind worth
+/// advertising or dialing.
+pub fn is_global_v6(ip: &Ipv6Addr) -> bool {
+    let s = ip.segments();
+    s[0] & 0xE000 == 0x2000 && !(s[0] == 0x2001 && s[1] == 0x0DB8)
+}
+
+fn v6_tag(ip: Ipv6Addr) -> Tag {
+    Tag::id(ct::MOD_IP_V6, TagValue::Hash(Md4Hash(ip.octets())))
+}
+
+fn tag_v6(tags: &[Tag]) -> Option<Ipv6Addr> {
+    match tags
+        .iter()
+        .find(|t| t.id_of() == Some(ct::MOD_IP_V6))?
+        .value
+    {
+        TagValue::Hash(h) => Some(Ipv6Addr::from(h.0)).filter(is_global_v6),
+        _ => None,
+    }
+}
 
 /// A server- or peer-assigned client ID: HighIDs are the IPv4 address.
 pub fn is_low_id(id: u32) -> bool {
@@ -141,6 +173,8 @@ pub struct HelloInfo {
     pub secure_ident: bool,
     /// We refuse connections without the crypt layer.
     pub crypt_required: bool,
+    /// Our IPv6 address, when we advertise one.
+    pub ipv6: Option<Ipv6Addr>,
 }
 
 impl HelloInfo {
@@ -160,14 +194,16 @@ impl HelloInfo {
         let misc2 = 1 << 10 | required | 1 << 8 | 1 << 7 | 1 << 4 | 0x0A;
         let (ma, mi, up) = self.version;
         let ver = OPENMULE_CLIENT_ID << 24 | ma << 17 | mi << 10 | up << 7;
-        vec![
+        let mut tags = vec![
             Tag::id(ct::NAME, TagValue::Str(self.nick.clone())),
             Tag::id(ct::VERSION, TagValue::U32(EDONKEY_VERSION)),
             Tag::id(ct::EMULE_UDPPORTS, TagValue::U32(udp)),
             Tag::id(ct::EMULE_MISCOPTIONS1, TagValue::U32(misc1)),
             Tag::id(ct::EMULE_MISCOPTIONS2, TagValue::U32(misc2)),
             Tag::id(ct::EMULE_VERSION, TagValue::U32(ver)),
-        ]
+        ];
+        tags.extend(self.ipv6.map(v6_tag));
+        tags
     }
 
     /// `OP_HELLO` (with the leading hash-length byte) or `OP_HELLOANSWER`.
@@ -204,6 +240,8 @@ pub struct PeerHello {
     pub emule_version: u32,
     pub server: Option<(Ipv4Addr, u16)>,
     pub buddy: Option<(Ipv4Addr, u16)>,
+    /// The global IPv6 the peer advertises.
+    pub ipv6: Option<Ipv6Addr>,
 }
 
 impl PeerHello {
@@ -234,6 +272,7 @@ impl PeerHello {
             emule_version: tag_u64(&tags, ct::EMULE_VERSION).unwrap_or(0) as u32,
             server: server.transpose()?,
             buddy,
+            ipv6: tag_v6(&tags),
         })
     }
     pub fn supports_large_files(&self) -> bool {
@@ -288,7 +327,7 @@ pub fn login_request(h: &HelloInfo) -> Packet {
     let mut w = Writer::new();
     w.bytes(&h.user_hash.0).u32(0).u16(h.tcp_port);
     let (ma, mi, up) = h.version;
-    let tags = [
+    let mut tags = vec![
         Tag::id(ct::NAME, TagValue::Str(h.nick.clone())),
         Tag::id(ct::VERSION, TagValue::U32(EDONKEY_VERSION)),
         Tag::id(
@@ -306,8 +345,16 @@ pub fn login_request(h: &HelloInfo) -> Packet {
             TagValue::U32(OPENMULE_CLIENT_ID << 24 | ma << 17 | mi << 10 | up << 7),
         ),
     ];
+    // Also tells the server we read IPv6 sources.
+    tags.extend(h.ipv6.map(v6_tag));
     tag::write_list_u32(&mut w, &tags, Form::File).expect("small tags");
     Packet::new(proto::EDONKEY, server::LOGINREQUEST, w.into_inner())
+}
+
+/// `OP_IPV6_UPDATE`: the IPv6 the server should test and publish, or none.
+pub fn ipv6_update(ip: Option<Ipv6Addr>) -> Packet {
+    let bytes = ip.map_or([0; 16], |ip| ip.octets());
+    Packet::new(proto::EDONKEY, server::IPV6_UPDATE, bytes.to_vec())
 }
 
 /// A file as announced to a server or returned by a search.
@@ -485,6 +532,8 @@ pub struct SourceAddr {
     pub user_hash: Option<Md4Hash>,
     /// eMule crypt options: bit 0 supported, bit 1 requested, bit 2 required.
     pub crypt: u8,
+    /// A global IPv6 to dial instead (with `client_id` = [`IPV6_SENTINEL`] when that is all).
+    pub ipv6: Option<Ipv6Addr>,
 }
 
 impl SourceAddr {
@@ -494,6 +543,7 @@ impl SourceAddr {
             port,
             user_hash: None,
             crypt: 0,
+            ipv6: None,
         }
     }
 }
@@ -514,6 +564,8 @@ pub enum ServerMsg {
         hash: Md4Hash,
         name: Option<String>,
         description: Option<String>,
+        /// The verdict on our IPv6 (`st::IPV6_STATUS`).
+        ipv6_status: Option<u8>,
     },
     ServerList(Vec<(Ipv4Addr, u16)>),
     SearchResults {
@@ -535,6 +587,12 @@ pub enum ServerMsg {
 
 impl ServerMsg {
     pub fn decode(p: &Packet) -> Result<Self> {
+        Self::decode_with(p, false)
+    }
+
+    /// `ipv6_sources`: we gave the server an IPv6 on this connection, so a source with the
+    /// [`IPV6_SENTINEL`] ID carries 16 more bytes: its IPv6.
+    pub fn decode_with(p: &Packet, ipv6_sources: bool) -> Result<Self> {
         let mut r = Reader::new(&p.payload);
         Ok(match p.opcode {
             server::SERVERMESSAGE => ServerMsg::Message(tag::decode_str(r.str16()?)),
@@ -555,6 +613,8 @@ impl ServerMsg {
                     hash,
                     name: tag_str(&tags, 0x01).map(str::to_owned),
                     description: tag_str(&tags, 0x0B).map(str::to_owned),
+                    ipv6_status: tag_u64(&tags, crate::opcodes::st::IPV6_STATUS)
+                        .and_then(|v| u8::try_from(v).ok()),
                 }
             }
             server::SERVERLIST => {
@@ -589,6 +649,9 @@ impl ServerMsg {
                             s.user_hash = Some(Md4Hash(r.array()?));
                         }
                         s.crypt &= 0x07;
+                    }
+                    if ipv6_sources && s.client_id == IPV6_SENTINEL {
+                        s.ipv6 = Some(Ipv6Addr::from(r.array::<16>()?)).filter(is_global_v6);
                     }
                     sources.push(s);
                 }
@@ -986,6 +1049,7 @@ mod tests {
             version: (0, 1, 0),
             secure_ident: true,
             crypt_required: false,
+            ipv6: Some("2a01:4f8::1".parse().unwrap()),
         }
     }
 
@@ -1001,7 +1065,16 @@ mod tests {
             assert!(h.supports_large_files() && h.supports_sx2());
             assert_eq!(h.software(), "openmule 0.1.0");
             assert_eq!(h.server, Some((Ipv4Addr::new(5, 6, 7, 8), 4661)));
+            assert_eq!(h.ipv6, me().ipv6);
         }
+        // Only global addresses count: a link-local one is ignored.
+        let local = HelloInfo {
+            ipv6: Some("fe80::1".parse().unwrap()),
+            ..me()
+        };
+        let h = PeerHello::decode(&local.packet(true).payload, true).unwrap();
+        assert_eq!(h.ipv6, None);
+        assert!(!is_global_v6(&"2001:db8::1".parse().unwrap()));
     }
 
     #[test]
@@ -1057,6 +1130,28 @@ mod tests {
         assert_eq!(sources[0].user_hash, Some(Md4Hash([9; 16])));
         assert_eq!((sources[0].crypt, sources[1].crypt), (0x03, 0x01));
         assert_eq!(sources[1].user_hash, None);
+
+        // The IPv6 sentinel: its address follows the obfuscation fields, and is read only
+        // when we gave the server an IPv6.
+        let v6: Ipv6Addr = "2a01:4f8::7".parse().unwrap();
+        let mut w = Writer::new();
+        w.bytes(&[7; 16]).u8(2);
+        w.u32(IPV6_SENTINEL)
+            .u16(4662)
+            .u8(0x83)
+            .bytes(&[9; 16])
+            .bytes(&v6.octets());
+        w.u32(0x0403_0202).u16(4662).u8(0x01);
+        let p = Packet::new(proto::EDONKEY, server::FOUNDSOURCES_OBFU, w.into_inner());
+        let ServerMsg::FoundSources { sources, .. } = ServerMsg::decode_with(&p, true).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(
+            (sources[0].ipv6, sources[0].user_hash),
+            (Some(v6), Some(Md4Hash([9; 16])))
+        );
+        assert_eq!((sources[1].client_id, sources[1].ipv6), (0x0403_0202, None));
 
         let entry = FileEntry {
             hash: Md4Hash::digest(b"f"),
