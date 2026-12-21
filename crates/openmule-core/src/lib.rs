@@ -3358,6 +3358,11 @@ mod tests {
     /// Two engines on loopback, NAT-T on: alice shares a file, bob wants it from alice
     /// as a firewalled Kad source (stand-in ID 7, expected by user hash).
     async fn natt_pair(name: &str) -> (std::path::PathBuf, Engine, Engine, Vec<u8>) {
+        // Shown only when a test fails.
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter("openmule_core=debug")
+            .with_test_writer()
+            .try_init();
         let root = std::env::temp_dir().join(format!("openmule-{name}-{}", util::random_u32()));
         let config = |who: &str| {
             let d = root.join(who);
