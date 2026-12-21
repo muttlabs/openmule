@@ -21,6 +21,8 @@ pub enum Cmd {
     More(u32),
     GetSources(Vec<(Md4Hash, u64)>),
     Callback(u32),
+    /// `OP_IPV6_CALLBACK_REQUEST` for a LowID source.
+    Ipv6Callback(u32),
     Offer,
     /// Our IPv6 address or its advertising state changed.
     Ipv6Changed,
@@ -64,7 +66,12 @@ pub async fn run(e: Engine, mut rx: mpsc::UnboundedReceiver<Cmd>) {
                 Ok((rd, wr, id, flags)) => {
                     connected = true;
                     exit = session(&e, &mut rx, rd, wr, addr, id, flags).await;
-                    e.state().ipv6.server_probes = false;
+                    {
+                        let mut st = e.state();
+                        st.ipv6.server_probes = false;
+                        st.ipv6.server_callback = false;
+                        st.ipv6.callback_refused.clear();
+                    }
                     break;
                 }
                 Err(err) => {
@@ -210,9 +217,11 @@ fn handle_misc(e: &Engine, addr: SocketAddrV4, m: ServerMsg) {
             name,
             description,
             ipv6_status,
+            ipv6_callback,
             ..
         } => {
             let mut st = e.state();
+            st.ipv6.server_callback = ipv6_callback;
             if let Some(bits) = ipv6_status {
                 let v = crate::ipv6::Verdict::from_status(bits);
                 if v != st.ipv6.verdict {
@@ -321,6 +330,7 @@ async fn session(
         st.ipv6.advertised(mode).is_some()
     };
     let mut v6_sent = None;
+    let mut opted = false;
     if v6_updates && ok {
         ok = send_ipv6(e, &mut wr, mode, &mut v6_sent, &mut v6_sources)
             .await
@@ -350,7 +360,30 @@ async fn session(
                             tokio::spawn(crate::peer::connect(e.clone(), SocketAddrV4::new(ip, port).into(), None, None));
                         }
                     }
-                    Ok(ServerMsg::CallbackFailed) => tracing::debug!("server callback failed"),
+                    Ok(ServerMsg::Ipv6CallbackRequested { ip, port }) => {
+                        let to = std::net::SocketAddr::from((ip, port));
+                        let ok = {
+                            let st = e.state();
+                            openmule_proto::msg::is_global_v6(&ip)
+                                && st.ipv6.listener
+                                && st.ipv6.local.is_some_and(|l| l != ip)
+                                && !st.blocked_addr(&to)
+                        };
+                        if ok {
+                            tracing::debug!("server asks us to dial {to}");
+                            tokio::spawn(crate::peer::connect(e.clone(), to, None, None));
+                        }
+                    }
+                    Ok(ServerMsg::CallbackFailed { low_id, reason }) => {
+                        tracing::debug!("server callback failed ({low_id:?}, reason {reason})");
+                        if let Some(low) = low_id {
+                            e.callback_failed(low, reason, addr);
+                        }
+                    }
+                    Ok(m @ ServerMsg::Ident { .. }) => {
+                        handle_misc(e, addr, m);
+                        ok = opt_in(e, &mut wr, mode, &mut opted).await.is_ok();
+                    }
                     Ok(ServerMsg::IdChange { id: new, .. }) if new != id => return Exit::Lost,
                     Ok(ServerMsg::Unknown(op)) => tracing::debug!("server: unhandled opcode {op:#x}"),
                     Ok(m) => handle_misc(e, addr, m),
@@ -391,8 +424,17 @@ async fn session(
                         r
                     }
                     Cmd::Callback(low) => wr.send(&msg::callback_request(low)).await,
+                    Cmd::Ipv6Callback(low) => wr.send(&msg::ipv6_callback_request(low)).await,
                     Cmd::Ipv6Changed if v6_updates => {
-                        send_ipv6(e, &mut wr, mode, &mut v6_sent, &mut v6_sources).await
+                        let r = send_ipv6(e, &mut wr, mode, &mut v6_sent, &mut v6_sources).await;
+                        // Withdrawing the address withdraws the opt-in too.
+                        if v6_sent == Some(None) {
+                            opted = false;
+                        }
+                        match r {
+                            Ok(()) => opt_in(e, &mut wr, mode, &mut opted).await,
+                            r => r,
+                        }
                     }
                     Cmd::Ipv6Changed => Ok(()),
                     Cmd::Offer => {
@@ -411,6 +453,26 @@ async fn session(
         }
     }
     Exit::Lost
+}
+
+/// `OP_IPV6_CALLBACK_OPTIN`, once, when the server offers IPv6 callbacks and knows our
+/// IPv6: we then take them as a source.
+async fn opt_in(
+    e: &Engine,
+    wr: &mut ConnWriter,
+    mode: crate::ipv6::Advertise,
+    opted: &mut bool,
+) -> std::io::Result<()> {
+    let want = {
+        let st = e.state();
+        st.ipv6.server_callback && st.ipv6.listener && st.ipv6.for_server(mode).is_some()
+    };
+    if *opted || !want {
+        return Ok(());
+    }
+    *opted = true;
+    let p = Packet::new(proto::EDONKEY, op::IPV6_CALLBACK_OPTIN, Vec::new());
+    wr.send(&p).await
 }
 
 /// Sends the server the IPv6 it should know, when that changed.

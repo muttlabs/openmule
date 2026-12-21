@@ -65,9 +65,21 @@ pub struct V6 {
     pub verdict: Verdict,
     /// Last time a peer from outside our /48 connected to `local`.
     pub inbound_proof: Option<Instant>,
+    /// The connected server relays IPv6 callbacks (its last SERVERIDENT said so).
+    pub server_callback: bool,
+    /// LowID sources that did not opt in to IPv6 callbacks, this server session.
+    pub callback_refused: std::collections::HashSet<u32>,
 }
 
 impl V6 {
+    /// We may ask the server for an IPv6 callback: it offers them and dialled us back.
+    pub fn can_request_callback(&self) -> bool {
+        self.server_callback
+            && self.verdict == Verdict::Reached
+            && self.listener
+            && self.local.is_some()
+    }
+
     fn reachable(&self, mode: Advertise) -> bool {
         match mode {
             Advertise::Never => false,

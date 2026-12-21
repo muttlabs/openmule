@@ -982,6 +982,40 @@ impl Engine {
         }
     }
 
+    /// The server would not forward our callback request for LowID `low` (reasons as
+    /// ed2k-server and aMule define them).
+    fn callback_failed(&self, low: u32, reason: u8, server: SocketAddrV4) {
+        let mut st = self.state();
+        if st.callbacks.remove(&low).is_none() {
+            return;
+        }
+        match reason {
+            // Not offered, we are HighID, our IPv6 is unverified: wait for the next ident.
+            1..=3 => st.ipv6.server_callback = false,
+            6 => {
+                st.ipv6.callback_refused.insert(low);
+            }
+            _ => {}
+        }
+        // Over the relay allowance: ask again in 30 s, else back off as for a failed connect.
+        let now = Instant::now();
+        for d in st.downloads.values_mut() {
+            for s in d.sources.values_mut() {
+                if s.client_id == low
+                    && s.server == Some(server)
+                    && s.state == SourceState::Connecting
+                {
+                    if reason == 8 {
+                        s.state = SourceState::Idle;
+                        s.next_try = now + Duration::from_secs(30);
+                    } else {
+                        s.next_try = now;
+                    }
+                }
+            }
+        }
+    }
+
     /// Looks up our IPv6 again (it can change, e.g. temporary addresses) and tells the
     /// server when what it should know changed.
     fn refresh_ipv6(&self) {
@@ -2394,6 +2428,9 @@ impl Engine {
             .server
             .as_ref()
             .and_then(|s| s.address.parse::<SocketAddrV4>().ok());
+        // LowID to LowID: the server can have the source dial our IPv6 instead.
+        let v6_callback = !we_high && st.ipv6.can_request_callback();
+        let refused = st.ipv6.callback_refused.clone();
         st.callbacks
             .retain(|_, (_, t)| now.duration_since(*t) < Duration::from_secs(60));
         st.kad_callbacks
@@ -2520,7 +2557,8 @@ impl Engine {
                         }
                         continue;
                     }
-                    if we_high && s.server.is_some() && s.server == server_addr {
+                    let ours = s.server.is_some() && s.server == server_addr;
+                    if ours && (we_high || (v6_callback && !refused.contains(&s.client_id))) {
                         callbacks.push((s.client_id, d.hash));
                         s.state = SourceState::Connecting;
                         s.next_try = now + Duration::from_secs(60);
@@ -2564,7 +2602,12 @@ impl Engine {
             let _ = self.kad_tx.send(kad::Cmd::Callback { addr, buddy, file });
         }
         for (id, _) in callbacks {
-            let _ = self.server_tx.send(server::Cmd::Callback(id));
+            let cmd = if we_high {
+                server::Cmd::Callback(id)
+            } else {
+                server::Cmd::Ipv6Callback(id)
+            };
+            let _ = self.server_tx.send(cmd);
         }
         for (addr, file, crypt) in connect {
             tokio::spawn(peer::connect(self.clone(), addr, Some(file), crypt));

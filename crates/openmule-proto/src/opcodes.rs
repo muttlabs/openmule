@@ -36,6 +36,12 @@ pub mod server {
     pub const FOUNDSOURCES_OBFU: u8 = 0x44;
     /// Our IPv6 address for the server to test and publish (16 bytes, zeros = none).
     pub const IPV6_UPDATE: u8 = 0x63;
+    /// Ask the server to have a LowID source dial our IPv6 (`<lowid 4>`).
+    pub const IPV6_CALLBACK_REQUEST: u8 = 0x64;
+    /// We accept IPv6 callbacks as a source (no payload).
+    pub const IPV6_CALLBACK_OPTIN: u8 = 0x65;
+    /// Dial this requester's IPv6: `<ipv6 16><port 2>[<crypt 1><hash 16>]`.
+    pub const IPV6_CALLBACKREQUESTED: u8 = 0x26;
 }
 
 /// Client <-> server (UDP, protocol 0xE3).
@@ -232,4 +238,6 @@ pub mod st {
     pub const UDPPORTOBFUSCATION: u8 = 0x98;
     /// The server's verdict on our IPv6: bit 0 held, bit 1 reachable, bit 2 probed.
     pub const IPV6_STATUS: u8 = 0xAB;
+    /// Bit 0: the server takes `IPV6_CALLBACK_REQUEST`.
+    pub const IPV6_CALLBACK: u8 = 0xAA;
 }

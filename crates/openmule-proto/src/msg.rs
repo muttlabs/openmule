@@ -566,6 +566,8 @@ pub enum ServerMsg {
         description: Option<String>,
         /// The verdict on our IPv6 (`st::IPV6_STATUS`).
         ipv6_status: Option<u8>,
+        /// The server relays IPv6 callbacks (`st::IPV6_CALLBACK` bit 0).
+        ipv6_callback: bool,
     },
     ServerList(Vec<(Ipv4Addr, u16)>),
     SearchResults {
@@ -580,7 +582,15 @@ pub enum ServerMsg {
         ip: Ipv4Addr,
         port: u16,
     },
-    CallbackFailed,
+    Ipv6CallbackRequested {
+        ip: Ipv6Addr,
+        port: u16,
+    },
+    /// `<lowid 4><reason 1>` from newer servers; empty from older ones.
+    CallbackFailed {
+        low_id: Option<u32>,
+        reason: u8,
+    },
     Reject,
     Unknown(u8),
 }
@@ -615,6 +625,8 @@ impl ServerMsg {
                     description: tag_str(&tags, 0x0B).map(str::to_owned),
                     ipv6_status: tag_u64(&tags, crate::opcodes::st::IPV6_STATUS)
                         .and_then(|v| u8::try_from(v).ok()),
+                    ipv6_callback: tag_u64(&tags, crate::opcodes::st::IPV6_CALLBACK)
+                        .is_some_and(|v| v & 1 != 0),
                 }
             }
             server::SERVERLIST => {
@@ -661,7 +673,14 @@ impl ServerMsg {
                 ip: Ipv4Addr::from(r.array::<4>()?),
                 port: r.u16()?,
             },
-            server::CALLBACK_FAIL => ServerMsg::CallbackFailed,
+            server::IPV6_CALLBACKREQUESTED => ServerMsg::Ipv6CallbackRequested {
+                ip: Ipv6Addr::from(r.array::<16>()?),
+                port: r.u16()?,
+            },
+            server::CALLBACK_FAIL => ServerMsg::CallbackFailed {
+                low_id: r.u32().ok(),
+                reason: r.u8().unwrap_or(0),
+            },
             server::REJECT => ServerMsg::Reject,
             op => ServerMsg::Unknown(op),
         })
@@ -795,6 +814,15 @@ pub fn callback_request(low_id: u32) -> Packet {
     Packet::new(
         proto::EDONKEY,
         server::CALLBACKREQUEST,
+        low_id.to_le_bytes().to_vec(),
+    )
+}
+
+/// `OP_IPV6_CALLBACK_REQUEST`: the LowID source should dial our IPv6.
+pub fn ipv6_callback_request(low_id: u32) -> Packet {
+    Packet::new(
+        proto::EDONKEY,
+        server::IPV6_CALLBACK_REQUEST,
         low_id.to_le_bytes().to_vec(),
     )
 }
@@ -1217,6 +1245,36 @@ mod tests {
         );
         assert_eq!(ed2k_part_count(PARTSIZE), 2);
         assert_eq!(ed2k_part_count(1), 1);
+    }
+
+    #[test]
+    fn ipv6_callback_messages() {
+        let mut b = vec![0x20; 16];
+        b.extend_from_slice(&[0x2a, 0, 0, 0, 0x36, 0x12]);
+        let p = Packet::new(proto::EDONKEY, server::IPV6_CALLBACKREQUESTED, b);
+        assert_eq!(
+            ServerMsg::decode(&p).unwrap(),
+            ServerMsg::Ipv6CallbackRequested {
+                ip: Ipv6Addr::from([0x20; 16]),
+                port: 0x2a
+            }
+        );
+        let fail =
+            |b: Vec<u8>| ServerMsg::decode(&Packet::new(proto::EDONKEY, server::CALLBACK_FAIL, b));
+        assert_eq!(
+            fail(vec![7, 0, 0, 0, 6]).unwrap(),
+            ServerMsg::CallbackFailed {
+                low_id: Some(7),
+                reason: 6
+            }
+        );
+        assert_eq!(
+            fail(vec![]).unwrap(),
+            ServerMsg::CallbackFailed {
+                low_id: None,
+                reason: 0
+            }
+        );
     }
 
     #[test]
