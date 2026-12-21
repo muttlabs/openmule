@@ -42,6 +42,9 @@ fn ser_aich<S: serde::Serializer>(a: &Option<AichHash>, s: S) -> Result<S::Ok, S
     }
 }
 
+/// How old a file's modification time must be before it is hashed.
+const SETTLE: std::time::Duration = std::time::Duration::from_secs(2);
+
 pub(crate) fn mtime(p: &Path) -> u32 {
     std::fs::metadata(p).map_or(0, |m| mtime_of(&m))
 }
@@ -90,13 +93,22 @@ pub fn share(
     known: &mut Vec<KnownFile>,
     aich_sets: &std::collections::HashSet<AichHash>,
 ) -> std::io::Result<(SharedFile, Option<Vec<AichHash>>)> {
-    let meta = std::fs::metadata(path)?;
+    // Modification times count in seconds (two on FAT): a file written in the same tick
+    // as we look at it could change again without its time moving, so we wait until its
+    // time is in the past. A later write then always gets a later time.
+    let meta = loop {
+        let meta = std::fs::metadata(path)?;
+        match meta.modified().map(|t| t.elapsed()) {
+            Ok(Ok(age)) if age < SETTLE => std::thread::sleep(SETTLE - age),
+            _ => break meta,
+        }
+    };
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     let size = meta.len();
-    let mt = mtime(path);
+    let mt = mtime_of(&meta);
     let found = known
         .iter()
         .position(|k| k.mtime == mt && k.size() == Some(size) && k.name() == Some(&name));
@@ -191,6 +203,18 @@ fn known_aich(k: &KnownFile) -> Option<AichHash> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rewrite_right_after_hashing_moves_the_mtime() {
+        let dir = std::env::temp_dir().join(format!("om-settle-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("fresh.bin");
+        std::fs::write(&path, b"first").unwrap();
+        let (f, _) = share(&path, &mut Vec::new(), &Default::default()).unwrap();
+        std::fs::write(&path, b"other").unwrap();
+        assert_ne!(mtime(&path), f.mtime, "same-second rewrite went unseen");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn list_files_skips_hidden_and_excluded() {
