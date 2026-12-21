@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy } from "svelte";
+  import { onDestroy, untrack } from "svelte";
   import { del, get, post } from "../lib/api";
   import { confirmIt } from "../lib/ask.svelte";
   import { bytes, ftype } from "../lib/format";
@@ -73,15 +73,20 @@
       const tab = tabs.find((x) => x.id === id);
       if (tab) tab.results = s.results.length;
       if (s.running) timer = setTimeout(() => refresh(id), 1000);
-    } catch (e) { fail(e); }
+    } catch (e) { if (showing === id) fail(e); }
   }
 
-  function closeTab(id: number) {
+  /** Ids closed here: a sync that read the list before the server dropped them must
+   * not bring them back. */
+  const closed = new Set<number>();
+
+  /** `remote`: another window closed it, so the server already has. */
+  function closeTab(id: number, remote = false) {
     const i = tabs.findIndex((x) => x.id === id);
     if (i < 0) return;
     tabs.splice(i, 1);
     askedOf.delete(id);
-    del(`/searches/${id}`).catch(() => {});
+    if (!remote) { closed.add(id); del(`/searches/${id}`).catch(() => {}); }
     if (search?.id !== id) return;
     clearTimeout(timer);
     const next = tabs[Math.min(i, tabs.length - 1)];
@@ -109,13 +114,16 @@
     const r = await act(() => post<{ id: number }>("/searches", { ...q, min_sources: srcs > 0 ? srcs : undefined }));
     if (r) {
       askedOf.set(r.id, q);
+      // A sync may have added it already, from the event the search sent.
+      const tab = tabs.find((x) => x.id === r.id) ?? { id: r.id, text: q.text, results: 0 };
+      tabs = tabs.filter((x) => x.id !== r.id);
       // The same search again replaces its tab with fresh results.
       const old = tabs.findIndex((x) => { const a = askedOf.get(x.id); return a ? sameSearch(a, q) : x.text.toLowerCase() === q.text.toLowerCase(); });
-      const tab = { id: r.id, text: q.text, results: 0 };
       if (old >= 0) {
         const gone = tabs[old].id;
         tabs[old] = tab;
         askedOf.delete(gone);
+        closed.add(gone);
         del(`/searches/${gone}`).catch(() => {});
       } else tabs.push(tab);
       while (tabs.length > MAX_TABS) closeTab(tabs[0].id);
@@ -131,19 +139,34 @@
     }
   });
 
-  // Coming back to the page brings the tabs back and shows the latest.
-  Promise.all([get<SearchSummary[]>("/searches"), get<SavedSearchView[]>("/saved-searches")]).then(([l, sv]) => {
-    const runs = new Set(sv.map((x) => x.search_id));
-    const known = new Set(tabs.map((x) => x.id));
-    tabs.unshift(...l.filter((x) => !runs.has(x.id) && !known.has(x.id)));
-    if (tabs.length && !search) refresh(tabs[tabs.length - 1].id);
-  }, () => {});
+  // Tabs follow the server's searches, so every window shows the same ones: on coming
+  // back to the page, and whenever events arrive (a search opened or closed elsewhere,
+  // a saved search's run finished).
+  let syncing = false;
+  let again = false;
+  async function sync() {
+    if (syncing) { again = true; return; }
+    syncing = true;
+    // Tabs opened while the list is read are newer than it.
+    const before = new Set(tabs.map((x) => x.id));
+    try {
+      const [l, sv] = await Promise.all([get<SearchSummary[]>("/searches"), get<SavedSearchView[]>("/saved-searches")]);
+      saved = sv;
+      const runs = new Set(sv.map((x) => x.search_id));
+      const live = new Map(l.map((x) => [x.id, x]));
+      for (const x of tabs.filter((x) => before.has(x.id) && !live.has(x.id))) closeTab(x.id, true);
+      for (const x of tabs) x.results = live.get(x.id)?.results ?? x.results;
+      const have = new Set(tabs.map((x) => x.id));
+      tabs.push(...l.filter((x) => !runs.has(x.id) && !have.has(x.id) && !closed.has(x.id)));
+      if (tabs.length && !search) refresh(tabs[tabs.length - 1].id);
+    } catch { /* the next event tries again */ }
+    syncing = false;
+    if (again) { again = false; sync(); }
+  }
+  $effect(() => { void app.tick; untrack(sync); });
 
   onDestroy(() => clearTimeout(timer));
 
-  const loadSaved = () => get<SavedSearchView[]>("/saved-searches").then((l) => (saved = l), () => {});
-  // Also when events arrive (a run finished, say).
-  $effect(() => { void app.tick; loadSaved(); });
   const sameSearch = (a: SavedSearch, b: SavedSearch) => a.text.trim().toLowerCase() === b.text.trim().toLowerCase()
     && (a.type ?? "") === (b.type ?? "") && a.network === b.network && (a.min_size ?? null) === (b.min_size ?? null)
     && (a.max_size ?? null) === (b.max_size ?? null) && (a.extension ?? "") === (b.extension ?? "");

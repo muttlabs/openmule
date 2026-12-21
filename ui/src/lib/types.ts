@@ -76,6 +76,7 @@ export type EngineEvent =
   | { type: "server"; connected: boolean; name: string; high_id: boolean }
   | { type: "kad"; connected: boolean; contacts: number; firewalled: boolean }
   | { type: "search"; id: number; results: number; running: boolean }
+  | { type: "search_closed"; id: number }
   | { type: "saved_search"; id: number; text: string; new: number }
   | { type: "download_added"; hash: string; name: string }
   | { type: "download_completed"; hash: string; name: string }

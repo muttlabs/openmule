@@ -199,7 +199,8 @@ Settings are stored in `openmule.toml` in the data folder and can be changed in
 
 Each search opens in its own tab in the Search view, so a new search keeps the earlier
 ones. Running the same search again refreshes its tab. Close a tab with its **×**, a
-middle click, or the Delete key; the oldest close by themselves past twelve.
+middle click, or the Delete key; the oldest close by themselves past twelve. Every window
+connected to the same openmule shows the same tabs.
 
 ### Saved searches
 

@@ -88,6 +88,10 @@ pub enum Event {
         results: usize,
         running: bool,
     },
+    /// A search was closed; other windows drop its tab.
+    SearchClosed {
+        id: u32,
+    },
     /// A saved search found files it had not seen before.
     SavedSearch {
         id: u32,
@@ -1473,6 +1477,12 @@ impl Engine {
         if kad_ok {
             let _ = self.kad_tx.send(kad::Cmd::Search(id, query));
         }
+        // Other windows open a tab for it.
+        self.emit(Event::Search {
+            id,
+            results: 0,
+            running: true,
+        });
         Ok(id)
     }
 
@@ -1524,7 +1534,11 @@ impl Engine {
     }
 
     pub fn remove_search(&self, id: u32) -> bool {
-        self.state().searches.remove(&id).is_some()
+        let gone = self.state().searches.remove(&id).is_some();
+        if gone {
+            self.emit(Event::SearchClosed { id });
+        }
+        gone
     }
 
     /// Asks the server for more results of the current search.
