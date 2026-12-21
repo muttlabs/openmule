@@ -54,8 +54,8 @@ S ≤ 1 week, M ≤ 1 month, L > 1 month (one developer).
 ## Network evolution (coordinate with aMule)
 | # | Feature | Value | Effort |
 |---|---|---|---|
-| N1 | IPv6 sources and Kad (aMule 3.2 wire format) | Future-proof, fewer LowIDs — **done**: TCP and UDP peers, advertising, server and Kad sources, the IPv6 server callback, IPv6 IP filter lines and IGD2 pinholes; PCP pinholes and NAT traversal (aMule's uTP/QUIC NAT-T) not yet | L |
-| N2 | NAT traversal: server-coordinated + Kad-buddy hole punching over uTP | LowID↔LowID transfers | L |
+| N1 | IPv6 sources and Kad (aMule 3.2 wire format) | Future-proof, fewer LowIDs — **done**: TCP and UDP peers, advertising, server and Kad sources, the IPv6 server callback, IPv6 IP filter lines and IGD2 pinholes; PCP pinholes not yet | L |
+| N2 | NAT traversal: server-coordinated + Kad-buddy hole punching | LowID↔LowID transfers — **partly done**: the server-coordinated punch over QUIC (see E10); Kad buddy rendezvous, uTP and the port sweep not yet | L |
 | N3 | QUIC transport between capable peers | Congestion control, multiplexing | L |
 
 ## Bridges & experiments
@@ -67,7 +67,7 @@ S ≤ 1 week, M ≤ 1 month, L > 1 month (one developer).
 | B4 | IPFS export/import of completed files (publish CID, fetch by CID) | Experimental bridging to content-addressed web | M |
 | B5 | Local network peer discovery (mDNS) for LAN transfers at full speed | Home/office use — **done** | M |
 
-## From eMuleAI and emule-qt
+## Sharing and network
 | # | Feature | Value | Effort |
 |---|---|---|---|
 | E1 | Save and reload each download's best sources | Resume at speed — **done** | S |
@@ -79,4 +79,4 @@ S ≤ 1 week, M ≤ 1 month, L > 1 month (one developer).
 | E7 | Download validator for files finished or cancelled before | Fewer duplicates — **done** | S |
 | E8 | Part selection modes: rarest, spread, sequential | Swarm health or streaming — **done** | S |
 | E9 | Random ports at each start; chat spam filter | Harder to block; less spam — **done** (no chat captcha yet) | S |
-| E10 | NAT traversal between LowIDs (aMule/eMuleAI NAT-T over uTP and QUIC) | LowID↔LowID transfers — see N2/N3 | L |
+| E10 | NAT traversal between LowIDs (NAT-T over QUIC, as aMule speaks it) | LowID↔LowID transfers — **done** for the ed2k-server hole punch; uTP, the Kad buddy rendezvous and IPv6 NAT-T not yet | L |
