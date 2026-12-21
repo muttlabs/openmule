@@ -149,8 +149,10 @@ it works with them:
 - **[eMuleAI](https://github.com/eMuleAI/eMuleAI)**: NAT traversal between LowIDs (NAT-T)
   and its Kad IPv6 tag.
 - **[emule-qt](https://github.com/ModderMule/emule-qt)**: IPv6 peers and IPv6 lines in the IP filter.
-- **[ed2k-server](https://github.com/andrey23127/ed2k-server)**: the IPv6 server callback
-  and the LowID hole punch.
+- **[ed2k-server](https://github.com/andrey23127/ed2k-server)**: the IPv6 server callback,
+  the LowID hole punch, the wake keepalive and the cross-server NAT callback.
+- **Lugdunum's eserver** (17.15), as the eMule wiki's "NatT protocol" page documents it:
+  the NAT callback between LowIDs.
 - **aMule's protocol documents** (`docs/IPv6.md`, `docs/NAT_T_Protocol.md`), which
   describe these extensions as aMule implements them.
 

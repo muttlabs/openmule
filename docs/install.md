@@ -138,8 +138,9 @@ still download, but from fewer sources and more slowly.
 - Allow openmule through any firewall on the computer itself.
 
 When you are stuck with a Low ID, openmule can still download from other Low ID users. A
-server that coordinates hole punches (ed2k-server 0.9.84 and later), or the other user's
-Kad buddy, tells both sides where the other is; both open their NAT toward each other over
+server that coordinates hole punches or NAT callbacks (ed2k-server 0.9.84 and later,
+Lugdunum's eserver 17.15 and later, even when the other user is on another ed2k-server),
+or the other user's Kad buddy, tells both sides where the other is; both open their NAT toward each other over
 UDP, and the transfer runs over QUIC or uTP through the UDP port, compatible with aMule,
 eMuleAI and emule-qt (over IPv6 too, when both sides have it). It needs Kad on (Kad's UDP
 socket carries it) and works through most home routers, including those that move the

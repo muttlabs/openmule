@@ -15,6 +15,9 @@
 | Punch schedule and port sweep, endpoint hints (`OP_NATT_ENDPOINT_HINT`), failure frame (`B2 04`) | eMuleAI, aMule | done |
 | Direct NAT-T request to a type 6 source (`OP_DIRECTCALLBACKREQ` with NAT-T bits) | emule-qt, aMule | done |
 | QUIC over IPv6, IPv6 handoff (`B2 11`, rendezvous extension `0x01`) | emule-qt, aMule | done |
+| NAT callback through the server (`OP_NAT_CALLBACKREQUEST` `0xA6`, `0x37`, `0xA7`) | eserver (Lugdunum) 17.15 | done |
+| Wake keepalive (`SRVCAP_WAKE_KEEPALIVE`, `SRV_TCPFLG_PUNCH_WAKE`) | ed2k-server 0.9.85 | done |
+| Cross-server NAT callback (`SRV_UDPFLG_FOREIGN_NAT_CALLBACK`) | ed2k-server 0.9.86 | done |
 
 ## NAT-T as openmule speaks it
 
@@ -42,6 +45,12 @@ emule-qt.
   endpoint replaces the old one; a punch, a uTP packet, a QUIC packet or a `CAPS` from the
   peer's address ends it. A dial follows the peer's punch to whatever port it came from.
   A direct request (below) is punched without a sweep, so a forged one costs little.
+  Ports that earlier Kad records of the source named at the same address (up to three
+  former endpoints are kept) are the first steps and cost no sweep budget; former
+  endpoints at another address get schedules of their own, and a punch from any of them
+  counts. Each dial datagram (`CAPS`, QUIC, uTP) to a schedule's endpoint holds every
+  schedule at that address on that port for 1 s, so the port stays open for the answer; a
+  repeated buddy request punches the endpoint and holds the same way.
 - **QUIC.** Datagrams are `B2 01` plus the QUIC packet (at most 1222 bytes), obfuscated
   like eD2K client UDP with the peer's user hash when we know our public IP. TLS 1.3,
   ALPN `ed2k-ai-natt-quic-v1`, server name `amule`, a throwaway certificate nobody checks,
@@ -67,6 +76,12 @@ emule-qt.
   NAT keeps) and one punch, obfuscated with the requester's hash when it takes it.
 - **Served by a buddy,** we take a relayed request with a NAT-T transport, expect the
   requester and punch toward it; one over our limits gets a failure frame (reason 2).
+- **Buddy refresh.** Served, we repeat our `KADEMLIA_FINDBUDDY_REQ` to the buddy, keyed with
+  the key its `KADEMLIA_FINDBUDDY_RES` carried (none without one), with every
+  `OP_BUDDYPING` and when it relays a rendezvous we act on, never within 45 s of the last.
+  As a buddy, a keyed repeat from the node we serve, by user hash and IP, only updates the
+  endpoint our hints name; when it moves within 3 s of a hint, that requester gets a second
+  hint with the new port. We serve one node, so there are no buddy slots to reserve.
 - **Direct NAT-T request.** A firewalled type 6 source whose `TAG_ENCRYPTION` names a NAT-T
   transport is asked at its Kad endpoint with `OP_DIRECTCALLBACKREQ` (`<tcp port 2><our hash
   16><options 1>`, our transports in the options), up to three times 2 s apart; we punch it
@@ -92,5 +107,36 @@ emule-qt.
   Payloads are at most 1180 bytes. Congestion control is LEDBAT (100 ms queuing delay
   target, halved on loss) with selective acks (extension 1): three packets acked past a
   hole resend it.
+- **NAT callback through the server.** The login sets `0x1000` (`SRVCAP_NAT_CALLBACK`) and
+  `0x100000` (`SRVCAP_WAKE_KEEPALIVE`) in `CT_SERVER_FLAGS` while NAT-T runs. The callback
+  is active for the session only when a 24-byte `OP_IDCHANGE` (with "your port") carries
+  TCP flag `0x1000`. For an odd LowID source on that server we send `OP_NAT_CALLBACKREQUEST`
+  (`E3 A6`, `<target id 4><our id 4>`) from the client UDP socket to the server's UDP
+  obfuscation port, obfuscated the server way: RC4 keyed with MD5 of `<server UDP key 4><6B
+  ><random 2>`, sync magic `0x13EF24D5`; the server answers with `A5`. Requests share one
+  pacer, a burst of 9 then one a second, keeping the last token for a reverse callback; one
+  that brings no session within 5 s is sent again, every 5 s, at most four times. A
+  forward (`0x37` over TCP, or a server-way `0xA7` from our server) is punched and dialled,
+  QUIC or uTP when it carries a user hash, plain uTP otherwise; we then send our own
+  `0xA6` naming the requester, so the server forwards us to it, unless the requester ID is
+  0 or the forward answers our own request. Identical forwards within 10 s and more than 20
+  a minute are dropped.
+- **Wake keepalive.** On a server that also sets `0x100000` (TCP flags, or the UDP flags of
+  its status answer), every `OP_NATT_KEEPALIVE` goes server-way to the obfuscation UDP
+  port once we know the server's UDP key, and one goes with each `0x60`. A `0x37` there is
+  a wake: we send the keepalive at 0, 0.5 and 1 s and punch the requester. On a server
+  with `0x20000` an `OP_LOWID_HOLEPUNCH_INFO` naming the requester then decides who dials;
+  without one in 5 s we dial the NAT callback way. At most 16 wakes wait; a repeat only
+  sends the keepalives again.
+- **Cross-server NAT callback.** A LowID source whose server is in our list, sets
+  `0x100000` in its UDP flags and gave us its UDP key gets `0xA6` `<target id 4><0
+  4><crypt 1><our hash 16>` at that server, a burst of 5 then one per 2 s per server, at
+  most 30 targets in 10 minutes, each asked once in 10 minutes. The server's 27-byte `0xA7`
+  (`<ip 4><udp port 2><target id 4><crypt 1><hash 16>`), taken only from that server, for a
+  target we asked in the last 30 s and with the hash we know for it, is punched and
+  dialled. As the target, a `0x37` with requester ID 0 on such a server wakes us: we punch
+  and wait to be dialled.
+- **Source exchange.** A peer whose hello declares a NAT-T transport also gets our LowID
+  sources that have a server, with that server in the record; such records are kept.
 - **The session** is an ordinary client session; the hello's LowID or user hash matches it
   to the source.
