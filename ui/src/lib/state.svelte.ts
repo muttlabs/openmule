@@ -121,8 +121,6 @@ async function refreshStatus() {
     app.status = await get<Status>("/status");
     app.authorized = true;
     app.offline = false;
-    app.history.push({ down: app.status.download_rate, up: app.status.upload_rate });
-    if (app.history.length > 120) app.history.shift();
   } catch (e) {
     if (e instanceof ApiError && e.status === 401) app.authorized = false;
     else app.offline = true;
@@ -153,6 +151,12 @@ function onEvent(e: EngineEvent) {
     case "message":
       toast(`${e.from}: ${e.text}`);
       break;
+    // Every second, hidden or not: the rate graph has no gaps and needs no polling.
+    case "stats":
+      app.history.push({ down: e.download_rate, up: e.upload_rate });
+      if (app.history.length > 120) app.history.shift();
+      if (app.status) { app.status.download_rate = e.download_rate; app.status.upload_rate = e.upload_rate; }
+      return;
     // Searches report every batch of results: only the Search view cares, and it needs
     // no request for them. Other views would reload their lists on each one, in every
     // open window.
@@ -167,7 +171,8 @@ function onEvent(e: EngineEvent) {
       if (e.level === "warn" || e.level === "error") toast(t(e.message), e.level === "error");
       break;
   }
-  if (e.type !== "stats" && e.type !== "log") { app.tick++; refreshLists(); }
+  if (e.type === "server" || e.type === "kad") refreshStatus();
+  if (e.type !== "log") { app.tick++; refreshLists(); }
 }
 
 function notify(title: string, body: string) {
@@ -184,10 +189,10 @@ export async function start() {
   await refreshStatus();
   if (app.authorized === false) return;
   refreshLists();
-  let n = 0;
   // A hidden window (another tab, minimised) skips the polls; events still arrive, and
   // it catches up as soon as it is shown.
-  timer = setInterval(() => { if (document.hidden) return; refreshStatus(); if (++n % 2 === 0) refreshLists(); }, 1000);
+  // Rates come with the events; the rest of the status changes slowly or sends an event.
+  timer = setInterval(() => { if (!document.hidden) { refreshStatus(); refreshLists(); } }, 2000);
   stopEvents = events(onEvent);
   if ("Notification" in window && Notification.permission === "default") {
     // Asked once, on the first user gesture, as browsers require.

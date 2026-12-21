@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, untrack } from "svelte";
+  import { onDestroy, tick, untrack } from "svelte";
   import { del, get, post } from "../lib/api";
   import { confirmIt } from "../lib/ask.svelte";
   import { bytes, ftype } from "../lib/format";
@@ -168,6 +168,19 @@
     if (again) { again = false; sync(); }
   }
   $effect(() => { void app.searches; untrack(sync); });
+  // The shown tab stays in sight when the row scrolls (narrow windows, many tabs).
+  let tabRow = $state<HTMLElement>();
+  $effect(() => {
+    void search?.id; void tabs.length;
+    tick().then(() => {
+      const on = tabRow?.querySelector(".search-tab.on");
+      if (!tabRow || !on) return;
+      // Sideways only: scrollIntoView would also move the page away from the results.
+      const row = tabRow.getBoundingClientRect(), tab = on.getBoundingClientRect();
+      if (tab.left < row.left) tabRow.scrollLeft -= row.left - tab.left;
+      else if (tab.right > row.right) tabRow.scrollLeft += tab.right - row.right;
+    });
+  });
   // Counts come with the events; no request needed.
   $effect(() => {
     const p = app.searchProgress;
@@ -289,7 +302,7 @@
       </div>
     {/if}
     {#if tabs.length}
-      <div class="tabs search-tabs" role="tablist" aria-label={t("Searches")}>
+      <div class="tabs search-tabs" bind:this={tabRow} role="tablist" aria-label={t("Searches")}>
         {#each tabs as x, i (x.id)}
           <span class="search-tab" class:on={search?.id === x.id}>
             <button role="tab" aria-selected={search?.id === x.id} tabindex={search?.id === x.id ? 0 : -1}
