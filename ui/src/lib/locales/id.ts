@@ -593,4 +593,8 @@ export default {
   "The network address openmule is bound to is gone (VPN down?), so all traffic is stopped.": "Alamat jaringan yang dipakai openmule hilang (VPN putus?), jadi semua lalu lintas dihentikan.",
   "Reconnect your VPN: openmule resumes by itself. Or clear the address under Settings → Network and ports.": "Sambungkan lagi VPN-mu: openmule lanjut sendiri. Atau hapus alamatnya di Pengaturan → Jaringan dan port.",
   "Network address {ip} is gone (did the VPN drop?): all traffic is stopped until it is back": "Alamat jaringan {ip} hilang (VPN putus?): semua lalu lintas berhenti sampai alamat itu kembali",
+  // Local network discovery
+  "Find openmule on my local network": "Temukan openmule di jaringan lokal saya",
+  "Downloads from other computers at home or in the office at full speed, without using your internet connection. They see that you run openmule, not what you share.": "Mengunduh dari komputer lain di rumah atau kantor dengan kecepatan penuh, tanpa memakai koneksi internetmu. Mereka melihat kamu memakai openmule, bukan apa yang kamu bagikan.",
+  "Local network discovery could not start: {error}": "Pencarian jaringan lokal tidak bisa dimulai: {error}",
 } satisfies Record<string, string>;

@@ -593,4 +593,8 @@ export default {
   "The network address openmule is bound to is gone (VPN down?), so all traffic is stopped.": "openmule이 사용하는 네트워크 주소가 사라져(VPN 끊김?) 모든 트래픽을 멈췄습니다.",
   "Reconnect your VPN: openmule resumes by itself. Or clear the address under Settings → Network and ports.": "VPN을 다시 연결하세요. openmule이 알아서 다시 시작합니다. 또는 설정 → 네트워크와 포트에서 주소를 지우세요.",
   "Network address {ip} is gone (did the VPN drop?): all traffic is stopped until it is back": "네트워크 주소 {ip}가 사라졌습니다(VPN 끊김?): 돌아올 때까지 모든 트래픽을 멈춥니다",
+  // Local network discovery
+  "Find openmule on my local network": "로컬 네트워크에서 openmule 찾기",
+  "Downloads from other computers at home or in the office at full speed, without using your internet connection. They see that you run openmule, not what you share.": "집이나 사무실의 다른 컴퓨터에서 인터넷 연결을 쓰지 않고 최대 속도로 다운로드합니다. 상대는 openmule을 쓴다는 것만 알고, 무엇을 공유하는지는 모릅니다.",
+  "Local network discovery could not start: {error}": "로컬 네트워크 검색을 시작할 수 없습니다: {error}",
 } satisfies Record<string, string>;

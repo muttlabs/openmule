@@ -62,7 +62,7 @@ S ≤ 1 week, M ≤ 1 month, L > 1 month (one developer).
 | # | Feature | Value | Effort |
 |---|---|---|---|
 | B1 | Magnet link support (`xt=urn:ed2k:`, `urn:aich:`) and generation | Interop with modern link sites | S |
-| B2 | BitTorrent bridge: download torrents/magnets through an embedded engine (e.g. librqbit) in the same queue and UI | One app for both networks | L |
+| B2 | BitTorrent bridge: download torrents/magnets through an embedded engine (e.g. librqbit) in the same queue and UI | One app for both networks — **dropped**: openmule stays an eD2K/Kad client | L |
 | B3 | Cross-network source matching: when a file's SHA-1/BTIH/ed2k hashes are known (e.g. from magnet links with multiple `xt`), fetch from both networks and verify per network | Faster, more resilient downloads | L |
 | B4 | IPFS export/import of completed files (publish CID, fetch by CID) | Experimental bridging to content-addressed web | M |
-| B5 | Local network peer discovery (mDNS) for LAN transfers at full speed | Home/office use | M |
+| B5 | Local network peer discovery (mDNS) for LAN transfers at full speed | Home/office use — **done** | M |

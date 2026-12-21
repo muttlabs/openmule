@@ -171,6 +171,7 @@ Settings are stored in `openmule.toml` in the data folder and can be changed in
 | `api_bind` | `127.0.0.1:4680` | where the web UI and API listen |
 | `api_token` | | access token; required when `api_bind` is not loopback |
 | `proxy` | | `socks5://[user:pass@]host:port` or `http://…`, for TCP traffic |
+| `lan_discovery` | `false` | find other openmule instances on the local network and download from them at full speed |
 | `require_obfuscation` | `false` | only talk to clients that obfuscate their traffic; fewer sources |
 | `bind_address` | | a local IPv4 address (a VPN's, say) that all eD2K and Kad traffic uses; if it disappears, all traffic stops until it is back |
 | `check_updates` | `true` | look for a new release once a day |
@@ -190,6 +191,15 @@ type = "Iso"          # optional: Audio, Video, Image, Doc, Pro, Arc, Iso
 min_size = 100000000  # optional, in bytes
 every_hours = 12      # default 6
 ```
+
+### Local network
+
+With **Find openmule on my local network** (`lan_discovery = true`), openmule announces
+itself with mDNS and looks for other instances on the same network. Every download asks
+them too. Transfers between them skip the speed limits and the upload queue, since they
+never touch your internet connection. Others only see that you run openmule (your user hash,
+nick and port), never what you share. It is off while `bind_address` is set, and both
+computers need it on to find each other; it uses UDP port 5353, so allow it in your firewall.
 
 ### Safety
 

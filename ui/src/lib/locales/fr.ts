@@ -593,4 +593,8 @@ export default {
   "The network address openmule is bound to is gone (VPN down?), so all traffic is stopped.": "L’adresse réseau à laquelle openmule est lié a disparu (VPN coupé ?), donc tout le trafic est arrêté.",
   "Reconnect your VPN: openmule resumes by itself. Or clear the address under Settings → Network and ports.": "Reconnectez votre VPN : openmule reprend tout seul. Ou effacez l’adresse dans Paramètres → Réseau et ports.",
   "Network address {ip} is gone (did the VPN drop?): all traffic is stopped until it is back": "L’adresse réseau {ip} a disparu (VPN coupé ?) : tout le trafic est arrêté jusqu’à son retour",
+  // Local network discovery
+  "Find openmule on my local network": "Trouver openmule sur mon réseau local",
+  "Downloads from other computers at home or in the office at full speed, without using your internet connection. They see that you run openmule, not what you share.": "Télécharge à pleine vitesse depuis les autres ordinateurs de la maison ou du bureau, sans utiliser votre connexion internet. Ils voient que vous utilisez openmule, pas ce que vous partagez.",
+  "Local network discovery could not start: {error}": "La recherche sur le réseau local n’a pas pu démarrer : {error}",
 } satisfies Record<string, string>;

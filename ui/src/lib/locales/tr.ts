@@ -593,4 +593,8 @@ export default {
   "The network address openmule is bound to is gone (VPN down?), so all traffic is stopped.": "openmule'ın bağlı olduğu ağ adresi kayboldu (VPN mi koptu?), bu yüzden tüm trafik durduruldu.",
   "Reconnect your VPN: openmule resumes by itself. Or clear the address under Settings → Network and ports.": "VPN'ini yeniden bağla: openmule kendiliğinden devam eder. Ya da adresi Ayarlar → Ağ ve portlar altında temizle.",
   "Network address {ip} is gone (did the VPN drop?): all traffic is stopped until it is back": "{ip} ağ adresi kayboldu (VPN mi koptu?): adres geri gelene kadar tüm trafik durduruldu",
+  // Local network discovery
+  "Find openmule on my local network": "Yerel ağımda openmule bul",
+  "Downloads from other computers at home or in the office at full speed, without using your internet connection. They see that you run openmule, not what you share.": "Evdeki veya ofisteki diğer bilgisayarlardan, internet bağlantını kullanmadan tam hızla indirir. openmule kullandığını görürler, ne paylaştığını değil.",
+  "Local network discovery could not start: {error}": "Yerel ağ keşfi başlatılamadı: {error}",
 } satisfies Record<string, string>;

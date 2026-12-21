@@ -593,4 +593,8 @@ export default {
   "The network address openmule is bound to is gone (VPN down?), so all traffic is stopped.": "openmule 绑定的网络地址不见了（VPN 断开了？），因此已停止所有流量。",
   "Reconnect your VPN: openmule resumes by itself. Or clear the address under Settings → Network and ports.": "重新连接你的 VPN：openmule 会自动恢复。或者在 设置 → 网络和端口 中清除该地址。",
   "Network address {ip} is gone (did the VPN drop?): all traffic is stopped until it is back": "网络地址 {ip} 不见了（VPN 断开了？）：在它恢复前停止所有流量",
+  // Local network discovery
+  "Find openmule on my local network": "在本地网络中查找 openmule",
+  "Downloads from other computers at home or in the office at full speed, without using your internet connection. They see that you run openmule, not what you share.": "以全速从家里或办公室的其他电脑下载，不占用你的互联网连接。对方只能看到你在使用 openmule，看不到你共享了什么。",
+  "Local network discovery could not start: {error}": "无法启动本地网络发现：{error}",
 } satisfies Record<string, string>;

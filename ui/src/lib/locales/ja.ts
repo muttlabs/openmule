@@ -593,4 +593,8 @@ export default {
   "The network address openmule is bound to is gone (VPN down?), so all traffic is stopped.": "openmule が使うネットワークアドレスが消えました（VPN が切れた？）。すべての通信を止めています。",
   "Reconnect your VPN: openmule resumes by itself. Or clear the address under Settings → Network and ports.": "VPN をつなぎ直してください。openmule は自動で再開します。または 設定 → ネットワークとポート でアドレスを消してください。",
   "Network address {ip} is gone (did the VPN drop?): all traffic is stopped until it is back": "ネットワークアドレス {ip} が消えました（VPN が切れた？）：戻るまですべての通信を止めます",
+  // Local network discovery
+  "Find openmule on my local network": "ローカルネットワークで openmule を探す",
+  "Downloads from other computers at home or in the office at full speed, without using your internet connection. They see that you run openmule, not what you share.": "自宅やオフィスの他のコンピューターから、インターネット回線を使わずに全速力でダウンロードします。相手に分かるのは openmule を使っていることだけで、共有しているものは分かりません。",
+  "Local network discovery could not start: {error}": "ローカルネットワークの検出を開始できませんでした：{error}",
 } satisfies Record<string, string>;
