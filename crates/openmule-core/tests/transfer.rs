@@ -304,3 +304,26 @@ async fn upload_of_a_changed_file(name: &str, change: impl Fn(&Path), new_size: 
     .await;
     assert!(alice.library().iter().all(|f| f.file.hash != file));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_rescan_rehashes_a_changed_file() {
+    let root: PathBuf =
+        std::env::temp_dir().join(format!("openmule-rescan-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let ca = config(&root, "alice");
+    std::fs::create_dir_all(&ca.shared_dirs[0]).unwrap();
+    let path = ca.shared_dirs[0].join("sample.bin");
+    std::fs::write(&path, vec![1; 1000]).unwrap();
+    let alice = Engine::start(ca).await.unwrap();
+    wait_for("alice to hash", 60, || alice.library().len() == 1).await;
+    let old = alice.library()[0].file.hash;
+    let f = std::fs::File::create(&path).unwrap();
+    std::io::Write::write_all(&mut &f, &[2; 1000]).unwrap();
+    f.set_modified(std::time::SystemTime::now() + Duration::from_secs(5))
+        .unwrap();
+    drop(f);
+    alice.clone().rescan().await;
+    let lib = alice.library();
+    assert_eq!(lib.len(), 1, "one entry per file");
+    assert_ne!(lib[0].file.hash, old);
+}

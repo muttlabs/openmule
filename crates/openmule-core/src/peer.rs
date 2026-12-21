@@ -1673,8 +1673,8 @@ impl Session {
             shared && st.shared.remove(&hash).is_some()
         };
         if unshared {
-            // shortcut: a fixed 10 s for a rewrite in progress to finish; a file still being
-            // written then is hashed half-done and fixed only by the next rescan.
+            // Hashing waits for the file to stay unchanged for 2 s; one rewritten after that
+            // is caught by the next read or rescan.
             let e = self.e.clone();
             tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_secs(10)).await;

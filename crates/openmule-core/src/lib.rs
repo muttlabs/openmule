@@ -2294,7 +2294,12 @@ impl Engine {
         .await
         .unwrap_or_default();
         let paths: std::collections::HashSet<PathBuf> = files.iter().cloned().collect();
-        self.state().shared.retain(|_, f| paths.contains(&f.path));
+        // Gone, or changed since hashed: the latter are hashed again below.
+        self.state().shared.retain(|_, f| {
+            paths.contains(&f.path)
+                && std::fs::metadata(&f.path)
+                    .is_ok_and(|m| (m.len(), library::mtime_of(&m)) == (f.size, f.mtime))
+        });
         // New files, and shared ones still without AICH (just completed downloads).
         let todo: Vec<PathBuf> = {
             let st = self.state();
@@ -2330,6 +2335,8 @@ impl Engine {
                         self.store_aich(&root, &leaves);
                         st.aich_sets.insert(root, std::sync::Arc::new(leaves));
                     }
+                    // A completed download shared before it was hashed may have changed.
+                    st.shared.retain(|h, s| s.path != f.path || *h == f.hash);
                     st.shared.insert(f.hash, f);
                 }
                 Ok(_) => {}
