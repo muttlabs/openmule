@@ -1,3 +1,9 @@
+<script lang="ts" module>
+  import type { SavedSearch as Asked } from "../lib/types";
+  /** What each search asked for, kept while the app runs, to save it as is. */
+  const askedOf = new Map<number, Asked>();
+</script>
+
 <script lang="ts">
   import { onDestroy } from "svelte";
   import { del, get, post } from "../lib/api";
@@ -10,7 +16,7 @@
   import { openMenu } from "../lib/menu.svelte";
   import { copy } from "../lib/format";
   import { toast } from "../lib/state.svelte";
-  import type { SavedSearch, SavedSearchView, Search, SearchResult, TrustReason } from "../lib/types";
+  import type { SavedSearch, SavedSearchView, Search, SearchResult, SearchSummary, TrustReason } from "../lib/types";
   import { lang, t } from "../lib/i18n";
 
   const TYPES: [string, string][] = [
@@ -37,6 +43,11 @@
   let onlyComplete = $state(false);
   let within = $state("");
   let timer: ReturnType<typeof setTimeout> | undefined;
+  /** Searches started here, one tab each; saved searches have their own row. */
+  let tabs = $state<SearchSummary[]>([]);
+  /** Oldest tabs close past this, so finished searches don't pile up in memory. */
+  const MAX_TABS = 12;
+  let showing = -1;
 
   const cols = new Columns<SearchResult>("search", [
     { id: "name", label: "Name", always: true, sort: byText((r) => r.name) },
@@ -55,11 +66,35 @@
 
   async function refresh(id: number) {
     clearTimeout(timer);
+    if (showing !== id) { showing = id; within = ""; asked = askedOf.get(id) ?? null; }
     try {
-      search = await get<Search>(`/searches/${id}`);
-      if (!text) text = search.text;
-      if (search.running) timer = setTimeout(() => refresh(id), 1000);
+      const s = await get<Search>(`/searches/${id}`);
+      if (showing !== id) return; // another tab was picked meanwhile
+      search = s;
+      if (!text) text = s.text;
+      const tab = tabs.find((x) => x.id === id);
+      if (tab) tab.results = s.results.length;
+      if (s.running) timer = setTimeout(() => refresh(id), 1000);
     } catch (e) { fail(e); }
+  }
+
+  function closeTab(id: number) {
+    const i = tabs.findIndex((x) => x.id === id);
+    if (i < 0) return;
+    tabs.splice(i, 1);
+    askedOf.delete(id);
+    del(`/searches/${id}`).catch(() => {});
+    if (search?.id !== id) return;
+    clearTimeout(timer);
+    const next = tabs[Math.min(i, tabs.length - 1)];
+    if (next) refresh(next.id);
+    else { search = null; asked = null; showing = -1; }
+  }
+
+  function tabKeys(e: KeyboardEvent, i: number) {
+    const to = e.key === "ArrowRight" ? i + 1 : e.key === "ArrowLeft" ? i - 1 : -2;
+    if (e.key === "Delete") closeTab(tabs[i].id);
+    else if (tabs[to]) { refresh(tabs[to].id); (e.currentTarget as HTMLElement).parentElement?.querySelectorAll<HTMLElement>("[role=tab]")[to]?.focus(); }
   }
 
   async function run(e?: SubmitEvent) {
@@ -74,8 +109,20 @@
       every_hours: 6,
     };
     const r = await act(() => post<{ id: number }>("/searches", { ...q, min_sources: srcs > 0 ? srcs : undefined }));
-    within = "";
-    if (r) { asked = q; refresh(r.id); }
+    if (r) {
+      askedOf.set(r.id, q);
+      // The same search again replaces its tab with fresh results.
+      const old = tabs.findIndex((x) => { const a = askedOf.get(x.id); return a ? sameSearch(a, q) : x.text.toLowerCase() === q.text.toLowerCase(); });
+      const tab = { id: r.id, text: q.text, results: 0 };
+      if (old >= 0) {
+        const gone = tabs[old].id;
+        tabs[old] = tab;
+        askedOf.delete(gone);
+        del(`/searches/${gone}`).catch(() => {});
+      } else tabs.push(tab);
+      while (tabs.length > MAX_TABS) closeTab(tabs[0].id);
+      refresh(r.id);
+    }
   }
 
   $effect(() => {
@@ -86,10 +133,13 @@
     }
   });
 
-  // Coming back to the page shows the latest search again.
-  if (!app.pendingSearch) {
-    get<{ id: number }[]>("/searches").then((l) => { if (l.length && !search) refresh(l[l.length - 1].id); }, () => {});
-  }
+  // Coming back to the page brings the tabs back and shows the latest.
+  Promise.all([get<SearchSummary[]>("/searches"), get<SavedSearchView[]>("/saved-searches")]).then(([l, sv]) => {
+    const runs = new Set(sv.map((x) => x.search_id));
+    const known = new Set(tabs.map((x) => x.id));
+    tabs.unshift(...l.filter((x) => !runs.has(x.id) && !known.has(x.id)));
+    if (tabs.length && !search) refresh(tabs[tabs.length - 1].id);
+  }, () => {});
 
   onDestroy(() => clearTimeout(timer));
 
@@ -111,8 +161,7 @@
     if (r) saved = r;
   }
   function openSaved(x: SavedSearchView) {
-    asked = x;
-    if (x.search_id) { text = x.text; refresh(x.search_id); }
+    if (x.search_id) { askedOf.set(x.search_id, x); text = x.text; refresh(x.search_id); }
     else { text = x.text; type = x.type ?? ""; network = x.network; run(); }
   }
 
@@ -207,6 +256,18 @@
             </span>
           {/each}
         </div>
+      </div>
+    {/if}
+    {#if tabs.length}
+      <div class="tabs search-tabs" role="tablist" aria-label={t("Searches")}>
+        {#each tabs as x, i (x.id)}
+          <span class="search-tab" class:on={search?.id === x.id}>
+            <button role="tab" aria-selected={search?.id === x.id} tabindex={search?.id === x.id ? 0 : -1}
+              onclick={() => refresh(x.id)} onkeydown={(e) => tabKeys(e, i)} title={x.text}
+              onauxclick={(e) => { if (e.button === 1) closeTab(x.id); }}>{x.text}<span class="n">{x.results.toLocaleString(lang)}</span></button>
+            <button class="close" aria-label={t("Close {name}", { name: x.text })} onclick={() => closeTab(x.id)}>×</button>
+          </span>
+        {/each}
       </div>
     {/if}
     {#if search}

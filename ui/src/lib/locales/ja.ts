@@ -41,6 +41,8 @@ export default {
   "this computer's openmule": "このコンピューターの openmule",
   "Switch to another openmule, for example one on a NAS or a server.": "NAS やサーバーなど、別の openmule に切り替えます。",
   "This computer": "このコンピューター",
+  "Searches": "検索",
+  "Close {name}": "{name} を閉じる",
   "Forget {name}": "{name} を削除",
   "Another openmule…": "別の openmule…",
   "Name for this connection": "この接続の名前",

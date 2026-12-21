@@ -195,6 +195,12 @@ Settings are stored in `openmule.toml` in the data folder and can be changed in
 
 `openmuled print-config` prints the complete list with the current values.
 
+### Search tabs
+
+Each search opens in its own tab in the Search view, so a new search keeps the earlier
+ones. Running the same search again refreshes its tab. Close a tab with its **×**, a
+middle click, or the Delete key; the oldest close by themselves past twelve.
+
 ### Saved searches
 
 **Save search** in the Search view stores the search in `openmule.toml`. openmule repeats

@@ -41,6 +41,8 @@ export default {
   "this computer's openmule": "l’openmule di questo computer",
   "Switch to another openmule, for example one on a NAS or a server.": "Passa a un altro openmule, per esempio su un NAS o un server.",
   "This computer": "Questo computer",
+  "Searches": "Ricerche",
+  "Close {name}": "Chiudi {name}",
   "Forget {name}": "Dimentica {name}",
   "Another openmule…": "Un altro openmule…",
   "Name for this connection": "Nome di questa connessione",

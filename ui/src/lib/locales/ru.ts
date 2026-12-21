@@ -41,6 +41,8 @@ export default {
   "this computer's openmule": "openmule этого компьютера",
   "Switch to another openmule, for example one on a NAS or a server.": "Перейти к другому openmule, например на NAS или сервере.",
   "This computer": "Этот компьютер",
+  "Searches": "Поиски",
+  "Close {name}": "Закрыть {name}",
   "Forget {name}": "Забыть {name}",
   "Another openmule…": "Другой openmule…",
   "Name for this connection": "Имя этого подключения",

@@ -41,6 +41,8 @@ export default {
   "this computer's openmule": "本机的 openmule",
   "Switch to another openmule, for example one on a NAS or a server.": "切换到另一个 openmule，例如 NAS 或服务器上的。",
   "This computer": "本机",
+  "Searches": "搜索",
+  "Close {name}": "关闭 {name}",
   "Forget {name}": "忘记 {name}",
   "Another openmule…": "其他 openmule…",
   "Name for this connection": "此连接的名称",

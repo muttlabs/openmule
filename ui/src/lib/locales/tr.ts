@@ -41,6 +41,8 @@ export default {
   "this computer's openmule": "bu bilgisayarın openmule'ı",
   "Switch to another openmule, for example one on a NAS or a server.": "Başka bir openmule'a geçin, örneğin bir NAS veya sunucudaki.",
   "This computer": "Bu bilgisayar",
+  "Searches": "Aramalar",
+  "Close {name}": "{name} kapat",
   "Forget {name}": "{name} unut",
   "Another openmule…": "Başka bir openmule…",
   "Name for this connection": "Bu bağlantının adı",

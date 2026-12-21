@@ -546,6 +546,11 @@ table.list th.filler { width: auto; }
 .trust.fake { color: var(--bad); }
 .trust svg { width: 13px; height: 13px; flex: none; }
 .new-tag { display: inline-block; margin-inline-end: 6px; padding: 0 6px; border-radius: 9px; font-size: 11px; font-weight: 600; color: var(--ed2k); background: var(--ed2k-soft); vertical-align: 1px; }
+.search-tabs { flex-shrink: 0; overflow-x: auto; }
+.search-tab { display: inline-flex; align-items: center; flex: none; }
+.search-tab button[role="tab"] { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-inline-end: 4px; }
+.search-tab .close { border: 0; background: none; color: var(--faint); cursor: pointer; padding: 2px 6px; border-radius: 6px; font: inherit; }
+.search-tab .close:hover, .search-tab .close:focus-visible { color: var(--ink); background: var(--surface); }
 .toolbar.saved .chip { gap: 4px; padding: 3px 6px 3px 10px; }
 .toolbar.saved .chip button { background: none; border: 0; padding: 0 2px; color: inherit; font: inherit; cursor: pointer; }
 .toolbar.saved .chip .count { margin-inline-start: 6px; padding: 0 6px; border-radius: 9px; font-size: 11px; background: var(--ed2k-soft); color: var(--ed2k); }

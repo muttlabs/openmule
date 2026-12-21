@@ -41,6 +41,8 @@ export default {
   "this computer's openmule": "이 컴퓨터의 openmule",
   "Switch to another openmule, for example one on a NAS or a server.": "NAS나 서버 등 다른 openmule로 전환합니다.",
   "This computer": "이 컴퓨터",
+  "Searches": "검색",
+  "Close {name}": "{name} 닫기",
   "Forget {name}": "{name} 삭제",
   "Another openmule…": "다른 openmule…",
   "Name for this connection": "이 연결의 이름",

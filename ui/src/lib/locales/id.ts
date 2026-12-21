@@ -41,6 +41,8 @@ export default {
   "this computer's openmule": "openmule komputer ini",
   "Switch to another openmule, for example one on a NAS or a server.": "Beralih ke openmule lain, misalnya di NAS atau server.",
   "This computer": "Komputer ini",
+  "Searches": "Pencarian",
+  "Close {name}": "Tutup {name}",
   "Forget {name}": "Lupakan {name}",
   "Another openmule…": "openmule lain…",
   "Name for this connection": "Nama koneksi ini",

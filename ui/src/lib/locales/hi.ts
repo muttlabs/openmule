@@ -41,6 +41,8 @@ export default {
   "this computer's openmule": "इस कंप्यूटर का openmule",
   "Switch to another openmule, for example one on a NAS or a server.": "किसी दूसरे openmule पर जाएँ, जैसे NAS या सर्वर वाला।",
   "This computer": "यह कंप्यूटर",
+  "Searches": "खोजें",
+  "Close {name}": "{name} बंद करें",
   "Forget {name}": "{name} भूल जाएँ",
   "Another openmule…": "दूसरा openmule…",
   "Name for this connection": "इस कनेक्शन का नाम",

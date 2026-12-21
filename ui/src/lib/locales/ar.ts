@@ -41,6 +41,8 @@ export default {
   "this computer's openmule": "openmule هذا الحاسوب",
   "Switch to another openmule, for example one on a NAS or a server.": "انتقل إلى openmule آخر، مثلًا على NAS أو خادم.",
   "This computer": "هذا الحاسوب",
+  "Searches": "عمليات البحث",
+  "Close {name}": "أغلق {name}",
   "Forget {name}": "انسَ {name}",
   "Another openmule…": "openmule آخر…",
   "Name for this connection": "اسم هذا الاتصال",
