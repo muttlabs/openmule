@@ -27,6 +27,8 @@ pub mod ct {
     pub const MOD_IP_V6: u8 = 0xAE;
     /// The mod's name, e.g. "MorphXT v12.7" (`CT_MOD_VERSION`).
     pub const MOD_VERSION: u8 = 0x55;
+    /// Extra capability bits (`CT_MOD_MISCOPTIONS`); `0x10` is QUIC NAT traversal.
+    pub const MOD_MISCOPTIONS: u8 = 0xAA;
 }
 
 /// Server capability flags we send at login (`SRVCAP_*`).
@@ -51,6 +53,8 @@ pub mod srvflag {
     pub const IPV6_UPDATE: u32 = 0x8000;
     /// Dials the IPv6 we send before publishing it and reports `IPV6_STATUS`.
     pub const IPV6_PROBE: u32 = 0x0040_0000;
+    /// Coordinates hole punches between two LowIDs (`OP_LOWID_HOLEPUNCH_*`).
+    pub const LOWID_HOLEPUNCH: u32 = 0x0002_0000;
 }
 
 /// Server UDP flags from `OP_GLOBSERVSTATRES` (`SRV_UDPFLG_*`).
@@ -177,6 +181,8 @@ pub struct HelloInfo {
     pub crypt_required: bool,
     /// Our IPv6 address, when we advertise one.
     pub ipv6: Option<Ipv6Addr>,
+    /// We are firewalled and take QUIC NAT-T streams.
+    pub natt: bool,
 }
 
 impl HelloInfo {
@@ -217,7 +223,16 @@ impl HelloInfo {
         w.bytes(&self.user_hash.0)
             .u32(self.client_id)
             .u16(self.tcp_port);
-        tag::write_list_u32(&mut w, &self.tags(), Form::File).expect("small tags");
+        let mut tags = self.tags();
+        if self.natt {
+            // eMuleAI asks for a file over a NAT-T stream only from a peer that declares it,
+            // and wants a mod name next to the bits.
+            tags.push(Tag::id(ct::MOD_MISCOPTIONS, TagValue::U32(0x10)));
+            let (ma, mi, up) = self.version;
+            let name = format!("openmule {ma}.{mi}.{up}");
+            tags.push(Tag::id(ct::MOD_VERSION, TagValue::Str(name)));
+        }
+        tag::write_list_u32(&mut w, &tags, Form::File).expect("small tags");
         w.bytes(&self.server.0.octets()).u16(self.server.1);
         let op = if answer {
             client::HELLOANSWER
@@ -598,8 +613,29 @@ pub enum ServerMsg {
         low_id: Option<u32>,
         reason: u8,
     },
+    /// NAT-T: a LowID peer's UDP endpoint to punch (and dial, when we asked for it).
+    HolePunchInfo(HolePunch),
+    HolePunchFail {
+        target: u32,
+        reason: u8,
+    },
     Reject,
     Unknown(u8),
+}
+
+/// `OP_LOWID_HOLEPUNCH_INFO`, as ed2k-server sends it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HolePunch {
+    pub ip: Ipv4Addr,
+    pub tcp_port: u16,
+    pub udp_port: u16,
+    pub user_hash: Md4Hash,
+    /// The server ID of the peer described (29 bytes and longer).
+    pub peer_id: Option<u32>,
+    /// The peer's crypt options (bit 0: supports obfuscation).
+    pub crypt: u8,
+    /// Our own UDP endpoint as the server saw it (36 bytes and longer).
+    pub own: Option<(Ipv4Addr, u16)>,
 }
 
 impl ServerMsg {
@@ -687,6 +723,30 @@ impl ServerMsg {
             server::CALLBACK_FAIL => ServerMsg::CallbackFailed {
                 low_id: r.u32().ok(),
                 reason: r.u8().unwrap_or(0),
+            },
+            server::LOWID_HOLEPUNCH_INFO => {
+                let ip = Ipv4Addr::from(r.array::<4>()?);
+                let tcp_port = r.u16()?;
+                let udp_port = r.u16()?;
+                let user_hash = Md4Hash(r.array()?);
+                r.u8()?; // role: opaque
+                let peer_id = r.u32().ok();
+                let crypt = r.u8().unwrap_or(0);
+                let own = (|| Some((Ipv4Addr::from(r.array::<4>().ok()?), r.u16().ok()?)))()
+                    .filter(|(ip, port)| !ip.is_unspecified() && *port != 0);
+                ServerMsg::HolePunchInfo(HolePunch {
+                    ip,
+                    tcp_port,
+                    udp_port,
+                    user_hash,
+                    peer_id,
+                    crypt,
+                    own,
+                })
+            }
+            server::LOWID_HOLEPUNCH_FAIL => ServerMsg::HolePunchFail {
+                target: r.u32()?,
+                reason: r.u8()?,
             },
             server::REJECT => ServerMsg::Reject,
             op => ServerMsg::Unknown(op),
@@ -831,6 +891,26 @@ pub fn ipv6_callback_request(low_id: u32) -> Packet {
         proto::EDONKEY,
         server::IPV6_CALLBACK_REQUEST,
         low_id.to_le_bytes().to_vec(),
+    )
+}
+
+/// `OP_LOWID_HOLEPUNCH_REQUEST`: ask the server to have LowID `target` and us punch.
+pub fn holepunch_request(target: u32, udp_port: u16) -> Packet {
+    let mut w = Writer::new();
+    w.u32(target).u16(udp_port);
+    Packet::new(
+        proto::EDONKEY,
+        server::LOWID_HOLEPUNCH_REQUEST,
+        w.into_inner(),
+    )
+}
+
+/// `OP_NATT_KEEPALIVE` (server UDP): our user hash, sent from the client UDP socket.
+pub fn natt_keepalive(user_hash: &Md4Hash) -> Packet {
+    Packet::new(
+        proto::EDONKEY,
+        server_udp::NATT_KEEPALIVE,
+        user_hash.0.to_vec(),
     )
 }
 
@@ -1085,6 +1165,7 @@ mod tests {
             secure_ident: true,
             crypt_required: false,
             ipv6: Some("2a01:4f8::1".parse().unwrap()),
+            natt: false,
         }
     }
 
@@ -1252,6 +1333,36 @@ mod tests {
         );
         assert_eq!(ed2k_part_count(PARTSIZE), 2);
         assert_eq!(ed2k_part_count(1), 1);
+    }
+
+    #[test]
+    fn holepunch_messages() {
+        let mut b = vec![1, 2, 3, 4, 0x36, 0x12, 0x40, 0x1F];
+        b.extend_from_slice(&[7; 16]);
+        b.push(1); // role
+        let short = b.clone();
+        b.extend_from_slice(&[9, 0, 0, 0, 3, 5, 6, 7, 8, 0x10, 0x27]);
+        let info = |b: Vec<u8>| {
+            ServerMsg::decode(&Packet::new(
+                proto::EDONKEY,
+                server::LOWID_HOLEPUNCH_INFO,
+                b,
+            ))
+            .unwrap()
+        };
+        let ServerMsg::HolePunchInfo(h) = info(b) else {
+            panic!()
+        };
+        assert_eq!(h.ip, Ipv4Addr::new(1, 2, 3, 4));
+        assert_eq!((h.tcp_port, h.udp_port), (0x1236, 0x1F40));
+        assert_eq!(h.user_hash, Md4Hash([7; 16]));
+        assert_eq!((h.peer_id, h.crypt), (Some(9), 3));
+        assert_eq!(h.own, Some((Ipv4Addr::new(5, 6, 7, 8), 10000)));
+        let ServerMsg::HolePunchInfo(h) = info(short) else {
+            panic!()
+        };
+        assert_eq!((h.peer_id, h.crypt, h.own), (None, 0, None));
+        assert_eq!(holepunch_request(9, 4672).payload, [9, 0, 0, 0, 0x40, 0x12]);
     }
 
     #[test]

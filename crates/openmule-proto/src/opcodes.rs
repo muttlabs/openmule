@@ -42,6 +42,12 @@ pub mod server {
     pub const IPV6_CALLBACK_OPTIN: u8 = 0x65;
     /// Dial this requester's IPv6: `<ipv6 16><port 2>[<crypt 1><hash 16>]`.
     pub const IPV6_CALLBACKREQUESTED: u8 = 0x26;
+    /// NAT-T: ask for a hole punch to a LowID (`<target id 4><our udp port 2>`).
+    pub const LOWID_HOLEPUNCH_REQUEST: u8 = 0x60;
+    /// NAT-T: the other side's endpoint, 25 to 54 bytes.
+    pub const LOWID_HOLEPUNCH_INFO: u8 = 0x61;
+    /// NAT-T: the server cannot punch (`<target id 4><reason 1>`).
+    pub const LOWID_HOLEPUNCH_FAIL: u8 = 0x62;
 }
 
 /// Client <-> server (UDP, protocol 0xE3).
@@ -58,6 +64,8 @@ pub mod server_udp {
     pub const GLOBCALLBACKREQ: u8 = 0x9C;
     pub const SERVER_DESC_REQ: u8 = 0xA2;
     pub const SERVER_DESC_RES: u8 = 0xA3;
+    /// NAT-T: tells a hole-punching server our UDP endpoint (`<user hash 16>`).
+    pub const NATT_KEEPALIVE: u8 = 0x9F;
 }
 
 /// Client <-> client (TCP, protocol 0xE3).
