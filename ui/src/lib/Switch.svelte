@@ -6,5 +6,5 @@
 <label class="switch">
   <input type="checkbox" bind:checked />
   <span class="toggle" class:on={checked}></span>
-  <span class="label"><span>{label}{#if restart} <span class="restart" title={t("Needs a restart")}>↻</span>{/if}</span>{#if hint}<small>{hint}</small>{/if}</span>
+  <span class="label"><span>{label}{#if restart}<span class="restart gap" title={t("Needs a restart")}>↻</span>{/if}</span>{#if hint}<small>{hint}</small>{/if}</span>
 </label>
