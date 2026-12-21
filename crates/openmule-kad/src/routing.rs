@@ -11,6 +11,8 @@ use crate::{K, KadId};
 /// eMule's `SEARCHTOLERANCE`: nodes whose distance has its top 32 bits below
 /// this are close enough to receive the actual search/publish request.
 pub const SEARCH_TOLERANCE: u32 = 0x0100_0000;
+/// Contacts from one /24 the table holds at most.
+const MAX_PER_SUBNET: usize = 10;
 /// Parallel requests per lookup round (Kademlia's alpha).
 pub const ALPHA: usize = 3;
 
@@ -63,6 +65,24 @@ impl RoutingTable {
     /// Adds or refreshes a contact. `seen` = it just talked to us.
     pub fn add(&mut self, c: Contact, seen: bool) -> bool {
         if c.id == self.me || c.ip.is_unspecified() || c.udp_port == 0 || c.version < 2 {
+            return false;
+        }
+        // Hardening against routing attacks: one node per IP, at most ten per /24
+        // (eMule's limits). The node already at an IP keeps its place.
+        let subnet = |ip: Ipv4Addr| u32::from(ip) >> 8;
+        let mut same_net = 0;
+        let mut taken = false;
+        for e in self.entries() {
+            if e.contact.id == c.id {
+                continue;
+            }
+            if e.contact.ip == c.ip {
+                taken = true;
+            }
+            same_net += usize::from(subnet(e.contact.ip) == subnet(c.ip));
+        }
+        let private = c.ip.is_private() || c.ip.is_loopback();
+        if !private && (taken || same_net >= MAX_PER_SUBNET) {
             return false;
         }
         let b = &mut self.buckets[bucket_of(&self.me, &c.id)];
@@ -243,13 +263,32 @@ mod tests {
     fn c(id: u128) -> Contact {
         Contact {
             id: KadId(id),
-            ip: Ipv4Addr::new(1, 2, 3, (id % 250) as u8 + 1),
+            ip: {
+                let h = (id ^ (id >> 100)) as u16;
+                Ipv4Addr::new(80, (h >> 8) as u8, h as u8, 1)
+            },
             udp_port: 4672,
             tcp_port: 4662,
             version: 8,
             udp_key: None,
             verified: false,
         }
+    }
+
+    #[test]
+    fn one_node_per_ip_and_ten_per_subnet() {
+        let mut t = RoutingTable::new(KadId(0));
+        let at = |id: u128, last: u8| Contact {
+            ip: Ipv4Addr::new(80, 1, 1, last),
+            ..c(id)
+        };
+        assert!(t.add(at(1 << 120, 1), true));
+        assert!(!t.add(at(2 << 120, 1), true), "same IP, other ID");
+        assert!(t.add(at(1 << 120, 1), true), "same node again");
+        for i in 2..=10 {
+            t.add(at(i << 110, i as u8), true);
+        }
+        assert!(!t.add(at(99 << 100, 50), true), "eleventh in the /24");
     }
 
     #[test]

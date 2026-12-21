@@ -709,7 +709,22 @@ impl Engine {
         }
         let user_hash = load_or_create_user_hash(&cfg.data_dir);
         let local = cfg.bind_ip().unwrap_or(Ipv4Addr::UNSPECIFIED);
-        let listener = TcpListener::bind((local, cfg.tcp_port)).await?;
+        // Random ports: another each start, from the range eMuleAI uses.
+        let pick = |p: u16| {
+            if cfg.random_ports {
+                10_000 + (util::random_u32() % 50_000) as u16
+            } else {
+                p
+            }
+        };
+        let mut listener = TcpListener::bind((local, pick(cfg.tcp_port))).await;
+        for _ in 0..10 {
+            if listener.is_ok() || !cfg.random_ports {
+                break;
+            }
+            listener = TcpListener::bind((local, pick(0))).await;
+        }
+        let listener = listener?;
         let tcp_port = listener.local_addr()?.port();
         let listener6 = if cfg.ipv6_usable() {
             ipv6_listener(tcp_port)
@@ -718,7 +733,14 @@ impl Engine {
         } else {
             None
         };
-        let udp = tokio::net::UdpSocket::bind((local, cfg.udp_port)).await?;
+        let mut udp = tokio::net::UdpSocket::bind((local, pick(cfg.udp_port))).await;
+        for _ in 0..10 {
+            if udp.is_ok() || !cfg.random_ports {
+                break;
+            }
+            udp = tokio::net::UdpSocket::bind((local, pick(0))).await;
+        }
+        let udp = udp?;
         let udp_port = udp.local_addr()?.port();
         let udp6 = if listener6.is_some() {
             ipv6_udp(udp_port)

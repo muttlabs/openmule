@@ -151,6 +151,8 @@ struct Node {
     sock: UdpSocket,
     /// eD2K client UDP over IPv6 (reasks); Kad itself is IPv4 only.
     sock6: Option<UdpSocket>,
+    /// Our public IP as peers report it: the /24s that said so.
+    ip_votes: HashMap<Ipv4Addr, HashSet<u32>>,
     me: KadId,
     secret: u32,
     table: RoutingTable,
@@ -222,6 +224,7 @@ pub async fn run(
         e: e.clone(),
         sock,
         sock6,
+        ip_votes: HashMap::new(),
         me,
         secret,
         table: RoutingTable::new(me),
@@ -442,6 +445,7 @@ impl Node {
         self.fw_started = Some(Instant::now());
         self.fw_asked.clear();
         self.fw_acks.clear();
+        self.ip_votes.clear();
         let probe = KadId(u128::from(util::random_u32()) << 96 | u128::from(util::random_u32()));
         let picks: Vec<Contact> = self
             .table
@@ -741,8 +745,14 @@ impl Node {
                 }
             }
             KadMsg::FirewalledRes { ip } => {
+                // Adopt our public IP only once two peers from other /24s agree on it.
                 if self.fw_asked.contains_key(from.ip()) {
-                    self.e.state().kad_ip = Some(ip);
+                    let net = u32::from(*from.ip()) >> 8;
+                    let votes = self.ip_votes.entry(ip).or_default();
+                    votes.insert(net);
+                    if votes.len() >= 2 {
+                        self.e.state().kad_ip = Some(ip);
+                    }
                 }
             }
             // Pre-0.49a nodes acknowledge the TCP check over UDP.
