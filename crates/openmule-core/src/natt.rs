@@ -140,6 +140,12 @@ impl Table {
             .map(|(h, _)| *h)
     }
 
+    /// The hash an admitted peer must prove, when one is known.
+    fn vouched(&self, ip: IpAddr) -> Option<Md4Hash> {
+        self.admitted(ip, VOUCHED)
+            .filter(|h| *h != Md4Hash::default())
+    }
+
     /// Wraps a frame for `to`: obfuscated with the peer's hash when we can.
     fn wrap(&self, frame: Vec<u8>, to: SocketAddr, peer: Option<&Md4Hash>) -> Vec<u8> {
         let peer = peer.or(self.keys.get(&to).map(|(h, _)| h));
@@ -365,7 +371,9 @@ impl Natt {
 
     /// Dials `to` over uTP.
     pub async fn connect_utp(&self, to: SocketAddrV4, peer: Md4Hash) -> io::Result<DuplexStream> {
-        self.table().keys.insert(to.into(), (peer, Instant::now()));
+        if peer != Md4Hash::default() {
+            self.table().keys.insert(to.into(), (peer, Instant::now()));
+        }
         let id = util::random_u32() as u16;
         let (tx, rx) = mpsc::channel(512);
         let dest = Arc::new(Mutex::new(to));
@@ -1022,6 +1030,24 @@ pub fn on_hint(e: &Engine, from: SocketAddrV4, p: &[u8]) {
     }
 }
 
+/// Punches a NAT callback's forwarded endpoint and dials it. A forward without the
+/// peer's hash gets a plain uTP dial.
+pub(crate) fn callback_dial(e: &Engine, to: SocketAddrV4, peer: Option<Md4Hash>, crypt: bool) {
+    let Some(n) = e.natt.get() else { return };
+    let Some(peer) = peer else {
+        let none = Md4Hash::default();
+        n.expect(*to.ip(), none);
+        n.punch(to, none, false, true);
+        let e = e.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            dial(e, to.into(), none).await;
+        });
+        return;
+    };
+    meet(e, to, peer, crypt, None, Duration::from_millis(300));
+}
+
 /// Meets the peer at `to`: expect it, punch, and dial it when we asked for the punch.
 pub(crate) fn rendezvous(e: &Engine, to: SocketAddrV4, peer: Md4Hash, crypt: bool, asked: bool) {
     let Some(n) = e.natt.get() else { return };
@@ -1149,12 +1175,17 @@ fn meet(
 /// IPv6 takes QUIC only.
 async fn dial(e: Engine, to: SocketAddr, peer: Md4Hash) {
     let Some(n) = e.natt.get() else { return };
-    let order: &[u8] = match (to, n.probe(to, peer).await) {
-        (SocketAddr::V6(_), _) => &[QUIC],
-        (_, Some(o)) if o & OPT_QUIC != 0 && o & OPT_UTP != 0 => &[QUIC, UTP],
-        (_, Some(o)) if o & OPT_QUIC != 0 => &[QUIC],
-        (_, Some(_)) => &[UTP],
-        (_, None) => &[UTP, QUIC],
+    // Without the peer's hash there is no QUIC proof to check and no key: uTP, plain.
+    let order: &[u8] = match (to, peer == Md4Hash::default()) {
+        (SocketAddr::V6(_), true) => return,
+        (_, true) => &[UTP],
+        _ => match (to, n.probe(to, peer).await) {
+            (SocketAddr::V6(_), _) => &[QUIC],
+            (_, Some(o)) if o & OPT_QUIC != 0 && o & OPT_UTP != 0 => &[QUIC, UTP],
+            (_, Some(o)) if o & OPT_QUIC != 0 => &[QUIC],
+            (_, Some(_)) => &[UTP],
+            (_, None) => &[UTP, QUIC],
+        },
     };
     for t in order {
         let res = match (*t, to) {
@@ -1204,7 +1235,7 @@ pub async fn serve(e: Engine) {
             let t = n.table();
             (
                 t.admitted(from.ip(), ADMITTED).is_some(),
-                t.admitted(from.ip(), VOUCHED),
+                t.vouched(from.ip()),
             )
         };
         if !admitted

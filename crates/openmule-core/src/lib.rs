@@ -15,6 +15,7 @@ pub mod library;
 pub mod limiter;
 pub mod migrate;
 pub mod nat;
+pub mod natcb;
 pub mod natt;
 pub mod pcp;
 pub mod peer;
@@ -247,6 +248,10 @@ pub struct ConnectedServer {
     pub flags: u32,
     pub users: u32,
     pub files: u32,
+    /// The server relays NAT callbacks to us (`OP_NAT_CALLBACKREQUEST`).
+    pub nat_callback: bool,
+    /// It wakes us first and waits for our fresh keepalive (ed2k-server 0.9.85).
+    pub wake: bool,
 }
 
 /// A live peer connection, as seen by the engine.
@@ -459,6 +464,8 @@ pub struct State {
     pub direct_callbacks: HashMap<Ipv4Addr, Instant>,
     /// Reasks we relayed to the node we serve as buddy, by requester IP (flood guard).
     pub buddy_relays: HashMap<Ipv4Addr, Instant>,
+    /// NAT callbacks through servers.
+    pub natcb: natcb::Book,
     /// LowIDs we asked our server to hole-punch to (NAT-T), and when.
     pub punches: HashMap<u32, Instant>,
     /// Our public IPv4 as a hole-punching server saw our UDP.
@@ -886,6 +893,7 @@ impl Engine {
                 buddy: None,
                 direct_callbacks: HashMap::new(),
                 buddy_relays: HashMap::new(),
+                natcb: natcb::Book::default(),
                 punches: HashMap::new(),
                 natt_ip: None,
                 banned: HashMap::new(),
@@ -1093,6 +1101,8 @@ impl Engine {
             crypt_required: self.cfg().require_obfuscation,
             ipv6,
             natt: natt && kad && firewalled && self.natt.get().is_some(),
+            // The forwards are dialled over NAT-T, from the one UDP socket Kad runs.
+            nat_callback: kad && self.natt.get().is_some(),
         }
     }
 
@@ -1954,7 +1964,7 @@ impl Engine {
         }
         let mut s = Source::new(client_id, port);
         s.ipv6 = src.ipv6;
-        s.server = server;
+        s.server = server.or(src.server);
         s.user_hash = src.user_hash;
         s.obfuscation = src.crypt & 1 != 0;
         d.sources.insert((client_id, port), s);
@@ -2508,6 +2518,7 @@ impl Engine {
             }
             self.update_rates();
             self.connect_sources();
+            natcb::tick(&self);
             self.grant_slots();
             if n.is_multiple_of(30) {
                 self.save_all();
@@ -2652,6 +2663,7 @@ impl Engine {
                         user_hash: Some(peer),
                         crypt: 1,
                         ipv6: None,
+                        server: None,
                     };
                     due.push((d.hash, src));
                 }
@@ -2691,6 +2703,15 @@ impl Engine {
         let natt_on = self.natt.get().is_some();
         let mut rv_room = 8usize;
         let mut kad_rv = Vec::new();
+        // NAT callbacks: through our server, or the source's own (cross-server).
+        let natcb_ok = !we_high && natt_on && natcb::can_request(&st);
+        let foreign = if natt_on {
+            natcb::foreign_servers(&st)
+        } else {
+            Default::default()
+        };
+        let mut natcbs = Vec::new();
+        let mut foreigns = Vec::new();
         let server_addr = st
             .server
             .as_ref()
@@ -2852,6 +2873,17 @@ impl Engine {
                         s.state = SourceState::Connecting;
                         s.next_try = now + Duration::from_secs(60);
                         budget -= 1;
+                    } else if s.client_id & 1 == 1
+                        && ((ours && natcb_ok)
+                            || (!ours && s.server.is_some_and(|a| foreign.contains(&a))))
+                    {
+                        match s.server.filter(|_| !ours) {
+                            Some(srv) => foreigns.push((srv, s.client_id, s.user_hash, d.hash)),
+                            None => natcbs.push((s.client_id, d.hash)),
+                        }
+                        s.state = SourceState::Connecting;
+                        s.next_try = now + Duration::from_secs(60);
+                        budget -= 1;
                     }
                     continue;
                 }
@@ -2912,6 +2944,12 @@ impl Engine {
         }
         for (id, _) in punches {
             let _ = self.server_tx.send(server::Cmd::HolePunch(id));
+        }
+        for (id, file) in natcbs {
+            natcb::request(self, id, file);
+        }
+        for (srv, id, hash, file) in foreigns {
+            natcb::request_foreign(self, srv, id, hash, file);
         }
         for (addr, file, crypt) in connect {
             tokio::spawn(peer::connect(self.clone(), addr, Some(file), crypt));
@@ -3306,6 +3344,8 @@ mod tests {
                 flags: 0,
                 users: 0,
                 files: 0,
+                nat_callback: false,
+                wake: false,
             });
         }
         async fn until(what: &str, f: impl Fn() -> bool) {
@@ -3355,6 +3395,155 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn downloads_after_a_server_nat_callback() {
+        use openmule_proto::crypt;
+        use openmule_proto::opcodes::{server_udp, st as tag};
+        let _serial = natt::SERIAL.lock().await;
+        let (root, alice, bob, data) = natt_pair("natcb").await;
+        let lo = Ipv4Addr::LOCALHOST;
+        let server = tokio::net::UdpSocket::bind((lo, 0)).await.unwrap();
+        let obf = server.local_addr().unwrap().port();
+        let tcp = SocketAddrV4::new(lo, 1);
+        let key = 0x1234_5678;
+        // Both LowIDs on one callback-active server whose UDP key we know.
+        for (e, id) in [(&alice, 5), (&bob, 9)] {
+            e.add_server(lo, 1, None);
+            let mut st = e.state();
+            let s = st.servers.iter_mut().find(|s| s.addr() == tcp).unwrap();
+            s.entry.set_number(tag::UDPKEY, key);
+            s.entry.set_number(tag::UDPPORTOBFUSCATION, u32::from(obf));
+            st.server = Some(ConnectedServer {
+                address: tcp.to_string(),
+                name: String::new(),
+                client_id: id,
+                high_id: false,
+                flags: msg::srvflag::NAT_CALLBACK,
+                users: 0,
+                files: 0,
+                nat_callback: true,
+                wake: false,
+            });
+        }
+        let file = bob.downloads()[0].hash;
+        assert!(bob.add_source(&file, &msg::SourceAddr::new(5, alice.tcp_port), Some(tcp)));
+        // The server: bob's request reaches alice, and alice's reverse reaches bob.
+        let mut buf = [0u8; 512];
+        let mut forwarded = 0;
+        while forwarded < 2 {
+            let (len, from) =
+                tokio::time::timeout(Duration::from_secs(20), server.recv_from(&mut buf))
+                    .await
+                    .expect("a callback request")
+                    .unwrap();
+            let Some(d) = crypt::decrypt_server_udp(&buf[..len], key, false) else {
+                continue; // another test's punch
+            };
+            let p = openmule_proto::packet::Packet::decode_udp(&d).unwrap();
+            assert_eq!(p.opcode, server_udp::NAT_CALLBACKREQUEST);
+            let target = u32::from_le_bytes(p.payload[..4].try_into().unwrap());
+            let requester = u32::from_le_bytes(p.payload[4..8].try_into().unwrap());
+            let (to, who) = match (target, requester) {
+                (5, 9) => (alice.udp_port, &bob),
+                (9, 5) => (bob.udp_port, &alice),
+                _ => panic!("unexpected request {target} from {requester}"),
+            };
+            assert_eq!(from.port(), who.udp_port, "sent from the client UDP socket");
+            let mut f = lo.octets().to_vec();
+            f.extend_from_slice(&who.udp_port.to_le_bytes());
+            f.extend_from_slice(&requester.to_le_bytes());
+            f.push(1);
+            f.extend_from_slice(&who.user_hash.0);
+            let fwd = openmule_proto::packet::Packet::new(
+                openmule_proto::opcodes::proto::EDONKEY,
+                server_udp::NAT_CALLBACKREQUESTED_UDP,
+                f,
+            );
+            let bytes = crypt::encrypt_server_udp(&fwd.encode_udp(), key, 77, false);
+            server.send_to(&bytes, (lo, to)).await.unwrap();
+            forwarded += 1;
+        }
+        natt_done(root, alice, bob, data).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn downloads_after_a_cross_server_nat_callback() {
+        use openmule_proto::crypt;
+        use openmule_proto::opcodes::{server_udp, st as tag};
+        let _serial = natt::SERIAL.lock().await;
+        let (root, alice, bob, data) = natt_pair("natcb-x").await;
+        let lo = Ipv4Addr::LOCALHOST;
+        let server = tokio::net::UdpSocket::bind((lo, 0)).await.unwrap();
+        let obf = server.local_addr().unwrap().port();
+        let tcp = SocketAddrV4::new(lo, 1);
+        let key = 0x0BAD_CAFE;
+        // Alice is logged in to a wake server; bob only knows it from his server list.
+        for e in [&alice, &bob] {
+            e.add_server(lo, 1, None);
+            let mut st = e.state();
+            let s = st.servers.iter_mut().find(|s| s.addr() == tcp).unwrap();
+            s.entry.set_number(tag::UDPKEY, key);
+            s.entry.set_number(tag::UDPPORTOBFUSCATION, u32::from(obf));
+            s.entry
+                .set_number(tag::UDPFLAGS, msg::udpflag::FOREIGN_NAT_CALLBACK);
+        }
+        alice.state().server = Some(ConnectedServer {
+            address: tcp.to_string(),
+            name: String::new(),
+            client_id: 5,
+            high_id: false,
+            flags: msg::srvflag::NAT_CALLBACK | msg::srvflag::PUNCH_WAKE,
+            users: 0,
+            files: 0,
+            nat_callback: true,
+            wake: true,
+        });
+        let file = bob.downloads()[0].hash;
+        let src = msg::SourceAddr {
+            server: Some(tcp),
+            ..msg::SourceAddr::new(5, alice.tcp_port)
+        };
+        assert!(bob.add_source(&file, &src, None));
+        let mut buf = [0u8; 512];
+        let p = loop {
+            let (len, _) =
+                tokio::time::timeout(Duration::from_secs(20), server.recv_from(&mut buf))
+                    .await
+                    .expect("a cross-server request")
+                    .unwrap();
+            if let Some(d) = crypt::decrypt_server_udp(&buf[..len], key, false) {
+                break openmule_proto::packet::Packet::decode_udp(&d).unwrap();
+            }
+        };
+        assert_eq!(p.opcode, server_udp::NAT_CALLBACKREQUEST);
+        assert_eq!(p.payload[..8], [5, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(p.payload[9..], bob.user_hash.0);
+        // The server wakes alice toward bob, and tells bob where alice is.
+        natcb::on_forward(
+            &alice,
+            msg::NatForward {
+                ip: lo,
+                udp_port: bob.udp_port,
+                requester: 0,
+                crypt: Some((1, bob.user_hash)),
+            },
+            false,
+        );
+        let mut f = lo.octets().to_vec();
+        f.extend_from_slice(&alice.udp_port.to_le_bytes());
+        f.extend_from_slice(&5u32.to_le_bytes());
+        f.push(1);
+        f.extend_from_slice(&alice.user_hash.0);
+        let answer = openmule_proto::packet::Packet::new(
+            openmule_proto::opcodes::proto::EDONKEY,
+            server_udp::NAT_CALLBACKREQUESTED_UDP,
+            f,
+        );
+        let bytes = crypt::encrypt_server_udp(&answer.encode_udp(), key, 5, false);
+        server.send_to(&bytes, (lo, bob.udp_port)).await.unwrap();
+        natt_done(root, alice, bob, data).await;
+    }
+
     /// Two engines on loopback, NAT-T on: alice shares a file, bob wants it from alice
     /// as a firewalled Kad source (stand-in ID 7, expected by user hash).
     async fn natt_pair(name: &str) -> (std::path::PathBuf, Engine, Engine, Vec<u8>) {
@@ -3402,6 +3591,7 @@ mod tests {
                 user_hash: Some(alice.user_hash),
                 crypt: 0b011,
                 ipv6: None,
+                server: None,
             },
             None
         ));

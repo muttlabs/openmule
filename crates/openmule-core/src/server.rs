@@ -65,9 +65,9 @@ pub async fn run(e: Engine, mut rx: mpsc::UnboundedReceiver<Cmd>) {
         let mut connected = false;
         for addr in candidates {
             match login(&e, addr).await {
-                Ok((rd, wr, id, flags)) => {
+                Ok((rd, wr, id, flags, extended)) => {
                     connected = true;
-                    exit = session(&e, &mut rx, rd, wr, addr, id, flags).await;
+                    exit = session(&e, &mut rx, rd, wr, addr, id, flags, extended).await;
                     {
                         let mut st = e.state();
                         st.ipv6.server_probes = false;
@@ -140,7 +140,7 @@ fn candidates(e: &Engine, want: Option<SocketAddrV4>) -> Vec<SocketAddrV4> {
 async fn login(
     e: &Engine,
     addr: SocketAddrV4,
-) -> std::io::Result<(ConnReader, ConnWriter, u32, u32)> {
+) -> std::io::Result<(ConnReader, ConnWriter, u32, u32, bool)> {
     // Servers that announced an obfuscation port (status ping) get the
     // DH handshake first; any failure falls back to the plain port.
     let obf_port = e
@@ -188,7 +188,11 @@ async fn login(
             .await
             .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "no login answer"))??;
         match ServerMsg::decode(&p) {
-            Ok(ServerMsg::IdChange { id, flags }) => return Ok((rd, wr, id, flags)),
+            Ok(ServerMsg::IdChange {
+                id,
+                flags,
+                extended,
+            }) => return Ok((rd, wr, id, flags, extended)),
             Ok(ServerMsg::Reject) => return Err(std::io::Error::other("login rejected")),
             Ok(m) => handle_misc(e, addr, m),
             Err(_) => {}
@@ -260,6 +264,7 @@ fn handle_misc(e: &Engine, addr: SocketAddrV4, m: ServerMsg) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn session(
     e: &Engine,
     rx: &mut mpsc::UnboundedReceiver<Cmd>,
@@ -268,12 +273,18 @@ async fn session(
     addr: SocketAddrV4,
     id: u32,
     flags: u32,
+    extended: bool,
 ) -> Exit {
     let high = !msg::is_low_id(id);
     let name = {
         let mut st = e.state();
         st.server_connecting = false;
+        st.natcb.reset();
         let info = st.servers.iter_mut().find(|s| s.addr() == addr);
+        let udp_flags = info
+            .as_ref()
+            .map_or(0, |s| s.entry.number(st::UDPFLAGS) as u32);
+        let (nat_callback, wake) = crate::natcb::session_flags(flags, extended, udp_flags);
         let name = info
             .as_ref()
             .and_then(|s| s.entry.name())
@@ -281,6 +292,10 @@ async fn session(
             .to_owned();
         if let Some(s) = info {
             s.failures = 0;
+            // The NAT callback needs the server's UDP key: ask its status soon.
+            if nat_callback && s.entry.number(st::UDPKEY) == 0 {
+                s.last_ping = None;
+            }
         }
         st.server = Some(ConnectedServer {
             address: addr.to_string(),
@@ -290,6 +305,8 @@ async fn session(
             flags,
             users: 0,
             files: 0,
+            nat_callback,
+            wake,
         });
         // New server, new chance to find sources.
         for d in st.downloads.values_mut() {
@@ -335,9 +352,12 @@ async fn session(
     let mut opted = false;
     // NAT-T: the server learns our UDP endpoint from a keepalive sent from the client UDP
     // socket to its TCP port + 4, while we are LowID.
-    let natt = !high && flags & srvflag::LOWID_HOLEPUNCH != 0 && e.natt.get().is_some();
+    // On a wake server it goes server-way to the obfuscation UDP port once the key is known.
+    let natt = !high
+        && e.natt.get().is_some()
+        && (flags & srvflag::LOWID_HOLEPUNCH != 0
+            || e.state().server.as_ref().is_some_and(|s| s.wake));
     let mut keepalive = tokio::time::interval(Duration::from_secs(60));
-    let keepalive_to = std::net::SocketAddr::from((*addr.ip(), addr.port().wrapping_add(4)));
     if v6_updates && ok {
         ok = send_ipv6(e, &mut wr, mode, &mut v6_sent, &mut v6_sources)
             .await
@@ -387,7 +407,11 @@ async fn session(
                             e.callback_failed(low, reason, addr);
                         }
                     }
-                    Ok(ServerMsg::HolePunchInfo(h)) => crate::natt::on_info(e, h),
+                    Ok(ServerMsg::HolePunchInfo(h)) => {
+                        crate::natcb::woken(e, h.peer_id);
+                        crate::natt::on_info(e, h);
+                    }
+                    Ok(ServerMsg::NatCallback(f)) => crate::natcb::on_forward(e, f, false),
                     Ok(ServerMsg::HolePunchFail { target, reason }) => {
                         tracing::debug!("server cannot punch to {target} (reason {reason})");
                         e.state().punches.remove(&target);
@@ -402,10 +426,7 @@ async fn session(
                     Err(err) => tracing::debug!("bad server packet {:#x}: {err}", p.opcode),
                 }
             }
-            _ = keepalive.tick(), if natt => {
-                let bytes = msg::natt_keepalive(&e.user_hash).encode_udp();
-                let _ = e.kad_tx.send(crate::kad::Cmd::SendUdp(keepalive_to, bytes));
-            }
+            _ = keepalive.tick(), if natt => crate::natcb::keepalive(e),
             c = rx.recv() => {
                 let Some(c) = c else { return Exit::Shutdown };
                 let large = flags & srvflag::LARGEFILES != 0;
@@ -441,7 +462,11 @@ async fn session(
                     }
                     Cmd::Callback(low) => wr.send(&msg::callback_request(low)).await,
                     Cmd::Ipv6Callback(low) => wr.send(&msg::ipv6_callback_request(low)).await,
-                    Cmd::HolePunch(low) => wr.send(&msg::holepunch_request(low, e.udp_port)).await,
+                    Cmd::HolePunch(low) => {
+                        // One 0x9F with each 0x60: the server hands out a fresh endpoint.
+                        crate::natcb::keepalive(e);
+                        wr.send(&msg::holepunch_request(low, e.udp_port)).await
+                    }
                     Cmd::Ipv6Changed if v6_updates => {
                         let r = send_ipv6(e, &mut wr, mode, &mut v6_sent, &mut v6_sources).await;
                         // Withdrawing the address withdraws the opt-in too.

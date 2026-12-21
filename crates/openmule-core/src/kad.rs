@@ -515,6 +515,10 @@ impl Node {
         if self.e.state().ip_filter.lookup(*from.ip()).is_some() {
             return;
         }
+        // NAT callback forwards from servers come server-way obfuscated.
+        if crate::natcb::receive(&self.e, data, from) {
+            return;
+        }
         // eD2K client datagrams (reasks) share this socket, plain or obfuscated.
         if self.receive_ed2k(data, from.into()).await {
             return;
@@ -1056,6 +1060,7 @@ impl Node {
                             user_hash: Some(id.to_md4()),
                             crypt: kp::tag_u64(&tags, kt::ENCRYPTION).unwrap_or(0) as u8 & 0x07,
                             ipv6: Some(v6),
+                            server: None,
                         };
                         n += usize::from(self.e.add_source(&file, &src, None));
                     }
@@ -1076,6 +1081,7 @@ impl Node {
                             user_hash: Some(user),
                             crypt: kp::tag_u64(&tags, kt::ENCRYPTION).unwrap_or(0) as u8 & 0x07,
                             ipv6: None,
+                            server: None,
                         };
                         let natt = kp::tag_u64(&tags, kt::ENCRYPTION).unwrap_or(0) & 0xC0 != 0
                             && uport != 0;
@@ -1109,6 +1115,7 @@ impl Node {
                             user_hash: Some(user),
                             crypt: kp::tag_u64(&tags, kt::ENCRYPTION).unwrap_or(0) as u8 & 0x07,
                             ipv6: None,
+                            server: None,
                         };
                         let fresh = self.e.add_source(&file, &src, None);
                         // NAT-T capable (0x80 uTP, 0x40 QUIC): met at its Kad endpoint.
@@ -1136,6 +1143,7 @@ impl Node {
                             user_hash: Some(id.to_md4()),
                             crypt: kp::tag_u64(&tags, kt::ENCRYPTION).unwrap_or(0) as u8 & 0x07,
                             ipv6: None,
+                            server: None,
                         };
                         if !self.e.add_source(&file, &src, None) {
                             continue;

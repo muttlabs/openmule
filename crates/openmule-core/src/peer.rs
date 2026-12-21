@@ -728,7 +728,9 @@ impl Session {
                 let mut r = Reader::new(&p.payload);
                 r.skip(3).map_err(invalid)?;
                 let hash = Md4Hash(r.array().map_err(invalid)?);
-                let list: Vec<(u32, u16, Md4Hash)> = {
+                // A peer that declares NAT-T reaches LowIDs through their server.
+                let lowids = self.peer.declares_natt();
+                let list: Vec<_> = {
                     let st = self.e.state();
                     st.downloads
                         .get(&hash)
@@ -736,7 +738,9 @@ impl Session {
                             d.sources
                                 .values()
                                 .filter(|s| {
-                                    !msg::is_low_id(s.client_id) && s.client_id != self.src_id
+                                    let low = msg::is_low_id(s.client_id);
+                                    (!low || (lowids && s.server.is_some() && s.ipv6.is_none()))
+                                        && s.client_id != self.src_id
                                 })
                                 .filter(|s| {
                                     matches!(
@@ -745,7 +749,10 @@ impl Session {
                                     )
                                 })
                                 .take(50)
-                                .map(|s| (s.client_id, s.port, s.user_hash.unwrap_or_default()))
+                                .map(|s| {
+                                    let server = s.server.filter(|_| msg::is_low_id(s.client_id));
+                                    (s.client_id, s.port, s.user_hash.unwrap_or_default(), server)
+                                })
                                 .collect()
                         })
                         .unwrap_or_default()
