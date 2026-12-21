@@ -298,6 +298,60 @@ pub fn decrypt_ed2k_udp(dgram: &[u8], own: &Md4Hash, sender_ip: IpAddr) -> Optio
     body.get(5 + pad..).map(<[u8]>::to_vec)
 }
 
+/// Server-way UDP obfuscation (`EncryptSendServer`): keyed by the server's UDP key for
+/// our address, `0x6B` toward the server, `0xA5` from it.
+const MAGIC_UDP_SYNC_SERVER: u32 = 0x13EF_24D5;
+const MAGIC_UDP_CLIENTSERVER: u8 = 0x6B;
+const MAGIC_UDP_SERVERCLIENT: u8 = 0xA5;
+
+fn server_udp_rc4(key: u32, magic: u8, random: u16) -> Rc4 {
+    let mut d = [0u8; 7];
+    d[..4].copy_from_slice(&key.to_le_bytes());
+    d[4] = magic;
+    d[5..].copy_from_slice(&random.to_le_bytes());
+    Rc4::new_no_discard(&Md5::digest(d))
+}
+
+/// Obfuscates a server UDP packet (`E3 op payload`) the server way; `to_server` picks the
+/// direction (a client sends `true`).
+pub fn encrypt_server_udp(packet: &[u8], key: u32, random: u16, to_server: bool) -> Vec<u8> {
+    let magic = if to_server {
+        MAGIC_UDP_CLIENTSERVER
+    } else {
+        MAGIC_UDP_SERVERCLIENT
+    };
+    let mut out = Vec::with_capacity(packet.len() + 8);
+    out.push(0x01); // any marker but 0xE3
+    out.extend_from_slice(&random.to_le_bytes());
+    out.extend_from_slice(&MAGIC_UDP_SYNC_SERVER.to_le_bytes());
+    out.push(0); // no padding
+    out.extend_from_slice(packet);
+    server_udp_rc4(key, magic, random).apply(&mut out[3..]);
+    out
+}
+
+/// De-obfuscates a server-way datagram; `from_server` is the direction it travelled.
+pub fn decrypt_server_udp(dgram: &[u8], key: u32, from_server: bool) -> Option<Vec<u8>> {
+    if dgram.len() < 3 + 4 + 1 + 2 || dgram[0] == 0xE3 || key == 0 {
+        return None;
+    }
+    let magic = if from_server {
+        MAGIC_UDP_SERVERCLIENT
+    } else {
+        MAGIC_UDP_CLIENTSERVER
+    };
+    let random = u16::from_le_bytes([dgram[1], dgram[2]]);
+    let mut body = dgram[3..].to_vec();
+    server_udp_rc4(key, magic, random).apply(&mut body);
+    if u32::from_le_bytes(body[..4].try_into().expect("4 bytes")) != MAGIC_UDP_SYNC_SERVER {
+        return None;
+    }
+    let pad = (body[4] & 0x0F) as usize;
+    body.get(5 + pad..)
+        .filter(|b| !b.is_empty())
+        .map(<[u8]>::to_vec)
+}
+
 /// eMule's per-IP verify key (`CPrefs::GetUDPVerifyKey`): derived from a
 /// private random secret so it can be checked without storing state.
 pub fn udp_verify_key(secret: u32, ip_host_order: u32) -> u32 {
@@ -310,6 +364,18 @@ pub fn udp_verify_key(secret: u32, ip_host_order: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn server_udp_roundtrip() {
+        let pkt = [0xE3, 0xA6, 1, 2, 3, 4, 5, 6, 7, 8];
+        let enc = encrypt_server_udp(&pkt, 0xDEAD_BEEF, 4321, true);
+        assert_ne!(enc[0], 0xE3);
+        assert_eq!(decrypt_server_udp(&enc, 0xDEAD_BEEF, false).unwrap(), pkt);
+        assert!(decrypt_server_udp(&enc, 0xDEAD_BEEF, true).is_none());
+        assert!(decrypt_server_udp(&enc, 1, false).is_none());
+        let back = encrypt_server_udp(&pkt, 7, 9, false);
+        assert_eq!(decrypt_server_udp(&back, 7, true).unwrap(), pkt);
+    }
 
     #[test]
     fn ed2k_udp_roundtrip() {

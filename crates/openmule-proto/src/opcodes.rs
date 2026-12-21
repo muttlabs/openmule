@@ -48,6 +48,8 @@ pub mod server {
     pub const LOWID_HOLEPUNCH_INFO: u8 = 0x61;
     /// NAT-T: the server cannot punch (`<target id 4><reason 1>`).
     pub const LOWID_HOLEPUNCH_FAIL: u8 = 0x62;
+    /// NAT callback (eserver, ed2k-server): a LowID asks to be called; also a wake.
+    pub const NAT_CALLBACKREQUESTED: u8 = 0x37;
 }
 
 /// Client <-> server (UDP, protocol 0xE3).
@@ -66,6 +68,10 @@ pub mod server_udp {
     pub const SERVER_DESC_RES: u8 = 0xA3;
     /// NAT-T: tells a hole-punching server our UDP endpoint (`<user hash 16>`).
     pub const NATT_KEEPALIVE: u8 = 0x9F;
+    /// NAT callback: asks a server to forward our endpoint to a LowID (`<target 4><us 4>`).
+    pub const NAT_CALLBACKREQUEST: u8 = 0xA6;
+    /// NAT callback: a server forwards a LowID's endpoint to us over UDP.
+    pub const NAT_CALLBACKREQUESTED_UDP: u8 = 0xA7;
 }
 
 /// Client <-> client (TCP, protocol 0xE3).

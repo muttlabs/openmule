@@ -3,7 +3,7 @@
 //! Layouts follow eMule's `ServerSocket.cpp`, `BaseClient.cpp`,
 //! `DownloadClient.cpp`, `UploadClient.cpp` and `ListenSocket.cpp`.
 
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddrV4};
 
 use crate::io::{Reader, Writer};
 use crate::opcodes::{client, emule, ft, proto, server, server_udp};
@@ -38,6 +38,10 @@ pub mod srvcap {
     pub const UNICODE: u32 = 0x0010;
     pub const LARGEFILES: u32 = 0x0100;
     pub const SUPPORTCRYPT: u32 = 0x0200;
+    /// NAT callback (`OP_NAT_CALLBACKREQUEST`): we take forwarded LowID endpoints.
+    pub const NAT_CALLBACK: u32 = 0x1000;
+    /// ed2k-server hole-punch extension: wake us, and we answer with a fresh keepalive.
+    pub const WAKE_KEEPALIVE: u32 = 0x0010_0000;
 }
 
 /// Server TCP flags received in `IDCHANGE` (`SRV_TCPFLG_*`).
@@ -55,6 +59,10 @@ pub mod srvflag {
     pub const IPV6_PROBE: u32 = 0x0040_0000;
     /// Coordinates hole punches between two LowIDs (`OP_LOWID_HOLEPUNCH_*`).
     pub const LOWID_HOLEPUNCH: u32 = 0x0002_0000;
+    /// Relays NAT callbacks (proved only by a 24-byte `IDCHANGE` answering our opt-in).
+    pub const NAT_CALLBACK: u32 = 0x1000;
+    /// Wakes a hole-punch target and waits for its fresh keepalive (ed2k-server 0.9.85).
+    pub const PUNCH_WAKE: u32 = 0x0010_0000;
 }
 
 /// Server UDP flags from `OP_GLOBSERVSTATRES` (`SRV_UDPFLG_*`).
@@ -65,6 +73,9 @@ pub mod udpflag {
     pub const LARGEFILES: u32 = 0x0100;
     pub const UDPOBFUSCATION: u32 = 0x0200;
     pub const TCPOBFUSCATION: u32 = 0x0400;
+    /// Takes NAT callbacks from clients logged in elsewhere (ed2k-server 0.9.86); also
+    /// the wake keepalive.
+    pub const FOREIGN_NAT_CALLBACK: u32 = 0x0010_0000;
 }
 
 /// eD2K protocol version sent in hellos and logins.
@@ -183,6 +194,8 @@ pub struct HelloInfo {
     pub ipv6: Option<Ipv6Addr>,
     /// We are firewalled and take QUIC NAT-T streams.
     pub natt: bool,
+    /// We take NAT callbacks and wakes from servers (login opt-in).
+    pub nat_callback: bool,
 }
 
 impl HelloInfo {
@@ -261,6 +274,8 @@ pub struct PeerHello {
     pub ipv6: Option<Ipv6Addr>,
     /// The eMule mod the peer runs, if it says.
     pub mod_name: String,
+    /// `CT_MOD_MISCOPTIONS`: `0x02` uTP and `0x10` QUIC NAT-T.
+    pub mod_misc: u32,
 }
 
 impl PeerHello {
@@ -295,7 +310,12 @@ impl PeerHello {
             mod_name: tag_str(&tags, ct::MOD_VERSION)
                 .unwrap_or_default()
                 .to_owned(),
+            mod_misc: tag_u64(&tags, ct::MOD_MISCOPTIONS).unwrap_or(0) as u32,
         })
+    }
+    /// The peer serves NAT-T streams (uTP or QUIC).
+    pub fn declares_natt(&self) -> bool {
+        self.mod_misc & 0x12 != 0
     }
     pub fn supports_large_files(&self) -> bool {
         self.misc2 >> 4 & 1 == 1
@@ -359,7 +379,12 @@ pub fn login_request(h: &HelloInfo) -> Packet {
                     | srvcap::NEWTAGS
                     | srvcap::LARGEFILES
                     | srvcap::UNICODE
-                    | srvcap::SUPPORTCRYPT,
+                    | srvcap::SUPPORTCRYPT
+                    | if h.nat_callback {
+                        srvcap::NAT_CALLBACK | srvcap::WAKE_KEEPALIVE
+                    } else {
+                        0
+                    },
             ),
         ),
         Tag::id(
@@ -556,6 +581,8 @@ pub struct SourceAddr {
     pub crypt: u8,
     /// A global IPv6 to dial instead (with `client_id` = [`IPV6_SENTINEL`] when that is all).
     pub ipv6: Option<Ipv6Addr>,
+    /// The server a LowID is logged in to, as source exchange names it.
+    pub server: Option<SocketAddrV4>,
 }
 
 impl SourceAddr {
@@ -566,6 +593,7 @@ impl SourceAddr {
             user_hash: None,
             crypt: 0,
             ipv6: None,
+            server: None,
         }
     }
 }
@@ -577,6 +605,8 @@ pub enum ServerMsg {
     IdChange {
         id: u32,
         flags: u32,
+        /// The 24-byte form with "your port": the server took our NAT callback opt-in.
+        extended: bool,
     },
     Status {
         users: u32,
@@ -619,8 +649,66 @@ pub enum ServerMsg {
         target: u32,
         reason: u8,
     },
+    /// `OP_NAT_CALLBACKREQUESTED`: a LowID's endpoint to dial, or a wake.
+    NatCallback(NatForward),
     Reject,
     Unknown(u8),
+}
+
+/// A forwarded NAT callback (`0x37` over TCP, `0xA7` over UDP): `<ip 4><udp port 2>
+/// <requester id 4>[<crypt 1><user hash 16>]`. Requester ID 0 comes from a client on
+/// another server (or asks for no reverse callback).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NatForward {
+    pub ip: Ipv4Addr,
+    pub udp_port: u16,
+    pub requester: u32,
+    pub crypt: Option<(u8, Md4Hash)>,
+}
+
+impl NatForward {
+    pub fn decode(b: &[u8]) -> Option<Self> {
+        let mut r = Reader::new(b);
+        let ip = Ipv4Addr::from(r.array::<4>().ok()?);
+        let udp_port = r.u16().ok()?;
+        let requester = r.u32().ok()?;
+        let crypt = match (r.u8(), r.array::<16>()) {
+            (Ok(c), Ok(h)) => Some((c, Md4Hash(h))),
+            _ => None,
+        };
+        Some(Self {
+            ip,
+            udp_port,
+            requester,
+            crypt,
+        })
+    }
+}
+
+/// `OP_NAT_CALLBACKREQUEST` to our own server: `<target 4><us 4>`.
+pub fn nat_callback_request(target: u32, us: u32) -> Packet {
+    let mut w = Writer::new();
+    w.u32(target).u32(us);
+    Packet::new(
+        proto::EDONKEY,
+        server_udp::NAT_CALLBACKREQUEST,
+        w.into_inner(),
+    )
+}
+
+/// `OP_NAT_CALLBACKREQUEST` to the source's own server (ed2k-server 0.9.86):
+/// `<target 4><0 4><crypt 1>[<our hash 16>]`.
+pub fn foreign_callback_request(target: u32, crypt: u8, us: Option<&Md4Hash>) -> Packet {
+    let mut w = Writer::new();
+    w.u32(target).u32(0).u8(crypt);
+    if let Some(h) = us {
+        w.bytes(&h.0);
+    }
+    Packet::new(
+        proto::EDONKEY,
+        server_udp::NAT_CALLBACKREQUEST,
+        w.into_inner(),
+    )
 }
 
 /// `OP_LOWID_HOLEPUNCH_INFO`, as ed2k-server sends it.
@@ -652,7 +740,12 @@ impl ServerMsg {
             server::IDCHANGE => {
                 let id = r.u32()?;
                 let flags = if r.remaining() >= 4 { r.u32()? } else { 0 };
-                ServerMsg::IdChange { id, flags }
+                let extended = p.payload.len() >= 24;
+                ServerMsg::IdChange {
+                    id,
+                    flags,
+                    extended,
+                }
             }
             server::SERVERSTATUS => ServerMsg::Status {
                 users: r.u32()?,
@@ -747,6 +840,10 @@ impl ServerMsg {
             server::LOWID_HOLEPUNCH_FAIL => ServerMsg::HolePunchFail {
                 target: r.u32()?,
                 reason: r.u8()?,
+            },
+            server::NAT_CALLBACKREQUESTED => match NatForward::decode(&p.payload) {
+                Some(f) => ServerMsg::NatCallback(f),
+                None => ServerMsg::Unknown(server::NAT_CALLBACKREQUESTED),
             },
             server::REJECT => ServerMsg::Reject,
             op => ServerMsg::Unknown(op),
@@ -1086,11 +1183,21 @@ pub fn filename_answer(hash: &Md4Hash, name: &str) -> Packet {
 }
 
 /// `OP_ANSWERSOURCES2` entries (SX2 version 4): ID, port, server IP/port, user hash, crypt.
-pub fn answer_sources2(hash: &Md4Hash, sources: &[(u32, u16, Md4Hash)]) -> Packet {
+/// `OP_ANSWERSOURCES2` version 4; a LowID carries its server (zero for a HighID).
+pub fn answer_sources2(
+    hash: &Md4Hash,
+    sources: &[(u32, u16, Md4Hash, Option<SocketAddrV4>)],
+) -> Packet {
     let mut w = Writer::new();
     w.u8(4).bytes(&hash.0).u16(sources.len() as u16);
-    for (id, port, user) in sources {
-        w.u32(*id).u16(*port).u32(0).u16(0).bytes(&user.0).u8(0);
+    for (id, port, user, server) in sources {
+        let (sip, sport) = server.map_or((0, 0), |a| (ip_to_id(*a.ip()), a.port()));
+        w.u32(*id)
+            .u16(*port)
+            .u32(sip)
+            .u16(sport)
+            .bytes(&user.0)
+            .u8(0);
     }
     Packet::new(proto::EMULE, emule::ANSWERSOURCES2, w.into_inner())
 }
@@ -1104,7 +1211,10 @@ pub fn decode_answer_sources2(payload: &[u8]) -> Result<(Md4Hash, Vec<SourceAddr
     let mut out = Vec::new();
     for _ in 0..n {
         let mut s = SourceAddr::new(r.u32()?, r.u16()?);
-        r.skip(6)?; // server ip + port
+        let server = SocketAddrV4::new(id_to_ip(r.u32()?), r.u16()?);
+        if is_low_id(s.client_id) && !server.ip().is_unspecified() && server.port() != 0 {
+            s.server = Some(server);
+        }
         if ver >= 2 {
             s.user_hash = Some(Md4Hash(r.array()?));
         }
@@ -1166,6 +1276,7 @@ mod tests {
             crypt_required: false,
             ipv6: Some("2a01:4f8::1".parse().unwrap()),
             natt: false,
+            nat_callback: false,
         }
     }
 
@@ -1396,10 +1507,56 @@ mod tests {
     }
 
     #[test]
+    fn nat_callback_messages() {
+        let h = Md4Hash::digest(b"h");
+        let mut b = vec![1, 2, 3, 4, 0x60, 0x12, 7, 0, 0, 0];
+        let f = NatForward::decode(&b).unwrap();
+        assert_eq!(
+            (f.ip, f.udp_port, f.requester, f.crypt),
+            ([1, 2, 3, 4].into(), 0x1260, 7, None)
+        );
+        b.push(3);
+        b.extend_from_slice(&h.0);
+        assert_eq!(NatForward::decode(&b).unwrap().crypt, Some((3, h)));
+        assert!(NatForward::decode(&b[..9]).is_none());
+        let p = nat_callback_request(9, 11);
+        assert_eq!(
+            (p.opcode, p.payload.as_slice()),
+            (0xA6, &[9, 0, 0, 0, 11, 0, 0, 0][..])
+        );
+        assert_eq!(foreign_callback_request(9, 1, Some(&h)).payload.len(), 25);
+        // Only the 24-byte IDCHANGE takes the opt-in.
+        let short = Packet::new(
+            proto::EDONKEY,
+            server::IDCHANGE,
+            [5, 0, 0, 0, 0, 0x10, 0, 0].to_vec(),
+        );
+        let long = Packet::new(proto::EDONKEY, server::IDCHANGE, [0; 24].to_vec());
+        assert!(matches!(
+            ServerMsg::decode(&short),
+            Ok(ServerMsg::IdChange {
+                flags: 0x1000,
+                extended: false,
+                ..
+            })
+        ));
+        assert!(matches!(
+            ServerMsg::decode(&long),
+            Ok(ServerMsg::IdChange { extended: true, .. })
+        ));
+    }
+
+    #[test]
     fn sx2_roundtrip() {
         let h = Md4Hash::digest(b"s");
-        let p = answer_sources2(&h, &[(0x0403_0201, 4662, Md4Hash::digest(b"u"))]);
+        let srv = SocketAddrV4::new(Ipv4Addr::new(9, 8, 7, 6), 4661);
+        let u = Md4Hash::digest(b"u");
+        let p = answer_sources2(
+            &h,
+            &[(0x0403_0201, 4662, u, None), (77, 4663, u, Some(srv))],
+        );
         let (hh, s) = decode_answer_sources2(&p.payload).unwrap();
-        assert_eq!((hh, s[0].port), (h, 4662));
+        assert_eq!((hh, s[0].port, s[0].server), (h, 4662, None));
+        assert_eq!((s[1].client_id, s[1].server), (77, Some(srv)));
     }
 }
