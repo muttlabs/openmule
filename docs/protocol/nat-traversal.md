@@ -9,8 +9,10 @@
 | Direct UDP callback (`OP_DIRECTCALLBACKREQ`) | eMule 0.50 | done |
 | IPv6 peers, IPv6 server callback | aMule 3.2, eMuleAI, emule-qt, ed2k-server | done |
 | LowID hole punch through the server (`0x60`–`0x62`, `OP_NATT_KEEPALIVE`) | ed2k-server 0.9.84 | done |
-| NAT-T over QUIC (`0xB2` frames, `EAQC`, `EAQN1`) | eMuleAI; aMule's `docs/NAT_T_Protocol.md` | done for the server hole punch |
-| NAT-T over uTP, Kad buddy rendezvous, direct type 6 path, port sweep | eMuleAI, aMule | not yet |
+| NAT-T over QUIC (`0xB2` frames, `EAQC`, `EAQN1`) | eMuleAI; aMule's `docs/NAT_T_Protocol.md` | done |
+| NAT-T over uTP (BEP 29 in `0xB2 00` frames) | eMuleAI, aMule | done |
+| Kad buddy rendezvous (`OP_REASKCALLBACKUDP` with `OP_RENDEZVOUS`) | eMuleAI, aMule | done |
+| Endpoint hints, direct type 6 rendezvous, port sweep, IPv6 NAT-T | eMuleAI, aMule | not yet |
 
 ## NAT-T as openmule speaks it
 
@@ -20,8 +22,9 @@ emule-qt.
 - **Announcing.** The login's `CT_EMULE_UDPPORTS` names our UDP port. While we are LowID on
   a server that sets `0x20000` in `OP_IDCHANGE`, we send `OP_NATT_KEEPALIVE` (`E3 9F` and
   our user hash) from the client UDP socket to the server's TCP port + 4 every 60 s. The
-  hello carries `CT_MOD_MISCOPTIONS` (`0xAA`) bit `0x10` and a mod name while we are
-  firewalled.
+  hello carries `CT_MOD_MISCOPTIONS` (`0xAA`) bits `0x02` (uTP) and `0x10` (QUIC) and a
+  mod name while we are firewalled. Firewalled on Kad, our source records' `TAG_ENCRYPTION`
+  and our `KADEMLIA_FINDBUDDY_REQ` connect options add `0x80` (uTP) and `0x40` (QUIC).
 - **Asking.** For a LowID source on our server, `OP_LOWID_HOLEPUNCH_REQUEST`
   (`<target id 4><udp port 2>`), at most 8 in flight, each for 30 s. `OP_LOWID_HOLEPUNCH_FAIL`
   releases one.
@@ -36,5 +39,20 @@ emule-qt.
   minutes, after a Retry. Each side opens a stream, writes its `EAQN1` proof (37 bytes: the
   magic, its hash, the hash it expects) and then plain eD2K packets, and reads the first
   stream the peer opens. A `CAPS` from an announced peer gets a `CAPS_ACK` naming QUIC.
-- **The session** is an ordinary client session; the hello's LowID matches it to the
-  source.
+- **Kad buddy rendezvous.** Firewalled on Kad ourselves, for a buddy source (type 3 or 5)
+  whose `TAG_ENCRYPTION` names a NAT-T transport we send its buddy, plainly,
+  `OP_REASKCALLBACKUDP`: `<buddy id 16><16 zero bytes><A0><our hash 16><options 1><file
+  16><our ip 4><udp port 2><hint 1>`, punch the source's Kad endpoint, and dial where its
+  punch comes from (its Kad endpoint after 3 s). As a buddy we relay such a request to the
+  node we serve as `OP_REASKCALLBACKTCP`: `<requester ip 4><udp port 2>` and the request
+  after the buddy id. Served by a buddy, we take a relayed request with a NAT-T transport,
+  expect the requester and punch toward it. At most 8 rendezvous start per pass.
+- **Choosing the transport.** The dialler sends up to three `CAPS`, 500 ms apart, and waits
+  1.5 s. An answer naming QUIC and uTP gets QUIC, then uTP; QUIC alone gets QUIC; anything
+  else, or no answer, gets uTP first.
+- **uTP.** BEP 29 packets in `B2 00` frames, obfuscated like the QUIC ones. A SYN is taken
+  only from an IP a rendezvous named. The stream carries plain eD2K packets (the datagrams
+  are already obfuscated); the acceptor also takes the RC4 stream handshake. Payloads are
+  at most 1180 bytes; congestion control is AIMD without selective acks.
+- **The session** is an ordinary client session; the hello's LowID or user hash matches it
+  to the source.

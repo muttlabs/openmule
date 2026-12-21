@@ -48,7 +48,8 @@ telemetry.
   banned.
 - **Gets a High ID for you.** Opens its ports on the router with UPnP, PCP or NAT-PMP, and
   explains in plain words what to do when that is not possible. Stuck with a Low ID, it
-  still reaches other Low IDs over QUIC when the server coordinates a hole punch.
+  still reaches other Low IDs over QUIC or uTP, through a server that coordinates a hole
+  punch or through the other side's Kad buddy.
 - **Move over in one step.** Imports credits, servers, already hashed files, shared folders
   and unfinished downloads from eMule or aMule.
 - **Runs where you need it.** Desktop app with a tray icon and `ed2k://` link handling, a

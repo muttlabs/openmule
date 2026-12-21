@@ -29,7 +29,7 @@ Classification used for openmule scope:
 | Direct UDP callback | ✔ | ✔ | Important | Kad UDP firewall check, source type 6, OP_DIRECTCALLBACKREQ both ways |
 | Proxy support (SOCKS4/4a/5, HTTP) | ✔ | ✔ | Popular | SOCKS5 and HTTP CONNECT (with login) for all outgoing TCP; UDP stays direct |
 | Bind to interface / address (VPN users) | ✔ | ✔ | Important | |
-| IPv6, server-coordinated NAT traversal, uTP, QUIC | – | groundwork | Popular (future) | track aMule |
+| IPv6, NAT traversal between Low IDs (uTP, QUIC) | – | ✔ | Popular | server hole punch and Kad buddy rendezvous, as aMule speaks them |
 | PeerCache | old | – | Legacy | service dead |
 | Kad1, old edonkey part formats, MLDonkey quirks | old | – | Legacy | |
 | IRC client | ✔ | – | Legacy | out of scope |

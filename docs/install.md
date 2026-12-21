@@ -137,12 +137,12 @@ still download, but from fewer sources and more slowly.
   computer running openmule (the **Network** page shows the ports in use).
 - Allow openmule through any firewall on the computer itself.
 
-When you are stuck with a Low ID, openmule can still download from other Low ID users on a
-server that coordinates hole punches (ed2k-server 0.9.84 and later): the server tells both
-sides where the other is, both open their NAT toward each other over UDP, and the transfer
-runs over QUIC through the UDP port, compatible with aMule, eMuleAI and emule-qt. It needs
-Kad on (Kad's UDP socket carries it) and works through most home routers, but not through
-NATs that pick a new port for every destination.
+When you are stuck with a Low ID, openmule can still download from other Low ID users. A
+server that coordinates hole punches (ed2k-server 0.9.84 and later), or the other user's
+Kad buddy, tells both sides where the other is; both open their NAT toward each other over
+UDP, and the transfer runs over QUIC or uTP through the UDP port, compatible with aMule,
+eMuleAI and emule-qt. It needs Kad on (Kad's UDP socket carries it) and works through most
+home routers, but not through NATs that pick a new port for every destination.
 
 ## Remote access
 
@@ -186,7 +186,7 @@ Settings are stored in `openmule.toml` in the data folder and can be changed in
 | `check_updates` | `true` | look for a new release once a day |
 | `random_ports` | `false` | pick new random TCP and UDP ports at every start; Settings and the **Network** page show the ports in use |
 | `countries` | `true` | show each peer's country; downloads [DB-IP](https://db-ip.com)'s free country list (CC BY 4.0, about 4.5 MB) once a month from download.db-ip.com |
-| `nat_traversal` | `true` | while you have a Low ID, reach other Low IDs over QUIC when the server helps (see [Getting a High ID](#getting-a-high-id)) |
+| `nat_traversal` | `true` | while you have a Low ID, reach other Low IDs over QUIC or uTP when a server or a Kad buddy helps (see [Getting a High ID](#getting-a-high-id)) |
 | `powershare_auto` | `true` | serve requesters of rare files first (see below) |
 | `chunk_selection` | `rarest` | which parts downloads fetch first: `rarest`, `spread` or `sequential` |
 | `protection`, `message_filter`, `download_validator` | `true` | anti-leecher rules, chat spam filter, asking before a file is downloaded again |
