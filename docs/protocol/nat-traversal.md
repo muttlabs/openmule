@@ -45,14 +45,16 @@ emule-qt.
   16><our ip 4><udp port 2><hint 1>`, punch the source's Kad endpoint, and dial where its
   punch comes from (its Kad endpoint after 3 s). As a buddy we relay such a request to the
   node we serve as `OP_REASKCALLBACKTCP`: `<requester ip 4><udp port 2>` and the request
-  after the buddy id. Served by a buddy, we take a relayed request with a NAT-T transport,
+  after the buddy id. We relay at most one request every 2 s per requester IP, from at most
+  30 IPs a minute. Served by a buddy, we take a relayed request with a NAT-T transport,
   expect the requester and punch toward it. At most 8 rendezvous start per pass.
 - **Choosing the transport.** The dialler sends up to three `CAPS`, 500 ms apart, and waits
   1.5 s. An answer naming QUIC and uTP gets QUIC, then uTP; QUIC alone gets QUIC; anything
   else, or no answer, gets uTP first.
 - **uTP.** BEP 29 packets in `B2 00` frames, obfuscated like the QUIC ones. A SYN is taken
   only from an IP a rendezvous named. The stream carries plain eD2K packets (the datagrams
-  are already obfuscated); the acceptor also takes the RC4 stream handshake. Payloads are
+  are already obfuscated); the acceptor also takes the RC4 stream handshake. When the peer's
+  packets start coming from another port of the same IP, the stream follows them there. Payloads are
   at most 1180 bytes; congestion control is AIMD without selective acks.
 - **The session** is an ordinary client session; the hello's LowID or user hash matches it
   to the source.

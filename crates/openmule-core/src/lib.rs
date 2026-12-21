@@ -454,6 +454,8 @@ pub struct State {
     pub buddy: Option<SocketAddrV4>,
     /// Direct UDP callback requests we followed, by requester IP (flood guard).
     pub direct_callbacks: HashMap<Ipv4Addr, Instant>,
+    /// Reasks we relayed to the node we serve as buddy, by requester IP (flood guard).
+    pub buddy_relays: HashMap<Ipv4Addr, Instant>,
     /// LowIDs we asked our server to hole-punch to (NAT-T), and when.
     pub punches: HashMap<u32, Instant>,
     /// Our public IPv4 as a hole-punching server saw our UDP.
@@ -879,6 +881,7 @@ impl Engine {
                 buddy_serving: None,
                 buddy: None,
                 direct_callbacks: HashMap::new(),
+                buddy_relays: HashMap::new(),
                 punches: HashMap::new(),
                 natt_ip: None,
                 banned: HashMap::new(),

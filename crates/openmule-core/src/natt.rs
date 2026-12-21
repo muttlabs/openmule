@@ -93,6 +93,12 @@ impl Table {
 
 type Accepted = (SocketAddr, DuplexStream);
 
+/// A uTP stream's inbox and where its packets go (moved when the peer's NAT remaps).
+struct UtpLink {
+    tx: mpsc::Sender<utp::Inbound>,
+    to: Arc<Mutex<SocketAddrV4>>,
+}
+
 /// The QUIC endpoint and uTP streams that ride on the client UDP socket.
 pub struct Natt {
     pub endpoint: quinn::Endpoint,
@@ -102,7 +108,7 @@ pub struct Natt {
     sock: Arc<UdpSocket>,
     own: Md4Hash,
     /// uTP streams by peer endpoint and the id their packets carry to us.
-    utp: Mutex<HashMap<(SocketAddr, u16), mpsc::Sender<utp::Inbound>>>,
+    utp: Mutex<HashMap<(SocketAddr, u16), UtpLink>>,
     utp_in: mpsc::Sender<Accepted>,
     utp_accept: Mutex<Option<mpsc::Receiver<Accepted>>>,
 }
@@ -191,31 +197,47 @@ impl Natt {
         let Some((h, at)) = utp::Header::parse(d) else {
             return;
         };
-        let key = (SocketAddr::V4(from), utp::local_id(&h));
+        let id = utp::local_id(&h);
+        let key = (SocketAddr::V4(from), id);
         let mut conns = self.utp.lock().expect("utp streams");
-        if let Some(tx) = conns.get(&key) {
-            if tx.try_send((h, d[at..].to_vec())).is_err() && tx.is_closed() {
+        let admitted = self.table().admitted(*from.ip(), ADMITTED).is_some();
+        // The peer's NAT showed another port than the one we met it at: follow it.
+        if !conns.contains_key(&key) && h.ty != utp::ST_SYN && admitted {
+            let moved = conns
+                .keys()
+                .find(|(a, i)| *i == id && a.ip() == IpAddr::V4(*from.ip()))
+                .copied();
+            if let Some(old) = moved.and_then(|k| conns.remove(&k)) {
+                tracing::debug!("NAT-T: uTP stream moved to {from}");
+                *old.to.lock().expect("utp peer") = from;
+                conns.insert(key, old);
+            }
+        }
+        if let Some(link) = conns.get(&key) {
+            if link.tx.try_send((h, d[at..].to_vec())).is_err() && link.tx.is_closed() {
                 conns.remove(&key);
             }
             return;
         }
-        if h.ty != utp::ST_SYN || self.table().admitted(*from.ip(), ADMITTED).is_none() {
+        if h.ty != utp::ST_SYN || !admitted {
             return;
         }
-        conns.retain(|_, tx| !tx.is_closed());
+        conns.retain(|_, l| !l.tx.is_closed());
         if conns.len() >= MAX_CONNECTIONS {
             return;
         }
         let (tx, rx) = mpsc::channel(512);
-        conns.insert(key, tx);
-        let stream = utp::accept(self.utp_out(from), h, rx);
+        let to = Arc::new(Mutex::new(from));
+        conns.insert(key, UtpLink { tx, to: to.clone() });
+        let stream = utp::accept(self.utp_out(to), h, rx);
         let _ = self.utp_in.try_send((from.into(), stream));
     }
 
     /// Sends uTP packets to `to`, framed and obfuscated like every NAT-T datagram.
-    fn utp_out(&self, to: SocketAddrV4) -> utp::Out {
+    fn utp_out(&self, to: Arc<Mutex<SocketAddrV4>>) -> utp::Out {
         let (sock, table) = (self.sock.clone(), self.table.clone());
         Arc::new(move |p: Vec<u8>| {
+            let to = *to.lock().expect("utp peer");
             let mut frame = Vec::with_capacity(p.len() + 2);
             frame.extend_from_slice(&[PROTO, UTP]);
             frame.extend_from_slice(&p);
@@ -233,11 +255,15 @@ impl Natt {
         self.table().keys.insert(to.into(), (peer, Instant::now()));
         let id = util::random_u32() as u16;
         let (tx, rx) = mpsc::channel(512);
-        self.utp
-            .lock()
-            .expect("utp streams")
-            .insert((to.into(), id), tx);
-        utp::connect(self.utp_out(to), id, rx).await
+        let dest = Arc::new(Mutex::new(to));
+        self.utp.lock().expect("utp streams").insert(
+            (to.into(), id),
+            UtpLink {
+                tx,
+                to: dest.clone(),
+            },
+        );
+        utp::connect(self.utp_out(dest), id, rx).await
     }
 
     /// Asks `to` which transports it serves: up to three CAPS, 500 ms apart, and 1.5 s
@@ -1056,6 +1082,23 @@ mod tests {
         s.read_exact(&mut echo).await.unwrap();
         assert_eq!(echo[..], data[..5]);
         assert!(server.await.unwrap() == data);
+        // B's NAT remaps: A's stream follows packets from the new port, and sends there.
+        a.expect(lo, hb);
+        let (old, id) = *a.utp.lock().unwrap().keys().next().unwrap();
+        let moved = SocketAddrV4::new(lo, old.port().wrapping_add(1).max(1));
+        let state = utp::Header {
+            ty: utp::ST_STATE,
+            conn_id: id,
+            ts: 0,
+            ts_diff: 0,
+            wnd: 0,
+            seq: 0,
+            ack: 0,
+        };
+        a.utp_receive(moved, &state.encode(&[]));
+        let conns = a.utp.lock().unwrap();
+        assert!(!conns.contains_key(&(old, id)));
+        assert_eq!(*conns[&(moved.into(), id)].to.lock().unwrap(), moved);
     }
 
     #[test]

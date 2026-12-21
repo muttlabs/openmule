@@ -129,12 +129,27 @@ pub fn on_packet(e: &Engine, from: SocketAddr, p: &Packet) -> Option<(Packet, Op
 
 /// Buddy side: a reask for the firewalled node we serve goes to it over TCP as
 /// `OP_REASKCALLBACKTCP`: `<requester ip 4><udp port 2>` and the request after the buddy id.
+/// At most one every 2 s per requester IP, and requests from 30 IPs a minute.
 fn relay_callback(e: &Engine, from: SocketAddrV4, payload: &[u8]) {
     if payload.len() < 32 {
         return;
     }
+    let now = Instant::now();
     let tx = {
-        let st = e.state();
+        let mut st = e.state();
+        if st.buddy_serving.is_none() {
+            return;
+        }
+        st.buddy_relays
+            .retain(|_, t| now.duration_since(*t) < Duration::from_secs(60));
+        let recent = st
+            .buddy_relays
+            .get(from.ip())
+            .is_some_and(|t| now.duration_since(*t) < Duration::from_secs(2));
+        if recent || (st.buddy_relays.len() >= 30 && !st.buddy_relays.contains_key(from.ip())) {
+            return;
+        }
+        st.buddy_relays.insert(*from.ip(), now);
         st.buddy_serving
             .and_then(|sid| st.sessions.get(&sid))
             .map(|s| s.tx.clone())
