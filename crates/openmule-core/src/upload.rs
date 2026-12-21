@@ -80,6 +80,7 @@ impl UploadQueue {
     }
 
     /// A client asks for an upload slot. `Ok` = slot granted, `Err(rank)` = queued.
+    /// `lan` peers get a slot at once, beyond `slots`: they do not use the internet link.
     #[allow(clippy::too_many_arguments)]
     pub fn request(
         &mut self,
@@ -90,6 +91,7 @@ impl UploadQueue {
         addr: SocketAddrV4,
         file: Md4Hash,
         slots: usize,
+        lan: bool,
         ratio: &dyn Fn(&Md4Hash) -> f32,
     ) -> Result<(), u16> {
         if let Some(s) = self.active.iter_mut().find(|s| s.user_hash == user_hash) {
@@ -117,11 +119,12 @@ impl UploadQueue {
                 called: None,
             }),
         }
-        if self.active.len() < slots
-            && self
-                .order(ratio)
-                .first()
-                .is_some_and(|&i| self.waiting[i].user_hash == user_hash)
+        if lan
+            || self.active.len() < slots
+                && self
+                    .order(ratio)
+                    .first()
+                    .is_some_and(|&i| self.waiting[i].user_hash == user_hash)
         {
             self.promote(&user_hash);
             return Ok(());
@@ -276,14 +279,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn lan_peers_skip_the_queue() {
+        let mut q = UploadQueue::default();
+        let addr = SocketAddrV4::new([192, 168, 1, 2].into(), 4662);
+        let one = |_: &Md4Hash| 1.0;
+        let (a, b) = (Md4Hash::digest(b"a"), Md4Hash::digest(b"b"));
+        let f = Md4Hash::default();
+        assert_eq!(q.request(1, a, "", "", addr, f, 1, false, &one), Ok(()));
+        assert_eq!(q.request(2, b, "", "", addr, f, 1, true, &one), Ok(()));
+        assert!(q.is_active(2));
+    }
+
+    #[test]
     fn slots_then_queue_then_grant() {
         let mut q = UploadQueue::default();
         let addr = SocketAddrV4::new([127, 0, 0, 1].into(), 1);
         let one = |_: &Md4Hash| 1.0;
         let (a, b) = (Md4Hash::digest(b"a"), Md4Hash::digest(b"b"));
         let f = Md4Hash::default();
-        assert_eq!(q.request(1, a, "", "", addr, f, 1, &one), Ok(()));
-        assert_eq!(q.request(2, b, "", "", addr, f, 1, &one), Err(1));
+        assert_eq!(q.request(1, a, "", "", addr, f, 1, false, &one), Ok(()));
+        assert_eq!(q.request(2, b, "", "", addr, f, 1, false, &one), Err(1));
         assert!(q.grant(1, &one).0.is_empty());
         q.release(1);
         assert_eq!(q.grant(1, &one).0, [2]);
@@ -291,7 +306,7 @@ mod tests {
         // A disconnected waiter is called back once, not on every tick.
         let c = Md4Hash::digest(b"c");
         let far = SocketAddrV4::new([8, 8, 8, 8].into(), 4662);
-        assert_eq!(q.request(3, c, "", "", far, f, 1, &one), Err(1));
+        assert_eq!(q.request(3, c, "", "", far, f, 1, false, &one), Err(1));
         q.detach(3);
         q.release(2);
         assert_eq!(q.grant(1, &one), (vec![], vec![(far, None)]));

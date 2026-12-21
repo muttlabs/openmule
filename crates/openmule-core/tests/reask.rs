@@ -64,6 +64,7 @@ async fn reask_ping_and_answer() {
             SocketAddrV4::new(*peer.ip(), 4662),
             file,
             0,
+            false,
             &|_| 1.0,
         );
         st.uploads.detach(1);

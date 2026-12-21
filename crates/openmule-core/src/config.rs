@@ -38,6 +38,9 @@ pub struct Config {
     pub kad: bool,
     /// Map ports on the router with UPnP IGD.
     pub upnp: bool,
+    /// Find other openmule instances on the local network (mDNS) and use them as
+    /// sources at full LAN speed.
+    pub lan_discovery: bool,
     /// Download a server list / Kad bootstrap file when none is present.
     pub server_met_url: String,
     pub nodes_dat_url: String,
@@ -191,6 +194,7 @@ impl Default for Config {
             auto_connect: true,
             kad: true,
             upnp: true,
+            lan_discovery: false,
             server_met_url: "https://upd.emule-security.org/server.met".into(),
             nodes_dat_url: "https://upd.emule-security.org/nodes.dat".into(),
             api_bind: "127.0.0.1:4680".into(),

@@ -8,6 +8,7 @@ pub mod conn;
 pub mod download;
 pub mod http;
 pub mod kad;
+pub mod lan;
 pub mod library;
 pub mod limiter;
 pub mod migrate;
@@ -434,6 +435,10 @@ pub struct State {
     pub watch_seen: Option<HashMap<String, std::collections::HashSet<Md4Hash>>>,
     /// The configured `bind_address` (a VPN's, say) is gone: all traffic is stopped.
     pub vpn_down: bool,
+    /// openmule instances found on the local network, by user hash.
+    pub lan_peers: HashMap<Md4Hash, lan::LanPeer>,
+    /// When each LAN peer was last offered as a source for each download (file, peer).
+    lan_asked: HashMap<(Md4Hash, Md4Hash), Instant>,
 }
 
 #[derive(Debug, Default)]
@@ -469,10 +474,16 @@ impl State {
         self.credits.get(user).map_or(1.0, Credit::score_ratio)
     }
 
-    /// IP filter or a corruption ban.
+    /// IP filter or a corruption ban. The filter skips LAN peers: block lists often
+    /// cover private ranges.
     pub fn blocked(&self, ip: Ipv4Addr) -> bool {
-        self.ip_filter.lookup(ip).is_some()
+        (self.ip_filter.lookup(ip).is_some() && !self.is_lan(ip))
             || self.banned.get(&ip).is_some_and(|&t| t > Instant::now())
+    }
+
+    /// An openmule instance found on the local network.
+    pub fn is_lan(&self, ip: Ipv4Addr) -> bool {
+        self.lan_peers.values().any(|p| p.ip == ip)
     }
 
     /// Bans `ip` for two hours (eMule's ban time) and drops it as a source.
@@ -723,6 +734,8 @@ impl Engine {
                 watch_runs: HashMap::new(),
                 watch_seen: None,
                 vpn_down: false,
+                lan_peers: HashMap::new(),
+                lan_asked: HashMap::new(),
             }),
             events,
             server_tx,
@@ -751,6 +764,22 @@ impl Engine {
         if e.cfg().upnp {
             tokio::spawn(nat::map_ports(e.clone()));
         }
+        let (lan, bound) = {
+            let c = e.cfg();
+            (c.lan_discovery, c.bind_ip().is_some())
+        };
+        if lan && bound {
+            // The listener sits on the VPN's address, out of reach of the local network.
+            e.log(
+                "info",
+                "Local network discovery is off while a network address is set".into(),
+            );
+        } else if lan && let Err(err) = lan::start(e.clone()) {
+            e.log(
+                "warn",
+                format!("Local network discovery could not start: {err}"),
+            );
+        }
         Ok(e)
     }
 
@@ -761,10 +790,14 @@ impl Engine {
     /// Opens an outgoing TCP connection, through the configured proxy if any.
     pub async fn dial(&self, addr: SocketAddrV4) -> std::io::Result<tokio::net::TcpStream> {
         self.traffic_allowed()?;
-        let (via, bind) = {
+        let (mut via, bind) = {
             let c = self.cfg();
             (c.proxy.clone(), c.bind_ip())
         };
+        // A proxy out on the internet cannot reach the local network.
+        if self.state().is_lan(*addr.ip()) {
+            via.clear();
+        }
         proxy::connect(&via, bind, &addr.ip().to_string(), addr.port()).await
     }
 
@@ -2072,6 +2105,9 @@ impl Engine {
             if n.is_multiple_of(60) {
                 self.ask_sources();
             }
+            if n.is_multiple_of(15) {
+                self.ask_lan_peers();
+            }
             // Give the networks a minute and a half to connect first.
             if n >= 90 && n.is_multiple_of(30) {
                 self.run_saved_searches();
@@ -2170,6 +2206,46 @@ impl Engine {
                 let _ = self.kad_tx.send(kad::Cmd::FindSources(*h, *s));
             }
             let _ = self.server_tx.send(server::Cmd::GetSources(due));
+        }
+    }
+
+    /// Offers every LAN peer as a source for every running download, again every ten
+    /// minutes for those that did not have it.
+    fn ask_lan_peers(&self) {
+        let now = Instant::now();
+        let due = {
+            let mut guard = self.state();
+            let st = &mut *guard;
+            if st.lan_peers.is_empty() {
+                st.lan_asked.clear();
+                return;
+            }
+            st.lan_asked
+                .retain(|_, t| now.duration_since(*t) < Duration::from_secs(10 * 60));
+            let mut due = Vec::new();
+            for d in st
+                .downloads
+                .values()
+                .filter(|d| d.status == Status::Downloading)
+            {
+                for (&peer, p) in &st.lan_peers {
+                    if st.lan_asked.contains_key(&(d.hash, peer)) {
+                        continue;
+                    }
+                    st.lan_asked.insert((d.hash, peer), now);
+                    let src = msg::SourceAddr {
+                        client_id: msg::ip_to_id(p.ip),
+                        port: p.port,
+                        user_hash: Some(peer),
+                        crypt: 1,
+                    };
+                    due.push((d.hash, src));
+                }
+            }
+            due
+        };
+        for (file, src) in due {
+            self.add_source(&file, &src, None);
         }
     }
 

@@ -229,6 +229,13 @@ struct Session {
     aich_req: Option<(Md4Hash, u64)>,
 }
 
+/// Waits for the upload limiter, except for LAN peers, which do not use the internet link.
+async fn up_turn(e: &Engine, ip: std::net::Ipv4Addr) {
+    if !e.state().is_lan(ip) {
+        e.up_limit.acquire(CHUNK).await;
+    }
+}
+
 impl Session {
     fn new(e: Engine, addr: SocketAddrV4, dl_file: Option<Md4Hash>, outgoing: bool) -> Self {
         Self {
@@ -417,7 +424,7 @@ impl Session {
                     Some(Cmd::Send(p)) => wr.send(&p).await?,
                     None => return Ok(()),
                 },
-                _ = self.e.up_limit.acquire(CHUNK), if !self.up_pending.is_empty() => {
+                _ = up_turn(&self.e, *self.addr.ip()), if !self.up_pending.is_empty() => {
                     self.pump(wr).await?;
                     self.touch();
                 }
@@ -619,6 +626,7 @@ impl Session {
                     let own = st.ratio(&user) * st.upload_priority(&hash).upload_weight();
                     weights.insert(user, own);
                     let ratios = move |u: &Md4Hash| weights.get(u).copied().unwrap_or(1.0);
+                    let lan = st.is_lan(*self.addr.ip());
                     let res = st.uploads.request(
                         self.sid,
                         self.peer.user_hash,
@@ -627,6 +635,7 @@ impl Session {
                         self.addr,
                         hash,
                         slots,
+                        lan,
                         &ratios,
                     );
                     st.uploads
@@ -1348,7 +1357,10 @@ impl Session {
             return Err(io::Error::other("banned: sent corrupt data"));
         }
         let n = part.data.len() as u64;
-        self.e.down_limit.acquire(part.data.len()).await;
+        // LAN peers do not use the internet link: no limit for them.
+        if !self.e.state().is_lan(*self.addr.ip()) {
+            self.e.down_limit.acquire(part.data.len()).await;
+        }
         let end = part.start + n;
         let path = {
             let mut st = self.e.state();
