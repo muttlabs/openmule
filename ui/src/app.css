@@ -346,6 +346,8 @@ table.list tbody tr:nth-child(even) td { background: var(--row-alt); }
 table.list tbody tr { cursor: default; }
 table.list tbody tr:hover td { background: color-mix(in srgb, var(--ed2k) 6%, var(--surface)); }
 table.list tbody tr.sel td { background: var(--ed2k-soft); }
+table.list .rowpick { width: 36px; padding-inline: 12px 0; text-overflow: clip; }
+table.list .rowpick input { margin: 0; vertical-align: middle; }
 table.list .num { text-align: right; font-family: var(--font-mono); font-size: 12px; }
 table.list th.num { font-family: var(--font-ui); }
 table.list .name { gap: 8px; }

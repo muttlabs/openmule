@@ -1,9 +1,10 @@
 <script lang="ts">
   import { onDestroy, tick, untrack } from "svelte";
-  import { del, get, post } from "../lib/api";
+  import { ApiError, del, get, post } from "../lib/api";
+  import { Selection } from "../lib/selection";
   import { confirmIt } from "../lib/ask.svelte";
   import { bytes, ftype } from "../lib/format";
-  import { act, app, fail, go, validated } from "../lib/state.svelte";
+  import { act, app, fail, go, refreshLists, validated } from "../lib/state.svelte";
   import Icon from "../lib/Icon.svelte";
   import ColumnHead from "../lib/ColumnHead.svelte";
   import { byNum, byText, Columns } from "../lib/columns.svelte";
@@ -62,7 +63,7 @@
 
   async function refresh(id: number) {
     clearTimeout(timer);
-    if (showing !== id) { showing = id; within = ""; asked = askedOf.get(id) ?? null; }
+    if (showing !== id) { showing = id; within = ""; asked = askedOf.get(id) ?? null; sel.clear(); }
     try {
       const s = await get<Search>(`/searches/${id}`);
       if (showing !== id) return; // another tab was picked meanwhile
@@ -232,6 +233,41 @@
     r.known = true;
   }
 
+  // Results picked to download together; those already had can't be picked.
+  const sel = new Selection();
+  const hashes = $derived(results.map((r) => r.hash));
+  const picked = $derived(sel.picked(results, (r) => r.hash).filter((r) => !r.known));
+
+  async function downloadMany(rs: SearchResult[]) {
+    const odd = rs.filter((r) => r.trust !== "ok").length;
+    if (odd && !(await confirmIt({
+      title: odd === 1 ? t("1 of these files looks suspicious") : t("{n} of these files look suspicious", { n: odd }),
+      body: t("Download all {n} anyway?", { n: rs.length }), ok: t("Download anyway"),
+    }))) return;
+    const id = search!.id;
+    const send = (list: SearchResult[], force: boolean) =>
+      Promise.allSettled(list.map((r) => post("/downloads", { search_id: id, hash: r.hash, force })));
+    let res = await send(rs, false);
+    // Downloaded before (the validator's 409): asked once for all of them.
+    const before = rs.filter((_, i) => { const x = res[i]; return x.status === "rejected" && x.reason instanceof ApiError && x.reason.status === 409; });
+    const started = rs.filter((_, i) => res[i].status === "fulfilled");
+    let failed = res.filter((x): x is PromiseRejectedResult => x.status === "rejected" && !(x.reason instanceof ApiError && x.reason.status === 409));
+    if (before.length && (await confirmIt({
+      title: before.length === 1 ? t("1 of them was downloaded before") : t("{n} of them were downloaded before", { n: before.length }),
+      body: t("Download them again anyway?"), ok: t("Download"),
+    }))) {
+      res = await send(before, true);
+      started.push(...before.filter((_, i) => res[i].status === "fulfilled"));
+      failed = failed.concat(res.filter((x): x is PromiseRejectedResult => x.status === "rejected"));
+    }
+    for (const r of started) r.known = true;
+    if (started.length) toast(started.length === 1 ? t("Downloading {name}", { name: started[0].name }) : t("Downloading {n} files", { n: started.length }));
+    if (failed.length) fail(failed[0].reason);
+    sel.clear();
+    app.tick++;
+    refreshLists();
+  }
+
   const link = (r: SearchResult) => `ed2k://|file|${encodeURIComponent(r.name)}|${r.size}|${r.hash}|/`;
   const known = (r: SearchResult) => app.downloads.find((d) => d.hash.toLowerCase() === r.hash.toLowerCase());
   function showKnown(r: SearchResult) {
@@ -242,6 +278,14 @@
   const filtersOn = $derived([minSize, maxSize, extension, minSources].some((v) => v.trim()) || network !== "all");
 
   function rowMenu(e: MouseEvent, r: SearchResult) {
+    if (!sel.keys.has(r.hash) && picked.length) sel.clear();
+    if (picked.length > 1) {
+      const rs = picked;
+      return openMenu(e, [
+        { label: t("Download {n} files", { n: rs.length }), icon: "down", run: () => downloadMany(rs) },
+        { label: t("Copy links"), icon: "copy", run: () => copy(rs.map(link).join("\n")).then(() => toast(t("Links copied")), fail) },
+      ]);
+    }
     openMenu(e, [
       r.known ? { label: t(known(r) ? "Show it in Transfers" : "Show it in the Library"), icon: "check", run: () => showKnown(r) }
         : { label: t("Download"), icon: "down", run: () => download(r) },
@@ -327,6 +371,10 @@
         <label class="row muted" style="font-size:13px;gap:6px"><input type="checkbox" bind:checked={hideKnown} />{t("Hide files I have")}</label>
         <label class="row muted" style="font-size:13px;gap:6px"><input type="checkbox" bind:checked={hideFakes} />{t("Hide likely fakes")}</label>
         {#if asked && !isSaved}<button class="btn" onclick={saveSearch} title={t("Repeat this search every 6 hours and get told about new files")}>{t("Save search")}</button>{/if}
+        {#if picked.length}
+          <button class="btn primary" onclick={() => downloadMany(picked)}><Icon name="down" />{picked.length === 1 ? t("Download 1 file") : t("Download {n} files", { n: picked.length })}</button>
+          <button class="icon-btn" aria-label={t("Clear selection")} title={t("Clear selection")} onclick={() => sel.clear()}><Icon name="close" /></button>
+        {/if}
         {#if search.more}<button class="btn" onclick={more}>{t("More results")}</button>{/if}
       </div>
       {#if results.length === 0}
@@ -336,11 +384,17 @@
           {:else}<h3>{t("No results")}</h3><p>{t("Try fewer or different words, or another file type.")}</p>{/if}
         </div>
       {:else}
-        <div class="table"><table class="list" style:min-width="{cols.minWidth}px">
-          <ColumnHead {cols} />
+        <div class="table"><table class="list" style:min-width="{cols.minWidth + 36}px">
+          <ColumnHead {cols} pick={{ all: picked.length > 0 && picked.length === results.filter((r) => !r.known).length, some: picked.length > 0,
+            set: (on) => sel.all(on ? results.filter((r) => !r.known).map((r) => r.hash) : [], on) }} />
           <tbody>
             {#each results as r (r.hash)}
-              <tr oncontextmenu={(e) => rowMenu(e, r)} ondblclick={() => (r.known ? showKnown(r) : download(r))}>
+              {@const on = !r.known && sel.keys.has(r.hash)}
+              <tr class:sel={on} aria-selected={on} oncontextmenu={(e) => rowMenu(e, r)} ondblclick={() => (r.known ? showKnown(r) : download(r))}
+                onmousedown={(e) => { if (e.shiftKey) e.preventDefault(); }}
+                onclick={(e) => { if (!r.known && !(e.target as HTMLElement).closest("button, a, input")) sel.click(e, r.hash, hashes); }}>
+                <td class="rowpick"><input type="checkbox" checked={on} disabled={r.known} aria-label={t("Select {name}", { name: r.name })}
+                  onclick={(e) => { if (e.shiftKey) { e.preventDefault(); sel.click({ shiftKey: true, ctrlKey: true }, r.hash, hashes); } else sel.toggle(r.hash); }} /></td>
                 {#each cols.visible as c (c.id)}
                   <td class={cols.cls(c)}>
                     {#if c.id === "name"}

@@ -195,6 +195,14 @@ Settings are stored in `openmule.toml` in the data folder and can be changed in
 
 `openmuled print-config` prints the complete list with the current values.
 
+### Picking several files
+
+In **Transfers** and in search results, the boxes on the left pick rows; so do Ctrl+click
+(Cmd+click on a Mac) for one more and Shift+click for a range. In Transfers, Ctrl/Cmd+A picks
+all and Shift+↑/↓ extends the pick. The buttons at the top, or a right click, then act on all
+of them: pause, resume, cancel, copy links, or download the picked search results. Files that
+look suspicious, or that you downloaded before, are asked about once for the whole lot.
+
 ### Search tabs
 
 Each search opens in its own tab in the Search view, so a new search keeps the earlier

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import { lang, t } from "../lib/i18n";
   import { del, get, post, put } from "../lib/api";
   import { bytes, copy, duration, flag, ftype, rate } from "../lib/format";
@@ -12,10 +12,11 @@
   import { byNum, byText, Columns } from "../lib/columns.svelte";
   import { openMenu, type MenuItem } from "../lib/menu.svelte";
   import { confirmIt } from "../lib/ask.svelte";
+  import { Selection } from "../lib/selection";
   import { local, openFile, openPath, reveal } from "../lib/desktop";
   import type { Config, Download, Priority as Prio, Upload } from "../lib/types";
 
-  let selected = $state<string | null>(null);
+  const sel = new Selection();
   let detail = $state<Download | null>(null);
   let tab = $state<"general" | "sources" | "notes">("general");
   let filter = $state("");
@@ -41,16 +42,19 @@
 
   // The selected download with its source list; refreshed while selected.
   async function loadDetail() {
-    if (!selected) return;
-    detail = await get<Download>(`/downloads/${selected}`).catch(() => null);
-    if (!detail) selected = null;
+    const s = selected;
+    if (!s) return;
+    const d = await get<Download>(`/downloads/${s}`).catch(() => null);
+    if (s !== selected) return; // picked another meanwhile
+    detail = d;
+    if (!d) sel.keys.delete(s);
   }
-  $effect(() => { selected; return poll(loadDetail, 2000); });
-  $effect(() => { app.tick; loadDetail(); });
-
-  function open(d: Download) {
-    if (selected !== d.hash) { selected = d.hash; detail = d; }
-  }
+  $effect(() => {
+    const s = selected;
+    untrack(() => { if (detail?.hash !== s) detail = s ? app.downloads.find((d) => d.hash === s) ?? null : null; });
+    return poll(loadDetail, 2000);
+  });
+  $effect(() => { app.tick; untrack(loadDetail); });
 
   function statusText(d: Download): [string, string] {
     switch (d.status) {
@@ -96,6 +100,10 @@
     { id: "rank", label: "Rank", width: 72, num: true, sort: byNum((u) => u.rank) },
   ], { id: "rank", dir: 1 });
   const rows = $derived(cols.sorted(list));
+  const hashes = $derived(rows.map((d) => d.hash));
+  const picked = $derived(sel.picked(rows, (d) => d.hash));
+  // The details panel follows a single picked download.
+  const selected = $derived(picked.length === 1 ? picked[0].hash : null);
   const uc = $derived(app.filter === "uploading" ? upCols : waitCols);
 
   const action = (d: Download, a: "pause" | "resume") =>
@@ -109,12 +117,35 @@
       ? { title: t("Remove “{name}” from the list?", { name: d.name }), body: t("The file stays where it is."), ok: t("Remove from list") }
       : { title: t("Cancel “{name}”?", { name: d.name }), body: t("What was downloaded so far will be deleted."), ok: t("Cancel download"), no: t("Keep downloading") }))) return;
     await act(() => del(`/downloads/${d.hash}`), t(done ? "Removed {name} from the list" : "Cancelled {name}", { name: d.name }));
-    if (selected === d.hash) { selected = null; detail = null; }
+    sel.keys.delete(d.hash);
+  }
+
+  // Several at once: the same requests, one confirmation and one message.
+  const pausable = (d: Download) => d.status === "downloading";
+  const resumable = (d: Download) => d.status === "paused" || d.status === "error";
+  async function bulk(ds: Download[], a: "pause" | "resume") {
+    const todo = ds.filter(a === "pause" ? pausable : resumable);
+    if (todo.length === 1) return action(todo[0], a);
+    if (todo.length) await act(() => Promise.all(todo.map((d) => post(`/downloads/${d.hash}/${a}`))),
+      t(a === "pause" ? "Paused {n} downloads" : "Resumed {n} downloads", { n: todo.length }));
+  }
+  async function cancelMany(ds: Download[]) {
+    if (ds.length < 2) return ds[0] && cancel(ds[0]);
+    const done = ds.filter((d) => d.status === "complete").length;
+    const all = done === ds.length;
+    if (!(await confirmIt(all
+      ? { title: t("Remove {n} downloads from the list?", { n: ds.length }), body: t("The files stay where they are."), ok: t("Remove from list") }
+      : { title: t("Cancel {n} downloads?", { n: ds.length }), ok: t("Cancel downloads"), no: t("Keep downloading"),
+          body: t(done ? "What was downloaded so far will be deleted. Finished files stay where they are." : "What was downloaded so far will be deleted.") }))) return;
+    await act(() => Promise.all(ds.map((d) => del(`/downloads/${d.hash}`))),
+      t(all ? "Removed {n} downloads from the list" : "Cancelled {n} downloads", { n: ds.length }));
+    sel.clear();
   }
 
   const desk = (f: () => unknown) => () => Promise.resolve().then(f).catch(fail);
   function rowMenu(e: MouseEvent, d: Download) {
-    open(d);
+    if (!sel.keys.has(d.hash)) sel.click({}, d.hash, hashes);
+    if (picked.length > 1) return manyMenu(e, picked);
     const done = d.status === "complete";
     const dir = incoming(d);
     const items: MenuItem[] = [];
@@ -141,6 +172,17 @@
 
   const copyLink = (link: string) => copy(link).then(() => toast(t("Link copied")), fail);
 
+  function manyMenu(e: MouseEvent, ds: Download[]) {
+    const items: MenuItem[] = [];
+    if (ds.some(pausable)) items.push({ label: t("Pause"), icon: "pause", run: () => bulk(ds, "pause") });
+    if (ds.some(resumable)) items.push({ label: t("Resume"), icon: "play", run: () => bulk(ds, "resume") });
+    items.push({ label: t("Copy links"), icon: "copy", run: () => copy(ds.map((d) => d.link).join("\n")).then(() => toast(t("Links copied")), fail) });
+    const all = ds.every((d) => d.status === "complete");
+    items.push("-", all ? { label: t("Remove from list"), icon: "close", run: () => cancelMany(ds) }
+      : { label: t("Cancel downloads"), icon: "trash", danger: true, run: () => cancelMany(ds) });
+    openMenu(e, items);
+  }
+
   const stateLabel: Record<string, string> = {
     idle: t("Waiting"), connecting: t("Connecting"), asking: t("Asking"), queued: t("In queue"),
     downloading: t("Sending to you"), no_needed_parts: t("Has nothing new"), failed: t("Unreachable"),
@@ -148,18 +190,26 @@
   // Senders first, then queued sources by rank, then the rest.
   const order: Record<string, number> = { downloading: 0, queued: 1, asking: 2, connecting: 3, idle: 4, no_needed_parts: 5, failed: 6 };
 
-  // ↑/↓ move the selection, P pauses or resumes it, Delete cancels it, Esc closes the details.
+  // ↑/↓ move the selection (with Shift, extend it), Ctrl/Cmd+A picks all, P pauses or
+  // resumes, Delete cancels, Esc clears.
   onMount(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.target as HTMLElement).closest("input, textarea, select, dialog") || e.metaKey || e.ctrlKey || e.altKey || uploadsView) return;
-      const i = rows.findIndex((d) => d.hash === selected);
+      if ((e.target as HTMLElement).closest("input, textarea, select, dialog") || e.altKey || uploadsView) return;
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "a") { e.preventDefault(); sel.all(hashes, true); return; }
+      if (e.metaKey || e.ctrlKey) return;
+      const i = rows.findIndex((d) => d.hash === (sel.cursor ?? selected));
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         e.preventDefault();
         const next = rows[Math.max(0, Math.min(list.length - 1, i + (e.key === "ArrowDown" ? 1 : -1)))];
-        if (next) open(next);
-      } else if (e.key === "Escape") { selected = null; detail = null; }
-      else if (i >= 0 && e.key.toLowerCase() === "p") toggle(rows[i]);
-      else if (i >= 0 && (e.key === "Delete" || e.key === "Backspace") && rows[i].status !== "complete") cancel(rows[i]);
+        if (next) sel.click({ shiftKey: e.shiftKey }, next.hash, hashes);
+      } else if (e.key === "Escape") sel.clear();
+      else if (e.key.toLowerCase() === "p" && picked.length) {
+        if (picked.length === 1) toggle(picked[0]);
+        else bulk(picked, picked.some(pausable) ? "pause" : "resume");
+      } else if ((e.key === "Delete" || e.key === "Backspace") && picked.length) {
+        const ds = picked.filter((d) => d.status !== "complete");
+        if (ds.length) cancelMany(ds);
+      }
     };
     addEventListener("keydown", onKey);
     return () => removeEventListener("keydown", onKey);
@@ -199,7 +249,14 @@
     </div>
     {#if !uploadsView}
       <div class="tools">
-        {#if detail && detail.status !== "complete"}
+        {#if picked.length > 1}
+          <span class="muted">{t("{n} selected", { n: picked.length })}</span>
+          {#if picked.some(pausable)}<button class="icon-btn" aria-label={t("Pause")} title={t("Pause")} onclick={() => bulk(picked, "pause")}><Icon name="pause" /></button>{/if}
+          {#if picked.some(resumable)}<button class="icon-btn" aria-label={t("Resume")} title={t("Resume")} onclick={() => bulk(picked, "resume")}><Icon name="play" /></button>{/if}
+          <button class="icon-btn" aria-label={t("Cancel downloads")} title={t("Cancel downloads")} onclick={() => cancelMany(picked)}><Icon name="trash" /></button>
+          <button class="icon-btn" aria-label={t("Clear selection")} title={t("Clear selection")} onclick={() => sel.clear()}><Icon name="close" /></button>
+          <span class="sep"></span>
+        {:else if detail && detail.status !== "complete"}
           {@const d = detail}
           {#if d.status === "paused" || d.status === "error"}
             <button class="icon-btn" aria-label={t("Resume")} title={t("Resume")} onclick={() => action(d, "resume")}><Icon name="play" /></button>
@@ -231,11 +288,15 @@
       </div>
     {:else}
       <div class="grid-wrap grow">
-        <table class="list" style:min-width="{cols.minWidth}px">
-          <ColumnHead {cols} />
+        <table class="list" style:min-width="{cols.minWidth + 36}px">
+          <ColumnHead {cols} pick={{ all: picked.length > 0 && picked.length === rows.length, some: picked.length > 0, set: (on) => sel.all(hashes, on) }} />
           <tbody>
             {#each rows as d (d.hash)}
-              <tr class:sel={selected === d.hash} onclick={() => open(d)} ondblclick={() => toggle(d)} oncontextmenu={(e) => rowMenu(e, d)} aria-selected={selected === d.hash}>
+              {@const on = sel.keys.has(d.hash)}
+              <tr class:sel={on} onclick={(e) => sel.click(e, d.hash, hashes)} onmousedown={(e) => { if (e.shiftKey) e.preventDefault(); }}
+                ondblclick={() => toggle(d)} oncontextmenu={(e) => rowMenu(e, d)} aria-selected={on}>
+                <td class="rowpick"><input type="checkbox" checked={on} aria-label={t("Select {name}", { name: d.name })}
+                  onclick={(e) => { e.stopPropagation(); if (e.shiftKey) { e.preventDefault(); sel.click({ shiftKey: true, ctrlKey: true }, d.hash, hashes); } else sel.toggle(d.hash); }} /></td>
                 {#each cols.visible as c (c.id)}<td class={cols.cls(c)}>{@render cell(c.id, d)}</td>{/each}
                 {#if cols.filler}<td class="filler"></td>{/if}
               </tr>
@@ -292,7 +353,7 @@
         {#if d.status === "paused" || d.status === "error"}<button class="btn small primary" onclick={() => action(d, "resume")}><Icon name="play" />{t("Resume")}</button>{/if}
         <button class="btn small" onclick={() => copyLink(d.link)}><Icon name="copy" />{t("Copy link")}</button>
         {#if d.status !== "complete"}<button class="btn small danger" onclick={() => cancel(d)}><Icon name="trash" />{t("Cancel download")}</button>{/if}
-        <button class="icon-btn small" aria-label={t("Close details")} onclick={() => { selected = null; detail = null; }}><Icon name="close" /></button>
+        <button class="icon-btn small" aria-label={t("Close details")} onclick={() => sel.clear()}><Icon name="close" /></button>
       </div>
       <div class="inspector-body">
         {#if tab === "general"}

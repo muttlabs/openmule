@@ -4,7 +4,8 @@
   import { t } from "./i18n";
 
   // Click a header to sort, drag it to move it, drag its right edge to resize; right-click to show or hide columns.
-  let { cols }: { cols: Columns<T> } = $props();
+  // `pick`: a first column of checkboxes, its header picking every row or none.
+  let { cols, pick }: { cols: Columns<T>; pick?: { all: boolean; some: boolean; set: (on: boolean) => void } } = $props();
 
   let dragging = $state<string | null>(null);
   let over = $state<string | null>(null);
@@ -36,6 +37,10 @@
 </script>
 
 <thead><tr>
+  {#if pick}
+    <th class="rowpick"><input type="checkbox" checked={pick.all} indeterminate={pick.some && !pick.all}
+      onchange={(e) => pick.set(e.currentTarget.checked)} aria-label={t("Select all")} /></th>
+  {/if}
   {#each cols.visible as c (c.id)}
     {@const dir = cols.s.sort?.id === c.id ? cols.s.sort.dir : 0}
     {@const w = cols.width(c)}
