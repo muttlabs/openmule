@@ -25,6 +25,8 @@ pub mod ct {
     pub const EMULE_MISCOPTIONS2: u8 = 0xFE;
     /// The client's IPv6 address, 16 raw bytes in a hash tag (eMuleAI, emule-qt, aMule).
     pub const MOD_IP_V6: u8 = 0xAE;
+    /// The mod's name, e.g. "MorphXT v12.7" (`CT_MOD_VERSION`).
+    pub const MOD_VERSION: u8 = 0x55;
 }
 
 /// Server capability flags we send at login (`SRVCAP_*`).
@@ -242,6 +244,8 @@ pub struct PeerHello {
     pub buddy: Option<(Ipv4Addr, u16)>,
     /// The global IPv6 the peer advertises.
     pub ipv6: Option<Ipv6Addr>,
+    /// The eMule mod the peer runs, if it says.
+    pub mod_name: String,
 }
 
 impl PeerHello {
@@ -273,6 +277,9 @@ impl PeerHello {
             server: server.transpose()?,
             buddy,
             ipv6: tag_v6(&tags),
+            mod_name: tag_str(&tags, ct::MOD_VERSION)
+                .unwrap_or_default()
+                .to_owned(),
         })
     }
     pub fn supports_large_files(&self) -> bool {

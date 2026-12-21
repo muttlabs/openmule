@@ -1,0 +1,169 @@
+//! Protection against leechers and spam: rules on what a client says about itself,
+//! two built-in behaviour checks, and a filter for chat messages.
+
+use std::collections::HashMap;
+use std::net::IpAddr;
+use std::time::{Duration, Instant};
+
+use openmule_proto::Md4Hash;
+use serde::{Deserialize, Serialize};
+
+/// What a rule looks at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Field {
+    Nick,
+    /// Client software and mod name, e.g. "eMule 0.50a MorphXT v12.7".
+    Software,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Punishment {
+    /// Drop the client and refuse it for two hours.
+    Ban,
+    /// Keep trading with it, but never upload to it.
+    NoUpload,
+    /// Upload to it last: a tenth of its queue score.
+    LowScore,
+}
+
+/// A user rule: `pattern` is matched case-insensitively anywhere in `field`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rule {
+    pub field: Field,
+    pub pattern: String,
+    pub action: Punishment,
+}
+
+/// Why a client is punished, for the log and the UI.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Verdict {
+    pub action: Punishment,
+    pub reason: String,
+}
+
+/// More user hashes than this from one IP within an hour: a hash changer.
+const HASHES_PER_IP: usize = 3;
+/// Asking for a slot this many times within ten minutes: an aggressive client.
+const ASKS: usize = 4;
+
+#[derive(Default)]
+pub struct Guard {
+    hashes: HashMap<IpAddr, Vec<(Md4Hash, Instant)>>,
+    asks: HashMap<Md4Hash, Vec<Instant>>,
+    messages: HashMap<Md4Hash, Vec<Instant>>,
+    /// Clients punished this session.
+    pub punished: HashMap<Md4Hash, Verdict>,
+}
+
+impl Guard {
+    /// Judges a client after its hello.
+    pub fn hello(
+        &mut self,
+        rules: &[Rule],
+        user: Md4Hash,
+        ip: IpAddr,
+        nick: &str,
+        software: &str,
+    ) -> Option<Verdict> {
+        if let Some(v) = self.punished.get(&user) {
+            return Some(v.clone());
+        }
+        let now = Instant::now();
+        let seen = self.hashes.entry(ip).or_default();
+        seen.retain(|(_, t)| now.duration_since(*t) < Duration::from_secs(3600));
+        if !seen.iter().any(|(h, _)| *h == user) {
+            seen.push((user, now));
+        }
+        let verdict = if seen.len() > HASHES_PER_IP {
+            Some(Verdict {
+                action: Punishment::Ban,
+                reason: "changes its user hash".into(),
+            })
+        } else {
+            rules.iter().find_map(|r| {
+                let text = match r.field {
+                    Field::Nick => nick,
+                    Field::Software => software,
+                };
+                let p = r.pattern.trim().to_lowercase();
+                (!p.is_empty() && text.to_lowercase().contains(&p)).then(|| Verdict {
+                    action: r.action,
+                    reason: format!("matches the rule \"{}\"", r.pattern.trim()),
+                })
+            })
+        };
+        if let Some(v) = &verdict {
+            self.punished.insert(user, v.clone());
+        }
+        verdict
+    }
+
+    /// A client asks for an upload slot (TCP or UDP); a verdict once it is aggressive.
+    pub fn ask(&mut self, user: Md4Hash) -> Option<Verdict> {
+        let now = Instant::now();
+        let asks = self.asks.entry(user).or_default();
+        asks.retain(|t| now.duration_since(*t) < Duration::from_secs(600));
+        asks.push(now);
+        if asks.len() < ASKS {
+            return None;
+        }
+        let v = Verdict {
+            action: Punishment::Ban,
+            reason: "asks for a slot too often".into(),
+        };
+        self.punished.insert(user, v.clone());
+        Some(v)
+    }
+
+    pub fn punishment(&self, user: &Md4Hash) -> Option<Punishment> {
+        self.punished.get(user).map(|v| v.action)
+    }
+
+    /// A chat message that looks like spam: a web link, or a flood from one client.
+    pub fn is_spam(&mut self, user: Md4Hash, text: &str) -> bool {
+        let now = Instant::now();
+        let sent = self.messages.entry(user).or_default();
+        sent.retain(|t| now.duration_since(*t) < Duration::from_secs(60));
+        sent.push(now);
+        let t = text.to_lowercase();
+        sent.len() > 5
+            || ["http://", "https://", "www.", "t.me/", "discord.gg"]
+                .iter()
+                .any(|l| t.contains(l))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rules_and_behaviour() {
+        let mut g = Guard::default();
+        let ip: IpAddr = [1, 2, 3, 4].into();
+        let rules = [Rule {
+            field: Field::Software,
+            pattern: "BadMod".into(),
+            action: Punishment::NoUpload,
+        }];
+        let h = |n: u8| Md4Hash([n; 16]);
+        assert!(g.hello(&rules, h(1), ip, "a", "eMule 0.50a").is_none());
+        let v = g
+            .hello(&rules, h(2), ip, "b", "eMule 0.50a badmod 1.0")
+            .unwrap();
+        assert_eq!(v.action, Punishment::NoUpload);
+        assert!(g.hello(&rules, h(3), ip, "c", "x").is_none());
+        // A fourth hash from the same IP.
+        assert_eq!(
+            g.hello(&[], h(4), ip, "d", "x").unwrap().action,
+            Punishment::Ban
+        );
+        let u = h(9);
+        assert!((0..3).all(|_| g.ask(u).is_none()));
+        assert!(g.ask(u).is_some());
+        assert!(g.is_spam(h(5), "visit www.example.com"));
+        assert!(!g.is_spam(h(6), "thanks for the file"));
+    }
+}

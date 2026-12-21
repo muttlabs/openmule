@@ -68,6 +68,22 @@ pub struct Config {
     pub saved_searches: Vec<SavedSearch>,
     /// Look for a new release once a day (reads GitHub's release list; nothing is installed).
     pub check_updates: bool,
+    /// Serve requesters of rare files first (PowerShare) when they report two complete
+    /// sources or fewer; files set to Release always are.
+    pub powershare_auto: bool,
+    /// How downloads pick the next part.
+    pub chunk_selection: crate::download::ChunkSelection,
+    /// Show each peer's country (fetches db-ip.com's free country list monthly).
+    pub countries: bool,
+    /// Pick new random TCP and UDP ports at every start (ports 0 = random too).
+    pub random_ports: bool,
+    /// Drop chat messages with web links and floods.
+    pub message_filter: bool,
+    /// Anti-leecher protection: built-in checks plus `leecher_rules`.
+    pub protection: bool,
+    pub leecher_rules: Vec<crate::protect::Rule>,
+    /// Ask before downloading a file that was finished or cancelled before.
+    pub download_validator: bool,
     /// The first-run assistant was completed or skipped. Config files written
     /// before it existed count as done.
     #[serde(default = "yes")]
@@ -219,6 +235,14 @@ impl Default for Config {
             profiles: Vec::new(),
             saved_searches: Vec::new(),
             check_updates: true,
+            powershare_auto: true,
+            chunk_selection: crate::download::ChunkSelection::Rarest,
+            countries: true,
+            random_ports: false,
+            message_filter: true,
+            protection: true,
+            leecher_rules: Vec::new(),
+            download_validator: true,
             setup_done: false,
         }
     }

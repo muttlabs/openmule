@@ -333,6 +333,15 @@ impl Session {
         if self.peer.user_hash == self.e.user_hash {
             return Err(io::Error::other("connected to ourselves"));
         }
+        let software = format!("{} {}", self.peer.software(), self.peer.mod_name);
+        if self.e.judge(
+            self.addr.ip(),
+            self.peer.user_hash,
+            &self.peer.nick,
+            &software,
+        ) {
+            return Err(io::Error::other("banned by protection rules"));
+        }
         if !self.outgoing {
             self.addr.set_port(self.peer.tcp_port);
             self.src_id = crate::ipv6::peer_id(&self.addr);
@@ -617,6 +626,9 @@ impl Session {
                     return Ok(());
                 };
                 self.up_file = Some(hash);
+                if self.e.refuse_upload(self.addr.ip(), self.peer.user_hash) {
+                    return Err(io::Error::other("refused by protection rules"));
+                }
                 let slots = self.e.cfg().upload_slots;
                 let res = {
                     let mut st = self.e.state();
@@ -870,6 +882,12 @@ impl Session {
             (proto::EDONKEY, op::MESSAGE) => {
                 let mut r = Reader::new(&p.payload);
                 let text = openmule_proto::tag::decode_str(r.str16().map_err(invalid)?);
+                let spam = self.e.cfg().message_filter
+                    && self.e.state().guard.is_spam(self.peer.user_hash, &text);
+                if spam {
+                    tracing::debug!("dropped a spam message from {}", self.peer.nick);
+                    return Ok(());
+                }
                 self.e.emit(Event::Message {
                     from: self.peer.nick.clone(),
                     text,
@@ -1315,6 +1333,7 @@ impl Session {
 
     async fn request_blocks(&mut self, wr: &mut ConnWriter) -> io::Result<()> {
         let Some(f) = self.dl_file else { return Ok(()) };
+        let mode = self.e.cfg().chunk_selection;
         let new = {
             let mut st = self.e.state();
             let Some(d) = st.downloads.get_mut(&f) else {
@@ -1324,7 +1343,7 @@ impl Session {
                 Vec::new()
             } else {
                 let n = 3 - self.requested.len().min(3);
-                d.pick_blocks(self.avail.as_deref(), &self.requested, n)
+                d.pick_blocks(self.avail.as_deref(), &self.requested, n, mode)
             }
         };
         self.requested.extend(new.iter().cloned());

@@ -18,6 +18,7 @@ pub mod pcp;
 pub mod peer;
 pub mod persist;
 pub mod priority;
+pub mod protect;
 pub mod proxy;
 pub mod reask;
 pub mod server;
@@ -30,7 +31,7 @@ pub mod util;
 
 pub use priority::Priority;
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -413,6 +414,10 @@ pub struct State {
     pub searches: HashMap<u32, Search>,
     pub next_search: u32,
     pub uploads: UploadQueue,
+    /// Anti-leecher and spam state.
+    pub guard: protect::Guard,
+    /// Complete sources a requester last said it knows for each shared file.
+    pub complete_reports: HashMap<Md4Hash, (u16, Instant)>,
     pub credits: HashMap<Md4Hash, Credit>,
     /// Our notes for files, and those others gave, by file hash.
     pub my_notes: HashMap<Md4Hash, MyNote>,
@@ -553,6 +558,24 @@ impl State {
         p.upload(queued)
     }
 
+    /// PowerShare files: those set to Release, and with `auto` those requesters report
+    /// at most two complete sources for.
+    pub fn power_files(&self, auto: bool) -> HashSet<Md4Hash> {
+        let hour = Duration::from_secs(3600);
+        self.shared
+            .values()
+            .filter(|f| {
+                f.priority == Priority::VeryHigh
+                    || auto
+                        && self
+                            .complete_reports
+                            .get(&f.hash)
+                            .is_some_and(|(n, t)| *n <= 2 && t.elapsed() < hour)
+            })
+            .map(|f| f.hash)
+            .collect()
+    }
+
     /// Upload queue score factor of each waiting client: credits × file priority.
     pub fn queue_weights(&self) -> HashMap<Md4Hash, f32> {
         let mut prio: HashMap<Md4Hash, f32> = HashMap::new();
@@ -563,7 +586,12 @@ impl State {
                 let f = *prio
                     .entry(w.file)
                     .or_insert_with(|| self.upload_priority(&w.file).upload_weight());
-                (w.user_hash, self.ratio(&w.user_hash) * f)
+                let low =
+                    self.guard.punishment(&w.user_hash) == Some(protect::Punishment::LowScore);
+                (
+                    w.user_hash,
+                    self.ratio(&w.user_hash) * f * if low { 0.1 } else { 1.0 },
+                )
             })
             .collect()
     }
@@ -789,6 +817,8 @@ impl Engine {
                 searches: HashMap::new(),
                 next_search: 1,
                 uploads,
+                guard: protect::Guard::default(),
+                complete_reports: HashMap::new(),
                 credits,
                 my_notes,
                 notes: HashMap::new(),
@@ -1021,6 +1051,74 @@ impl Engine {
                 }
             }
         }
+    }
+
+    /// Applies the protection rules to a client after its hello; `true` = banned, drop it.
+    pub(crate) fn judge(&self, ip: IpAddr, user: Md4Hash, nick: &str, software: &str) -> bool {
+        let rules = {
+            let c = self.cfg();
+            if !c.protection {
+                return false;
+            }
+            c.leecher_rules.clone()
+        };
+        let mut st = self.state();
+        if st.is_lan_addr(&SocketAddr::new(ip, 0)) {
+            return false;
+        }
+        let known = st.guard.punished.contains_key(&user);
+        let Some(v) = st.guard.hello(&rules, user, ip, nick, software) else {
+            return false;
+        };
+        drop(st);
+        self.punish(ip, user, nick, &v, known)
+    }
+
+    /// A slot request: `true` = refuse it (no uploads, or banned for asking too often).
+    pub(crate) fn refuse_upload(&self, ip: IpAddr, user: Md4Hash) -> bool {
+        if !self.cfg().protection {
+            return false;
+        }
+        let mut st = self.state();
+        if st.is_lan_addr(&SocketAddr::new(ip, 0)) {
+            return false;
+        }
+        if let Some(p) = st.guard.punishment(&user) {
+            return p != protect::Punishment::LowScore;
+        }
+        let Some(v) = st.guard.ask(user) else {
+            return false;
+        };
+        drop(st);
+        self.punish(ip, user, "", &v, false)
+    }
+
+    fn punish(
+        &self,
+        ip: IpAddr,
+        user: Md4Hash,
+        nick: &str,
+        v: &protect::Verdict,
+        known: bool,
+    ) -> bool {
+        if !known {
+            let who = if nick.is_empty() {
+                ip.to_string()
+            } else {
+                format!("{nick} ({ip})")
+            };
+            self.log(
+                "info",
+                format!("Protection: {who} {}: {:?}", v.reason, v.action),
+            );
+        }
+        if v.action != protect::Punishment::Ban {
+            return false;
+        }
+        let mut st = self.state();
+        st.ban(ip);
+        st.uploads.cancel(&user);
+        true
     }
 
     /// Looks up our IPv6 again (it can change, e.g. temporary addresses) and tells the
@@ -2628,14 +2726,14 @@ impl Engine {
     }
 
     fn grant_slots(&self) {
-        let slots = self.cfg().upload_slots;
+        let (slots, auto) = {
+            let c = self.cfg();
+            (c.upload_slots, c.powershare_auto)
+        };
         let mut st = self.state();
-        let ratios: HashMap<Md4Hash, f32> = st
-            .uploads
-            .waiting
-            .iter()
-            .map(|w| (w.user_hash, st.ratio(&w.user_hash)))
-            .collect();
+        st.uploads.power = st.power_files(auto);
+        st.uploads.power_slots = (slots / 2).max(1);
+        let ratios = st.queue_weights();
         let (granted, call) = st
             .uploads
             .grant(slots, &|u| ratios.get(u).copied().unwrap_or(1.0));

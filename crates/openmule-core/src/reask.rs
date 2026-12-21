@@ -121,6 +121,10 @@ fn on_ping(e: &Engine, from: IpAddr, payload: &[u8]) -> Option<(Packet, Option<M
     // UDP v4+ peers append their part status before the complete-source count.
     let extended = r.remaining() > 2;
     let mut st = e.state();
+    if let [.., lo, hi] = payload[16..] {
+        st.complete_reports
+            .insert(file, (u16::from_le_bytes([lo, hi]), Instant::now()));
+    }
     let parts: Option<Option<Vec<bool>>> = if st.shared.contains_key(&file) {
         Some(None)
     } else {

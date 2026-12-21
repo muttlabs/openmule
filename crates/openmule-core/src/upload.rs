@@ -40,6 +40,10 @@ pub struct Waiter {
 pub struct UploadQueue {
     pub active: Vec<Slot>,
     pub waiting: Vec<Waiter>,
+    /// PowerShare files: their requesters go ahead of the queue...
+    pub power: std::collections::HashSet<Md4Hash>,
+    /// ...while fewer than this many slots serve them, so others always get some.
+    pub power_slots: usize,
 }
 
 /// A client forgets its place after this long without asking again.
@@ -74,8 +78,18 @@ impl UploadQueue {
         let now = Instant::now();
         let score =
             |w: &Waiter| now.duration_since(w.since).as_secs_f32().max(1.0) * ratio(&w.user_hash);
+        let boost = self
+            .active
+            .iter()
+            .filter(|s| self.power.contains(&s.file))
+            .count()
+            < self.power_slots;
+        let first = |w: &Waiter| boost && self.power.contains(&w.file);
         let mut idx: Vec<usize> = (0..self.waiting.len()).collect();
-        idx.sort_by(|&a, &b| score(&self.waiting[b]).total_cmp(&score(&self.waiting[a])));
+        idx.sort_by(|&a, &b| {
+            let (a, b) = (&self.waiting[a], &self.waiting[b]);
+            first(b).cmp(&first(a)).then(score(b).total_cmp(&score(a)))
+        });
         idx
     }
 
@@ -285,6 +299,29 @@ mod tests {
         assert_eq!(q.request(1, a, "", "", addr, f, 1, false, &one), Ok(()));
         assert_eq!(q.request(2, b, "", "", addr, f, 1, true, &one), Ok(()));
         assert!(q.is_active(2));
+    }
+
+    #[test]
+    fn powershare_goes_first_but_leaves_slots() {
+        let mut q = UploadQueue::default();
+        let addr = SocketAddr::from(SocketAddrV4::new([8, 8, 8, 8].into(), 1));
+        let one = |_: &Md4Hash| 1.0;
+        let (rare, common) = (Md4Hash::digest(b"rare"), Md4Hash::digest(b"common"));
+        q.power.insert(rare);
+        q.power_slots = 1;
+        let (a, b, c) = (
+            Md4Hash::digest(b"a"),
+            Md4Hash::digest(b"b"),
+            Md4Hash::digest(b"c"),
+        );
+        assert_eq!(
+            q.request(1, a, "", "", addr, common, 0, false, &one),
+            Err(1)
+        );
+        q.waiting[0].since -= Duration::from_secs(1000);
+        assert_eq!(q.request(2, b, "", "", addr, rare, 0, false, &one), Err(1));
+        assert_eq!(q.request(3, c, "", "", addr, rare, 0, false, &one), Err(2));
+        assert_eq!(q.grant(2, &one).0, [2, 1]);
     }
 
     #[test]

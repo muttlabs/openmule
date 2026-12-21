@@ -40,6 +40,19 @@ pub enum SourceState {
     Failed,
 }
 
+/// How a download picks its next part.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChunkSelection {
+    /// Finish started parts, then the rarest: completes parts quickly to share them.
+    #[default]
+    Rarest,
+    /// Always the rarest part, started or not: spreads rare parts across the network.
+    Spread,
+    /// In file order: for watching while downloading.
+    Sequential,
+}
+
 #[derive(Debug, Clone)]
 pub struct Source {
     pub client_id: u32,
@@ -284,7 +297,7 @@ impl Download {
     /// Up to `n` new blocks to request from a source with `avail` parts
     /// (`None` = all); `own` are the blocks this source already has pending.
     /// Order: with `preview`, the first and last parts, then the file in order;
-    /// otherwise partly downloaded parts first, then the rarest.
+    /// otherwise as `mode` says.
     /// When every missing block is taken (endgame), blocks another source is
     /// still fetching are requested a second time so a slow source cannot
     /// hold up the end of the file.
@@ -293,6 +306,7 @@ impl Download {
         avail: Option<&[bool]>,
         own: &[Range<u64>],
         n: usize,
+        mode: ChunkSelection,
     ) -> Vec<Range<u64>> {
         let count = self.part_count();
         let mut parts: Vec<u64> = (0..count)
@@ -321,7 +335,11 @@ impl Download {
             }
             let r = self.part_range(i);
             let missing: u64 = self.gaps.within(r.clone()).map(|g| g.end - g.start).sum();
-            (missing == r.end - r.start, rarity(i), i)
+            match mode {
+                ChunkSelection::Rarest => (missing == r.end - r.start, rarity(i), i),
+                ChunkSelection::Spread => (false, rarity(i), i),
+                ChunkSelection::Sequential => (false, 0, i),
+            }
         });
         let mut out = Vec::new();
         for &i in &parts {
@@ -684,14 +702,23 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("om-dl-{}", std::process::id()));
         let size = PARTSIZE + 1000;
         let mut d = Download::create(&dir, Md4Hash::default(), "x", size).unwrap();
-        let a = d.pick_blocks(None, &[], 3);
+        let a = d.pick_blocks(None, &[], 3, ChunkSelection::Rarest);
         assert_eq!(a[0], 0..EMBLOCKSIZE);
-        let b = d.pick_blocks(Some(&[false, true]), &[], 3);
+        let b = d.pick_blocks(Some(&[false, true]), &[], 3, ChunkSelection::Rarest);
         assert_eq!(b, [PARTSIZE..size]);
-        assert!(d.pick_blocks(Some(&[false, true]), &b, 3).is_empty());
+        assert!(
+            d.pick_blocks(Some(&[false, true]), &b, 3, ChunkSelection::Rarest)
+                .is_empty()
+        );
         // Endgame: an idle source doubles a block someone else is fetching, once.
-        assert_eq!(d.pick_blocks(Some(&[false, true]), &[], 3), b);
-        assert!(d.pick_blocks(Some(&[false, true]), &[], 3).is_empty());
+        assert_eq!(
+            d.pick_blocks(Some(&[false, true]), &[], 3, ChunkSelection::Rarest),
+            b
+        );
+        assert!(
+            d.pick_blocks(Some(&[false, true]), &[], 3, ChunkSelection::Rarest)
+                .is_empty()
+        );
         d.unreserve(&b[0]);
         assert_eq!(d.reserved.iter().filter(|r| **r == b[0]).count(), 1);
         d.unreserve(&b[0]);
@@ -718,11 +745,36 @@ mod tests {
         let mut order = Vec::new();
         for _ in 0..4 {
             let n = PARTSIZE.div_ceil(EMBLOCKSIZE) as usize;
-            order.push(starts(d.pick_blocks(None, &[], n)));
+            order.push(starts(d.pick_blocks(None, &[], n, ChunkSelection::Rarest)));
         }
         assert_eq!(order, [0, 3, 1, 2]);
         d.save().unwrap();
         assert!(Download::load(&d.met_path).unwrap().preview);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn chunk_selection_modes() {
+        let dir = std::env::temp_dir().join(format!("om-dlc-{}", std::process::id()));
+        let mut d = Download::create(&dir, Md4Hash::default(), "c", 3 * PARTSIZE).unwrap();
+        // Part 2 is the rarest; part 0 has been started.
+        for (i, parts) in [[true, true, false], [true, true, true], [true, true, false]]
+            .iter()
+            .enumerate()
+        {
+            let mut s = Source::new(i as u32 + 0x0100_0000, 4662);
+            s.parts = Some(parts.to_vec());
+            d.sources.insert((s.client_id, s.port), s);
+        }
+        d.gaps.fill(0..EMBLOCKSIZE);
+        let first = |d: &mut Download, m| {
+            let b = d.pick_blocks(None, &[], 1, m);
+            d.reserved.clear();
+            b[0].start / PARTSIZE
+        };
+        assert_eq!(first(&mut d, ChunkSelection::Rarest), 0);
+        assert_eq!(first(&mut d, ChunkSelection::Spread), 2);
+        assert_eq!(first(&mut d, ChunkSelection::Sequential), 0);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
