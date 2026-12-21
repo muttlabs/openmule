@@ -22,6 +22,7 @@ fn config(root: &Path) -> Config {
         auto_connect: false,
         kad: false,
         upnp: false,
+        countries: false,
         ..Config::default()
     }
 }

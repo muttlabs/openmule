@@ -53,6 +53,8 @@ pub const SESSION_MAX_BYTES: u64 = openmule_proto::PARTSIZE + 20 * 1024;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct UploadView {
+    /// Two-letter country code, "" if unknown.
+    pub country: String,
     pub nick: String,
     pub software: String,
     pub address: String,

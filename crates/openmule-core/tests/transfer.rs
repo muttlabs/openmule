@@ -20,6 +20,7 @@ fn config(root: &Path, name: &str) -> Config {
         auto_connect: false,
         kad: false,
         upnp: false,
+        countries: false,
         ..Config::default()
     }
 }

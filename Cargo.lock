@@ -2927,6 +2927,7 @@ name = "openmule-core"
 version = "0.1.1-rc.1"
 dependencies = [
  "base64ct",
+ "flate2",
  "fs4",
  "getrandom 0.3.4",
  "if-addrs",

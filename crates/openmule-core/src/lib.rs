@@ -6,6 +6,7 @@
 pub mod config;
 pub mod conn;
 pub mod download;
+pub mod geo;
 pub mod http;
 pub mod ipv6;
 pub mod kad;
@@ -309,6 +310,8 @@ pub struct Ipv6Status {
 #[derive(Debug, Clone, Serialize)]
 pub struct SourceView {
     pub address: String,
+    /// Two-letter country code, "" if unknown.
+    pub country: String,
     pub state: SourceState,
     pub software: String,
     pub queue_rank: u16,
@@ -414,6 +417,8 @@ pub struct State {
     pub searches: HashMap<u32, Search>,
     pub next_search: u32,
     pub uploads: UploadQueue,
+    /// Country list, once loaded (`countries` setting).
+    pub countries: Option<Arc<geo::Countries>>,
     /// Downloads the user cancelled (for the download validator).
     pub cancelled: HashSet<Md4Hash>,
     /// Anti-leecher and spam state.
@@ -846,6 +851,7 @@ impl Engine {
                 searches: HashMap::new(),
                 next_search: 1,
                 uploads,
+                countries: None,
                 cancelled,
                 guard: protect::Guard::default(),
                 complete_reports: HashMap::new(),
@@ -906,6 +912,9 @@ impl Engine {
         tokio::spawn(e.clone().rescan());
         if e.cfg().upnp {
             tokio::spawn(nat::map_ports(e.clone()));
+        }
+        if e.cfg().countries {
+            tokio::spawn(geo::run(e.clone()));
         }
         let (lan, bound) = {
             let c = e.cfg();
@@ -1943,6 +1952,14 @@ impl Engine {
             .sources
             .values()
             .map(|s| SourceView {
+                country: match (s.ipv6, &st.countries) {
+                    (_, None) => String::new(),
+                    (Some(ip), Some(c)) => c.lookup(ip.into()).unwrap_or_default(),
+                    (None, Some(c)) if !msg::is_low_id(s.client_id) => c
+                        .lookup(msg::id_to_ip(s.client_id).into())
+                        .unwrap_or_default(),
+                    _ => String::new(),
+                },
                 address: if let Some(ip) = s.ipv6 {
                     SocketAddr::from((ip, s.port)).to_string()
                 } else if msg::is_low_id(s.client_id) {
@@ -2292,12 +2309,19 @@ impl Engine {
         let weights = st.queue_weights();
         let ratio = |u: &Md4Hash| weights.get(u).copied().unwrap_or(1.0);
         let order = st.uploads.order(&ratio);
+        let country = |ip: IpAddr| {
+            st.countries
+                .as_ref()
+                .and_then(|c| c.lookup(ip))
+                .unwrap_or_default()
+        };
         UploadsView {
             active: st
                 .uploads
                 .active
                 .iter()
                 .map(|s| UploadView {
+                    country: country(s.addr.ip()),
                     nick: s.nick.clone(),
                     software: s.software.clone(),
                     address: s.addr.to_string(),
@@ -2314,6 +2338,7 @@ impl Engine {
                 .map(|(rank, &i)| {
                     let w = &st.uploads.waiting[i];
                     UploadView {
+                        country: country(w.addr.ip()),
                         nick: w.nick.clone(),
                         software: w.software.clone(),
                         address: w.addr.to_string(),
@@ -3104,6 +3129,7 @@ mod tests {
                 auto_connect: false,
                 kad: false,
                 upnp: false,
+                countries: false,
                 ..Config::default()
             }
         };
@@ -3156,6 +3182,7 @@ mod tests {
             auto_connect: false,
             kad: false,
             upnp: false,
+            countries: false,
             ..Config::default()
         };
         let e = Engine::start(c).await.unwrap();
@@ -3192,6 +3219,7 @@ mod tests {
             auto_connect: false,
             kad: false,
             upnp: false,
+            countries: false,
             saved_searches: vec![saved.clone()],
             ..Config::default()
         };
