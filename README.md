@@ -142,7 +142,18 @@ eD2K and Kad ecosystem. Its protocol logic is derived from:
   Community developers.
 - **[aMule](https://github.com/amule-org/amule)**: the aMule team and contributors.
 
-openmule is an independent project, not affiliated with or endorsed by either.
+openmule also speaks protocol extensions that other projects designed and documented, so
+it works with them:
+
+- **[eMuleAI](https://github.com/eMuleAI/eMuleAI)**: NAT traversal between LowIDs (NAT-T)
+  and its Kad IPv6 tag.
+- **[emule-qt](https://github.com/ModderMule/emule-qt)**: IPv6 peers and IPv6 lines in the IP filter.
+- **[ed2k-server](https://github.com/andrey23127/ed2k-server)**: the IPv6 server callback
+  and the LowID hole punch.
+- **aMule's protocol documents** (`docs/IPv6.md`, `docs/NAT_T_Protocol.md`), which
+  describe these extensions as aMule implements them.
+
+openmule is an independent project, not affiliated with or endorsed by any of them.
 
 Country flags use [IP Geolocation by DB-IP](https://db-ip.com), licensed
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).

@@ -11,6 +11,16 @@ openmule is GPL too (see ADR 0001). We gratefully credit their authors; see
 | aMule (3.x, maintained) | <https://github.com/amule-org/amule> | `master` @ 2026-12-18 (3.2.0+) |
 | aMule (old org, unmaintained) | <https://github.com/amule-project/amule> | for history only |
 
+Protocol extensions openmule speaks for compatibility, with the projects that designed
+them (credited in `README.md` too). aMule's `docs/IPv6.md`, `docs/IPv6_Server_Sources.md`
+and `docs/NAT_T_Protocol.md` describe them on the wire.
+
+| Extension | Project | Repository |
+|---|---|---|
+| NAT-T over QUIC (`0xB2` frames, `EAQC`, `EAQN1`), Kad IPv6 tag | eMuleAI | <https://github.com/eMuleAI/eMuleAI> |
+| IPv6 peers, IPv6 IP filter lines | emule-qt | <https://github.com/ModderMule/emule-qt> |
+| IPv6 server callback, LowID hole punch (`0x60`–`0x62`, `0x9F`) | ed2k-server | <https://github.com/andrey23127/ed2k-server> |
+
 Upstream sources are **never** committed to this repository. Fetch them into a
 sibling scratch directory:
 
