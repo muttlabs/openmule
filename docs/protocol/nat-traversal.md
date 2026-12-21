@@ -122,7 +122,8 @@ emule-qt.
   0 or the forward answers our own request. Identical forwards within 10 s and more than 20
   a minute are dropped.
 - **Server UDP key.** The key comes with the server's status answer and is for the public
-  IP we had then; a new public IP makes it stale. With our public IP known, the status ping
+  IP we had then; a new public IP makes it stale, and so does learning ours when the key
+  came while it was unknown. With our public IP known, the status ping
   goes obfuscated first (`<challenge 4>` and up to 15 random bytes, raw, to TCP port + 12;
   the answer comes server-way keyed with the challenge and always carries the key), plain 20
   s later if unanswered. A plain answer without a key keeps the one we have. When a NAT

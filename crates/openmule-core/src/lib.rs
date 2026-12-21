@@ -222,8 +222,8 @@ pub struct ServerInfo {
     pub last_ping: Option<Instant>,
     /// The obfuscated status ping waits for its answer since then (20 s, then plain).
     pub crypt_ping: Option<Instant>,
-    /// Set when a status answer of this run gave the UDP key: our public IP then. The key
-    /// is for that IP only.
+    /// Set when a status answer of this run gave the UDP key: our public IP then (`None`
+    /// if unknown). The key is for that IP only.
     pub udp_key_for: Option<Option<Ipv4Addr>>,
     /// A NAT callback needs the key: ping early, at this time.
     pub recover_at: Option<Instant>,

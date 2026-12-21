@@ -164,10 +164,9 @@ pub(crate) fn way(st: &State, server: SocketAddrV4) -> Option<Way> {
     let s = st.servers.iter().find(|s| s.addr() == server)?;
     let port = s.entry.number(st::UDPPORTOBFUSCATION) as u16;
     let key = s.entry.number(st::UDPKEY) as u32;
-    // The key is for the public IP we had when it came; another one makes it stale.
-    let fresh = s
-        .udp_key_for
-        .is_some_and(|ip| ip.is_none() || ip == st.public_ip());
+    // The key is for the public IP we had when it came; another one makes it stale. One
+    // that came while ours was unknown lasts until we learn it: it may be for another.
+    let fresh = s.udp_key_for == Some(st.public_ip());
     (port != 0 && key != 0 && fresh).then_some(Way {
         to: SocketAddrV4::new(*server.ip(), port),
         key,
