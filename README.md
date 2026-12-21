@@ -143,6 +143,9 @@ eD2K and Kad ecosystem. Its protocol logic is derived from:
 
 openmule is an independent project, not affiliated with or endorsed by either.
 
+Country flags use [IP Geolocation by DB-IP](https://db-ip.com), licensed
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+
 ## License
 
 openmule is free software under the [GNU General Public License v3.0 or later](LICENSE).

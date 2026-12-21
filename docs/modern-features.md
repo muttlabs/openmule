@@ -66,3 +66,17 @@ S ≤ 1 week, M ≤ 1 month, L > 1 month (one developer).
 | B3 | Cross-network source matching: when a file's SHA-1/BTIH/ed2k hashes are known (e.g. from magnet links with multiple `xt`), fetch from both networks and verify per network | Faster, more resilient downloads | L |
 | B4 | IPFS export/import of completed files (publish CID, fetch by CID) | Experimental bridging to content-addressed web | M |
 | B5 | Local network peer discovery (mDNS) for LAN transfers at full speed | Home/office use — **done** | M |
+
+## From eMuleAI and emule-qt
+| # | Feature | Value | Effort |
+|---|---|---|---|
+| E1 | Save and reload each download's best sources | Resume at speed — **done** | S |
+| E2 | Upload queue that survives a restart with earned wait times | Fair to waiting peers — **done** | S |
+| E3 | PowerShare: rare-file requesters first, half the slots kept for others | Spreads rare files — **done** | S |
+| E4 | Country flags (DB-IP Lite) | Context on peers — **done** | S |
+| E5 | Hardened Kad: one node per IP, ten per /24, public IP from two agreeing peers | Resists routing attacks — **done** | M |
+| E6 | Anti-leecher protection: hash changers, aggressive askers, user rules | Fair sharing — **done** | M |
+| E7 | Download validator for files finished or cancelled before | Fewer duplicates — **done** | S |
+| E8 | Part selection modes: rarest, spread, sequential | Swarm health or streaming — **done** | S |
+| E9 | Random ports at each start; chat spam filter | Harder to block; less spam — **done** (no chat captcha yet) | S |
+| E10 | NAT traversal between LowIDs (aMule/eMuleAI NAT-T over uTP and QUIC) | LowID↔LowID transfers — see N2/N3 | L |

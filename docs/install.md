@@ -177,6 +177,11 @@ Settings are stored in `openmule.toml` in the data folder and can be changed in
 | `require_obfuscation` | `false` | only talk to clients that obfuscate their traffic; fewer sources |
 | `bind_address` | | a local IPv4 address (a VPN's, say) that all eD2K and Kad traffic uses; if it disappears, all traffic stops until it is back |
 | `check_updates` | `true` | look for a new release once a day |
+| `random_ports` | `false` | pick new random TCP and UDP ports at every start |
+| `countries` | `true` | show each peer's country; downloads [DB-IP](https://db-ip.com)'s free country list (CC BY 4.0) once a month |
+| `powershare_auto` | `true` | serve requesters of rare files first (see below) |
+| `chunk_selection` | `rarest` | which parts downloads fetch first: `rarest`, `spread` or `sequential` |
+| `protection`, `message_filter`, `download_validator` | `true` | anti-leecher rules, chat spam filter, asking before a file is downloaded again |
 
 `openmuled print-config` prints the complete list with the current values.
 
@@ -222,6 +227,37 @@ them too. Transfers between them skip the speed limits and the upload queue, sin
 never touch your internet connection. Others only see that you run openmule (your user hash,
 nick and port), never what you share. It is off while `bind_address` is set, and both
 computers need it on to find each other; it uses UDP port 5353, so allow it in your firewall.
+
+### Uploads and parts
+
+- **PowerShare.** People asking for a rare file get an upload slot before the queue. A file
+  is rare when you set its upload priority to **Release**, or, with `powershare_auto`, when
+  the people asking for it say they know two complete sources or fewer. At most half the
+  slots go this way, so everyone else still gets some.
+- **The upload queue survives a restart**, and every client keeps the time it has waited.
+  Each download's best sources are kept too (`sources.json`), so it resumes at speed.
+- **Which parts first** (`chunk_selection`): `rarest` finishes started parts and then takes
+  the rarest, so you can share them soon; `spread` always takes the rarest, which helps a new
+  file spread; `sequential` goes in order, to watch while downloading.
+
+### Protection
+
+With **Protect me from leechers** on, openmule bans for two hours clients that change their
+user hash (more than three from one IP within an hour) and clients that ask for a slot four
+times within ten minutes. You can add rules that match text in a client's nick or software
+(mod name included) and ban it, never upload to it, or upload to it last:
+
+```toml
+[[leecher_rules]]
+field = "software"   # or "nick"
+pattern = "badmod"
+action = "no_upload" # ban, no_upload or low_score
+```
+
+Computers found on your local network are never punished. **Filter spam messages** drops
+chat messages with web links and floods. **Ask before downloading a file again** asks when
+you add a file you finished or cancelled before; the API answers such a request with 409 and
+takes `"force": true` to go ahead.
 
 ### Safety
 
