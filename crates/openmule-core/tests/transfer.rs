@@ -37,6 +37,24 @@ fn pseudo_random(len: usize) -> Vec<u8> {
         .collect()
 }
 
+/// Flips one byte in place and keeps the modification time: damage the owner can't see,
+/// unlike a rewrite, which makes the file unshared until it is hashed again.
+fn damage(path: &Path, at: usize) {
+    use std::io::{Read, Seek, SeekFrom, Write};
+    let mut f = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .unwrap();
+    let when = f.metadata().unwrap().modified().unwrap();
+    let mut b = [0];
+    f.seek(SeekFrom::Start(at as u64)).unwrap();
+    f.read_exact(&mut b).unwrap();
+    f.seek(SeekFrom::Start(at as u64)).unwrap();
+    f.write_all(&[b[0] ^ 0xFF]).unwrap();
+    f.set_modified(when).unwrap();
+}
+
 async fn wait_for(what: &str, secs: u64, mut f: impl FnMut() -> bool) {
     for _ in 0..secs * 10 {
         if f() {
@@ -141,9 +159,7 @@ async fn aich_repairs_a_corrupt_part() {
     );
     // Damage one byte in block 5 after hashing: Alice now serves it wrong.
     let bad = 5 * EMBLOCKSIZE as usize + 10;
-    let mut broken = data.clone();
-    broken[bad] ^= 0xFF;
-    std::fs::write(&path, &broken).unwrap();
+    damage(&path, bad);
     bob.add_link(&format!("{link}|sources,127.0.0.1:{}|/", alice.tcp_port))
         .await
         .unwrap();
@@ -172,13 +188,7 @@ async fn aich_repairs_a_corrupt_part() {
         !logged(&bob, "Part 0 of a download was corrupt"),
         "healed too late: part 0 was already complete"
     );
-    // In place: a rewrite would truncate the file under Alice's open handle.
-    {
-        use std::io::{Seek, SeekFrom, Write};
-        let mut f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
-        f.seek(SeekFrom::Start(bad as u64)).unwrap();
-        f.write_all(&data[bad..=bad]).unwrap();
-    }
+    damage(&path, bad);
     wait_for("the bad part", 120, || {
         logged(&bob, "Part 0 of a download was corrupt")
     })
@@ -209,7 +219,7 @@ async fn persistent_corruption_bans_the_source() {
     let _ = std::fs::remove_dir_all(&root);
     let (ca, cb) = (config(&root, "alice"), config(&root, "bob"));
     std::fs::create_dir_all(&ca.shared_dirs[0]).unwrap();
-    let mut data = pseudo_random(PARTSIZE as usize + 50_000);
+    let data = pseudo_random(PARTSIZE as usize + 50_000);
     let path = ca.shared_dirs[0].join("sample.bin");
     std::fs::write(&path, &data).unwrap();
 
@@ -217,8 +227,7 @@ async fn persistent_corruption_bans_the_source() {
     let bob = Engine::start(cb).await.unwrap();
     wait_for("alice to hash", 60, || alice.library().len() == 1).await;
     let link = alice.library()[0].link.clone();
-    data[5 * EMBLOCKSIZE as usize + 10] ^= 0xFF;
-    std::fs::write(&path, &data).unwrap();
+    damage(&path, 5 * EMBLOCKSIZE as usize + 10);
     bob.add_link(&format!("{link}|sources,127.0.0.1:{}|/", alice.tcp_port))
         .await
         .unwrap();
@@ -236,9 +245,28 @@ async fn persistent_corruption_bans_the_source() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn upload_survives_a_file_changed_on_disk() {
+async fn upload_survives_a_file_that_shrinks() {
+    // Reads past the new end fail.
+    upload_of_a_changed_file("shrinks", |p| std::fs::write(p, b"rewritten").unwrap(), 9).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn upload_stops_for_a_file_rewritten_in_place() {
+    // Same size, so reads still work: only the modification time tells.
+    let size = 2 * PARTSIZE as usize;
+    let rewrite = |p: &Path| {
+        let f = std::fs::File::create(p).unwrap();
+        std::io::Write::write_all(&mut &f, &vec![7; size]).unwrap();
+        // Hashing and the rewrite may share a second; mtimes are compared in seconds.
+        f.set_modified(std::time::SystemTime::now() + Duration::from_secs(5))
+            .unwrap();
+    };
+    upload_of_a_changed_file("rewritten", rewrite, size as u64).await;
+}
+
+async fn upload_of_a_changed_file(name: &str, change: impl Fn(&Path), new_size: u64) {
     let root: PathBuf =
-        std::env::temp_dir().join(format!("openmule-changed-{}", std::process::id()));
+        std::env::temp_dir().join(format!("openmule-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let (ca, mut cb) = (config(&root, "alice"), config(&root, "bob"));
     cb.max_download_kbps = 512;
@@ -258,8 +286,7 @@ async fn upload_survives_a_file_changed_on_disk() {
         bob.downloads().first().is_some_and(|d| d.completed > 0)
     })
     .await;
-    // The file shrinks under the upload: reads past its new end fail.
-    std::fs::write(&path, b"rewritten").unwrap();
+    change(&path);
     let logged = |e: &Engine, text: &str| e.logs().iter().any(|l| format!("{l:?}").contains(text));
     wait_for("the read error", 30, || logged(&alice, "Cannot upload")).await;
     // Bob drops Alice as a source of that file instead of waiting on a dead session.
@@ -272,7 +299,7 @@ async fn upload_survives_a_file_changed_on_disk() {
     .await;
     // Alice shares the file again under its new content.
     wait_for("alice to rehash", 60, || {
-        alice.library().iter().any(|f| f.file.size == 9)
+        alice.library().iter().any(|f| f.file.size == new_size)
     })
     .await;
     assert!(alice.library().iter().all(|f| f.file.hash != file));

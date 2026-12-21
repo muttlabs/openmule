@@ -30,6 +30,9 @@ pub struct SharedFile {
     /// AICH master hash; the block hashes live in the engine (known2_64.met).
     #[serde(serialize_with = "ser_aich")]
     pub aich: Option<AichHash>,
+    /// Modification time when hashed; another one means the file changed since.
+    #[serde(skip)]
+    pub mtime: u32,
 }
 
 fn ser_aich<S: serde::Serializer>(a: &Option<AichHash>, s: S) -> Result<S::Ok, S::Error> {
@@ -39,9 +42,12 @@ fn ser_aich<S: serde::Serializer>(a: &Option<AichHash>, s: S) -> Result<S::Ok, S
     }
 }
 
-fn mtime(p: &Path) -> u32 {
-    std::fs::metadata(p)
-        .and_then(|m| m.modified())
+pub(crate) fn mtime(p: &Path) -> u32 {
+    std::fs::metadata(p).map_or(0, |m| mtime_of(&m))
+}
+
+pub(crate) fn mtime_of(m: &std::fs::Metadata) -> u32 {
+    m.modified()
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map(|d| d.as_secs() as u32)
@@ -114,6 +120,7 @@ pub fn share(
                     .and_then(Tag::as_u64)
                     .map_or(Priority::Auto, Priority::from_met),
                 aich: Some(aich),
+                mtime: mt,
             },
             None,
         ));
@@ -166,6 +173,7 @@ pub fn share(
             accepted: 0,
             priority,
             aich: Some(aich),
+            mtime: mt,
         },
         Some(leaves),
     ))

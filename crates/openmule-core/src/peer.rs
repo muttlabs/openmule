@@ -1558,6 +1558,7 @@ impl Session {
                 name: f.name.clone(),
                 size: f.size,
                 path: f.path.clone(),
+                stamp: Some((f.size, f.mtime)),
                 parts: None,
                 part_hashes: f.part_hashes.clone(),
                 gaps: Vec::new(),
@@ -1575,6 +1576,7 @@ impl Session {
             name: d.name.clone(),
             size: d.size,
             path: d.data_path.clone(),
+            stamp: None,
             parts: Some(parts),
             part_hashes: d.part_hashes.clone(),
             gaps: d.gaps.0.clone(),
@@ -1600,7 +1602,7 @@ impl Session {
             return Ok(());
         };
         let mut data = vec![0; len];
-        if let Err(err) = self.read_block(&info.path, start, &mut data) {
+        if let Err(err) = self.read_block(&info.path, info.stamp, start, &mut data) {
             return self
                 .upload_failed(wr, hash, &info.path, info.parts.is_none(), err)
                 .await;
@@ -1627,11 +1629,24 @@ impl Session {
         Ok(())
     }
 
-    fn read_block(&mut self, path: &Path, start: u64, data: &mut [u8]) -> io::Result<()> {
+    fn read_block(
+        &mut self,
+        path: &Path,
+        stamp: Option<(u64, u32)>,
+        start: u64,
+        data: &mut [u8],
+    ) -> io::Result<()> {
         if self.up_handle.as_ref().is_none_or(|(p, _)| p != path) {
             self.up_handle = Some((path.to_path_buf(), File::open(path)?));
         }
         let (_, file) = self.up_handle.as_mut().expect("opened above");
+        // A file rewritten since it was hashed would be sent under its old hash.
+        if let Some(stamp) = stamp {
+            let m = file.metadata()?;
+            if (m.len(), crate::library::mtime_of(&m)) != stamp {
+                return Err(io::Error::other("changed since it was hashed"));
+            }
+        }
         file.seek(SeekFrom::Start(start))?;
         file.read_exact(data)
     }
@@ -1707,6 +1722,9 @@ struct UploadInfo {
     name: String,
     size: u64,
     path: PathBuf,
+    /// Size and modification time when hashed, for shared files; we write partial
+    /// files ourselves.
+    stamp: Option<(u64, u32)>,
     /// Complete parts, for partial files.
     parts: Option<Vec<bool>>,
     part_hashes: Vec<Md4Hash>,

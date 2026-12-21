@@ -3086,6 +3086,7 @@ impl Engine {
                     priority: Priority::Auto,
                     // Filled in by the rescan below, which builds the AICH set.
                     aich: None,
+                    mtime: library::mtime(&dest),
                 };
                 st.shared.insert(*hash, file);
                 drop(st);
