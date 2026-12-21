@@ -58,8 +58,11 @@ fn main() {
             for a in std::env::args().filter(|a| a.starts_with("ed2k://")) {
                 add_link(app.handle(), &a);
             }
-            let init = format!("window.__OPENMULE_URL__ = {:?};", url);
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+            let mut init = format!("window.__OPENMULE_URL__ = {:?};", url);
+            if cfg!(target_os = "macos") {
+                init.push_str("document.documentElement.classList.add('overlay-titlebar');");
+            }
+            let win = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("openmule")
                 .inner_size(1280.0, 820.0)
                 .min_inner_size(380.0, 500.0)
@@ -71,8 +74,14 @@ fn main() {
                         return false;
                     }
                     true
-                })
-                .build()?;
+                });
+            // macOS: no separate title bar, the window buttons float over the sidebar.
+            #[cfg(target_os = "macos")]
+            let win = win
+                .title_bar_style(tauri::TitleBarStyle::Overlay)
+                .hidden_title(true)
+                .traffic_light_position(tauri::LogicalPosition::new(18.0, 22.0));
+            win.build()?;
             tray(app.handle())?;
             Ok(())
         })

@@ -144,7 +144,7 @@
   <Login offline={!picking && app.authorized !== false} done={() => (picking = false)} />
 {:else}
   <div class="app">
-    <nav class="nav" class:open={menuOpen} aria-label={t("Main")}>
+    <nav class="nav" class:open={menuOpen} aria-label={t("Main")} data-tauri-drag-region>
       <div class="brand"><Logo /><b>openmule</b></div>
       <h2>{t("Downloads")}</h2>
       {#each states as [f, label, icon] (f)}
@@ -182,7 +182,7 @@
       </a>
     </nav>
     <div class="main">
-      <header class="topbar">
+      <header class="topbar" data-tauri-drag-region>
         <button class="icon-btn menu-btn" aria-label={t("Menu")} onclick={() => (menuOpen = !menuOpen)}><Icon name="menu" /></button>
         <form class="addbox" onsubmit={submit}>
           <Icon name="plus" />

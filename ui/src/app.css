@@ -297,6 +297,13 @@ textarea.input { font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; 
 .menu-btn { display: none; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 
+/* macOS desktop app: the title bar is see-through, so the window buttons sit on the
+   sidebar (pushed down to clear them) and the narrow layout's top bar (pushed right). */
+.overlay-titlebar .nav { padding-top: 40px; }
+@media (max-width: 860px) {
+  .overlay-titlebar .topbar { padding-left: 84px; }
+}
+
 /* Phones and narrow windows: the sidebar becomes a drawer, the details drawer goes full width. */
 @media (max-width: 860px) {
   .app { grid-template-columns: 1fr; }
@@ -508,6 +515,7 @@ dialog.confirm .btn.danger { background: var(--bad); border-color: var(--bad); c
 .srow .lab small { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; line-height: 1.35; }
 .srow > .input, .srow > .pick { flex: 1; min-width: 0; }
 .srow > .input.num-in { flex: 0 0 140px; text-align: right; }
+.num-in::-webkit-inner-spin-button { margin-inline-start: 8px; }
 .srow .cat-name { flex: 0 0 170px; }
 .srow .switch { flex: 1; flex-direction: row-reverse; justify-content: space-between; min-width: 0; }
 .srow .switch .label { min-width: 0; }

@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "The UI talks to the openmule HTTP API; it only asks Tauri to pick a folder and to open or reveal downloaded files.",
+  "description": "The UI talks to the openmule HTTP API; it only asks Tauri to pick a folder and to open or reveal downloaded files, and to move the window by its top bar.",
   "windows": ["main"],
-  "permissions": ["core:default", "dialog:allow-open", "opener:allow-reveal-item-in-dir", { "identifier": "opener:allow-open-path", "allow": [{ "path": "**" }] }]
+  "permissions": ["core:default", "core:window:allow-start-dragging", "dialog:allow-open", "opener:allow-reveal-item-in-dir", { "identifier": "opener:allow-open-path", "allow": [{ "path": "**" }] }]
 }
