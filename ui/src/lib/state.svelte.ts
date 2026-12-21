@@ -135,7 +135,11 @@ export async function refreshLists() {
 
 let stopEvents: (() => void) | null = null;
 
+/** When the last event came: the rate event comes every second while the stream works. */
+let lastEvent = 0;
+
 function onEvent(e: EngineEvent) {
+  lastEvent = Date.now();
   switch (e.type) {
     case "download_completed":
       toast(t("Download complete: {name}", { name: e.name }));
@@ -151,6 +155,11 @@ function onEvent(e: EngineEvent) {
     case "message":
       toast(`${e.from}: ${e.text}`);
       break;
+    // Every 2 s while they change: no need to ask for them.
+    case "transfers":
+      app.downloads = e.downloads;
+      app.uploads = e.uploads;
+      return;
     // Every second, hidden or not: the rate graph has no gaps and needs no polling.
     case "stats":
       app.history.push({ down: e.download_rate, up: e.upload_rate });
@@ -172,7 +181,7 @@ function onEvent(e: EngineEvent) {
       break;
   }
   if (e.type === "server" || e.type === "kad") refreshStatus();
-  if (e.type !== "log") { app.tick++; refreshLists(); }
+  if (e.type !== "log") app.tick++;
 }
 
 function notify(title: string, body: string) {
@@ -192,8 +201,13 @@ export async function start() {
   // A hidden window (another tab, minimised) skips the polls; events still arrive, and
   // it catches up as soon as it is shown.
   // Rates come with the events; the rest of the status changes slowly or sends an event.
-  timer = setInterval(() => { if (!document.hidden) { refreshStatus(); refreshLists(); } }, 2000);
-  stopEvents = events(onEvent);
+  // The lists come with the events; polled only while those don't arrive.
+  timer = setInterval(() => {
+    if (document.hidden) return;
+    refreshStatus();
+    if (Date.now() - lastEvent > 5000) refreshLists();
+  }, 2000);
+  stopEvents = events(onEvent, refreshLists);
   if ("Notification" in window && Notification.permission === "default") {
     // Asked once, on the first user gesture, as browsers require.
     window.addEventListener("pointerdown", () => Notification.requestPermission(), { once: true });

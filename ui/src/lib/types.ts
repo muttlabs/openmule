@@ -72,6 +72,7 @@ export interface LeecherRule { field: "nick" | "software"; pattern: string; acti
 export interface Profile { name: string; max_upload_kbps: number; max_download_kbps: number; upload_slots: number; max_connections: number }
 export interface Category { name: string; incoming_dir: string }
 export type EngineEvent =
+  | { type: "transfers"; downloads: Download[]; uploads: Uploads }
   | { type: "log"; level: string; message: string }
   | { type: "server"; connected: boolean; name: string; high_id: boolean }
   | { type: "kad"; connected: boolean; contacts: number; firewalled: boolean }

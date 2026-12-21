@@ -69,6 +69,11 @@ pub const VERSION: (u32, u32, u32) = (0, 1, 1);
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
+    /// The download and upload lists, every 2 s while they change and someone listens.
+    Transfers {
+        downloads: Vec<DownloadView>,
+        uploads: UploadsView,
+    },
     Log {
         level: &'static str,
         message: String,
@@ -427,6 +432,8 @@ pub struct Totals {
 pub const BAN_TIME: Duration = Duration::from_secs(2 * 3600);
 
 pub struct State {
+    /// Digest of the transfer lists last sent with [`Event::Transfers`].
+    pub transfers_sent: u64,
     pub servers: Vec<ServerInfo>,
     pub server: Option<ConnectedServer>,
     pub server_connecting: bool,
@@ -891,6 +898,7 @@ impl Engine {
                 aich_sets,
                 downloads,
                 searches: HashMap::new(),
+                transfers_sent: 0,
                 next_search: 1,
                 uploads,
                 countries: None,
@@ -2564,6 +2572,9 @@ impl Engine {
                 self.watch_bind_address();
             }
             self.update_rates();
+            if n.is_multiple_of(2) {
+                self.push_transfers();
+            }
             self.connect_sources();
             natcb::tick(&self);
             self.grant_slots();
@@ -2630,6 +2641,25 @@ impl Engine {
             self.log("warn", format!("Could not download the server list: {e}"));
         }
         self.connect_server(None);
+    }
+
+    /// Sends the transfer lists when they changed, so front-ends need not poll them.
+    fn push_transfers(&self) {
+        if self.events.receiver_count() == 0 {
+            return;
+        }
+        let (downloads, uploads) = (self.downloads(), self.uploads());
+        let digest = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            serde_json::to_vec(&(&downloads, &uploads))
+                .unwrap_or_default()
+                .hash(&mut h);
+            h.finish()
+        };
+        if std::mem::replace(&mut self.state().transfers_sent, digest) != digest {
+            self.emit(Event::Transfers { downloads, uploads });
+        }
     }
 
     fn update_rates(&self) {
@@ -4001,6 +4031,40 @@ mod tests {
             Err(CANCELLED_BEFORE.into())
         );
         e.add_download_as(h, "a.bin", 1000, true).unwrap();
+        e.shutdown().await;
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn transfer_lists_are_pushed_when_they_change() {
+        let root = std::env::temp_dir().join(format!("openmule-push-{}", util::random_u32()));
+        let c = Config {
+            tcp_port: 0,
+            udp_port: 0,
+            data_dir: root.join("config"),
+            temp_dir: root.join("temp"),
+            incoming_dir: root.join("incoming"),
+            auto_connect: false,
+            kad: false,
+            upnp: false,
+            countries: false,
+            ..Config::default()
+        };
+        let e = Engine::start(c).await.unwrap();
+        let mut events = e.subscribe();
+        let h = Md4Hash([9; 16]);
+        e.add_download(h, "pushed.bin", 1000).unwrap();
+        e.pause(&h);
+        let mut lists = 0;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(7);
+        while let Ok(Ok(ev)) = tokio::time::timeout_at(deadline, events.recv()).await {
+            if let Event::Transfers { downloads, .. } = ev {
+                assert!(downloads.iter().any(|d| d.name == "pushed.bin"));
+                lists += 1;
+            }
+        }
+        // Once, not every 2 s: nothing changed after that.
+        assert_eq!(lists, 1);
         e.shutdown().await;
         let _ = std::fs::remove_dir_all(&root);
     }

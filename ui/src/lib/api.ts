@@ -66,9 +66,11 @@ export const del = <T>(path: string) => api<T>("DELETE", path);
 export const put = <T>(path: string, body: unknown) => api<T>("PUT", path, body);
 
 /** Live engine events over SSE; reconnects by itself. Returns a stop function. */
-export function events(on: (e: EngineEvent) => void): () => void {
+export function events(on: (e: EngineEvent) => void, opened?: () => void): () => void {
   const q = conn.token ? `?token=${encodeURIComponent(conn.token)}` : "";
   const es = new EventSource(`${conn.url}/api/v1/events${q}`);
+  // Also after a reconnect: what changed meanwhile was not sent.
+  if (opened) es.onopen = opened;
   es.onmessage = (m) => {
     try { on(JSON.parse(m.data)); } catch { /* ignore malformed */ }
   };
