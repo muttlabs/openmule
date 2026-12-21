@@ -12,7 +12,9 @@ export interface Status {
   download_rate: number; upload_rate: number; downloaded_total: number; uploaded_total: number;
   shared_files: number; downloads: number; connections: number; issues: Issue[];
   update: { version: string; url: string } | null;
+  ipv6: { address: string | null; advertised: boolean; state: Ipv6State };
 }
+export type Ipv6State = "off" | "no_address" | "never" | "always" | "unreachable" | "verified_by_server" | "verified_by_peer" | "waiting" | "unverified";
 export type DlStatus = "downloading" | "paused" | "completing" | "complete" | "error";
 export type SourceState = "idle" | "connecting" | "asking" | "queued" | "downloading" | "no_needed_parts" | "failed";
 export interface SourceView { address: string; state: SourceState; software: string; queue_rank: number; available_parts: number | null }
@@ -60,7 +62,7 @@ export interface LogEntry { time: number; level: string; message: string }
 export interface Config {
   nick: string; tcp_port: number; udp_port: number; data_dir: string; temp_dir: string; incoming_dir: string;
   shared_dirs: string[]; max_upload_kbps: number; max_download_kbps: number; upload_slots: number;
-  max_connections: number; obfuscation: boolean; require_obfuscation: boolean; auto_connect: boolean; kad: boolean; upnp: boolean; lan_discovery: boolean;
+  max_connections: number; obfuscation: boolean; require_obfuscation: boolean; auto_connect: boolean; kad: boolean; upnp: boolean; lan_discovery: boolean; ipv6: boolean; ipv6_advertise: "verified" | "always" | "never";
   server_met_url: string; nodes_dat_url: string; api_bind: string; api_token: string; web_dir: string; proxy: string; bind_address: string;
   categories: Category[]; setup_done: boolean; profiles: Profile[]; check_updates: boolean; saved_searches: SavedSearch[];
 }

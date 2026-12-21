@@ -171,6 +171,8 @@ Settings are stored in `openmule.toml` in the data folder and can be changed in
 | `api_bind` | `127.0.0.1:4680` | where the web UI and API listen |
 | `api_token` | | access token; required when `api_bind` is not loopback |
 | `proxy` | | `socks5://[user:pass@]host:port` or `http://…`, for TCP traffic |
+| `ipv6` | `true` | talk to peers over IPv6 too; off while `proxy` or `bind_address` is set |
+| `ipv6_advertise` | `verified` | when peers learn our IPv6: `verified` (once a server tested it), `always` or `never` |
 | `lan_discovery` | `false` | find other openmule instances on the local network and download from them at full speed |
 | `require_obfuscation` | `false` | only talk to clients that obfuscate their traffic; fewer sources |
 | `bind_address` | | a local IPv4 address (a VPN's, say) that all eD2K and Kad traffic uses; if it disappears, all traffic stops until it is back |
@@ -191,6 +193,20 @@ type = "Iso"          # optional: Audio, Video, Image, Doc, Pro, Arc, Iso
 min_size = 100000000  # optional, in bytes
 every_hours = 12      # default 6
 ```
+
+### IPv6
+
+openmule takes peers over IPv6 as well as IPv4, the way aMule 3, eMuleAI and emule-qt do. It
+helps most with a Low ID: two users who cannot reach each other over IPv4 often can over IPv6.
+
+- A second listener takes IPv6 connections on the same TCP port. Open that port for IPv6 in
+  your router's firewall too; many routers block incoming IPv6 by default.
+- Peers who know your IPv6 connect only there, so openmule tells them only once it is known
+  to work: a server that supports it tests the address first, or someone from outside your
+  network connected to it. Set `ipv6_advertise = "always"` if you know the port is open, or
+  `"never"` to keep it to yourself. **Network** shows the address and its state.
+- Sources come from servers that list IPv6 users and from Kad. Kad itself, UDP and the server
+  connection stay on IPv4.
 
 ### Local network
 

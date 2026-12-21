@@ -54,7 +54,7 @@ S ≤ 1 week, M ≤ 1 month, L > 1 month (one developer).
 ## Network evolution (coordinate with aMule)
 | # | Feature | Value | Effort |
 |---|---|---|---|
-| N1 | IPv6 sources and Kad (aMule 3.2 wire format) | Future-proof, fewer LowIDs | L |
+| N1 | IPv6 sources and Kad (aMule 3.2 wire format) | Future-proof, fewer LowIDs — **done** for TCP peers (listener, advertising, server and Kad sources); UDP, NAT traversal and the IPv6 server callback not yet | L |
 | N2 | NAT traversal: server-coordinated + Kad-buddy hole punching over uTP | LowID↔LowID transfers | L |
 | N3 | QUIC transport between capable peers | Congestion control, multiplexing | L |
 

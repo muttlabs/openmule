@@ -2,7 +2,7 @@
   import { lang, t } from "../lib/i18n";
   import { del, get, post } from "../lib/api";
   import { act, app, poll } from "../lib/state.svelte";
-  import type { LogEntry, Server } from "../lib/types";
+  import type { Ipv6State, LogEntry, Server } from "../lib/types";
   import ColumnHead from "../lib/ColumnHead.svelte";
   import { byNum, byText, Columns } from "../lib/columns.svelte";
   import { openMenu } from "../lib/menu.svelte";
@@ -55,6 +55,18 @@
   ]);
 
   const time = (t: number) => new Date(t * 1000).toLocaleTimeString(lang);
+  // Why peers are or are not told our IPv6 address.
+  const V6: Record<Ipv6State, string> = {
+    off: "Off",
+    no_address: "No IPv6 address on this computer",
+    never: "Not shared with others (set to never)",
+    always: "Shared with others",
+    unreachable: "Not shared: the server could not reach it. Open the TCP port for IPv6.",
+    verified_by_server: "Shared with others: the server reached it",
+    verified_by_peer: "Shared with others: another user reached it",
+    waiting: "Waiting for the server to test it",
+    unverified: "Not shared until a server tests it",
+  };
 </script>
 
 <main class="content">
@@ -100,6 +112,7 @@
         <dl class="kv">
           <dt>{t("Name")}</dt><dd>{s?.nick}</dd>
           <dt>{t("Ports")}</dt><dd>TCP {s?.tcp_port} · UDP {s?.udp_port}</dd>
+          <dt>IPv6</dt><dd>{#if s?.ipv6.address}<span class="mono-path">{s.ipv6.address}</span><br />{/if}<small class="muted">{t(V6[s?.ipv6.state ?? "off"])}</small></dd>
           <dt>{t("Connections")}</dt><dd>{s?.connections}</dd>
           <dt>{t("Version")}</dt><dd>openmule {s?.version}</dd>
         </dl>
