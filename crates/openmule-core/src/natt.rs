@@ -1449,6 +1449,11 @@ pub fn frame(data: &[u8], own: &Md4Hash, from: IpAddr) -> Option<Vec<u8>> {
     crypt::decrypt_ed2k_udp(data, own, from).filter(|d| d.first() == Some(&PROTO))
 }
 
+/// NAT-T tests punch and sweep loopback ports, and every peer there shares one IP: they
+/// run one at a time.
+#[cfg(test)]
+pub(crate) static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1672,6 +1677,7 @@ mod tests {
 
     #[tokio::test]
     async fn punches_sweep_to_a_nearby_port_and_stop_when_heard() {
+        let _serial = SERIAL.lock().await;
         let lo = Ipv4Addr::LOCALHOST;
         let s = Arc::new(UdpSocket::bind((lo, 0)).await.unwrap());
         let n = Natt::new(s, None, Md4Hash::digest(b"a"), false).unwrap();

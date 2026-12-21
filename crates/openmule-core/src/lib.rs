@@ -3270,6 +3270,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn downloads_between_two_lowids_over_natt() {
+        let _serial = natt::SERIAL.lock().await;
         let root = std::env::temp_dir().join(format!("openmule-natt-{}", util::random_u32()));
         let config = |name: &str| {
             let d = root.join(name);
@@ -3448,9 +3449,17 @@ mod tests {
             file,
             true,
         );
+        // Other tests' port sweeps may reach this socket too: skip what is not the request.
         let mut buf = [0u8; 512];
-        let (len, from) = buddy.recv_from(&mut buf).await.unwrap();
-        let p = openmule_proto::packet::Packet::decode_udp(&buf[..len]).unwrap();
+        let (p, from) = loop {
+            let (len, from) = buddy.recv_from(&mut buf).await.unwrap();
+            match openmule_proto::packet::Packet::decode_udp(&buf[..len]) {
+                Ok(p) if p.opcode == openmule_proto::opcodes::emule_udp::REASKCALLBACKUDP => {
+                    break (p, from);
+                }
+                _ => {}
+            }
+        };
         assert_eq!(
             p.opcode,
             openmule_proto::opcodes::emule_udp::REASKCALLBACKUDP
@@ -3463,6 +3472,7 @@ mod tests {
 
     #[tokio::test]
     async fn downloads_after_a_kad_buddy_rendezvous() {
+        let _serial = natt::SERIAL.lock().await;
         let (root, alice, bob, data) = natt_pair("kadrv").await;
         let (_buddy, from, p) = ask_buddy(&bob, &alice, alice.udp_port).await;
         // The buddy relays bob's request to alice over TCP; she punches, bob dials.
@@ -3475,6 +3485,7 @@ mod tests {
 
     #[tokio::test]
     async fn dials_where_the_buddy_hints() {
+        let _serial = natt::SERIAL.lock().await;
         let (root, alice, bob, data) = natt_pair("hint").await;
         // The Kad record names a dead port; the buddy's hint names alice's real one.
         let (buddy, from, p) = ask_buddy(&bob, &alice, 1).await;
@@ -3501,6 +3512,7 @@ mod tests {
 
     #[tokio::test]
     async fn downloads_after_a_direct_natt_callback() {
+        let _serial = natt::SERIAL.lock().await;
         let (root, alice, bob, data) = natt_pair("direct").await;
         // Alice is a firewalled type 6 source; bob asks her straight at her Kad port.
         alice.state().kad.firewalled = true;
@@ -3516,6 +3528,7 @@ mod tests {
 
     #[tokio::test]
     async fn buddy_relays_a_rendezvous_with_a_hint() {
+        let _serial = natt::SERIAL.lock().await;
         let (root, alice, bob, _) = natt_pair("relay").await;
         bob.shutdown().await;
         let lo = Ipv4Addr::LOCALHOST;
@@ -3529,8 +3542,13 @@ mod tests {
         // Nobody served yet: a failure frame naming the buddy ID.
         reask::relay_callback(&alice, from, &p.payload);
         let mut buf = [0u8; 256];
-        let (len, _) = req.recv_from(&mut buf).await.unwrap();
-        let f = natt::frame(&buf[..len], &bob.user_hash, lo.into()).unwrap();
+        // Other tests' port sweeps may reach this socket too: skip their punches.
+        let f = loop {
+            let (len, _) = req.recv_from(&mut buf).await.unwrap();
+            if let Some(f) = natt::frame(&buf[..len], &bob.user_hash, lo.into()) {
+                break f;
+            }
+        };
         assert_eq!(f, natt::failure_frame(&[9u8; 16], natt::FAIL_NO_NODE));
         let (tx, mut rx) = mpsc::unbounded_channel();
         {
@@ -3558,14 +3576,18 @@ mod tests {
         assert_eq!(fwd.payload[..4], from.ip().octets());
         assert_eq!(fwd.payload[6..], p.payload[16..]);
         // The hint names the node's endpoint, then a punch follows.
-        let (len, _) = req.recv_from(&mut buf).await.unwrap();
-        let plain = openmule_proto::crypt::decrypt_ed2k_udp(&buf[..len], &bob.user_hash, lo.into())
-            .unwrap_or_else(|| buf[..len].to_vec());
-        let hint = openmule_proto::packet::Packet::decode_udp(&plain).unwrap();
-        assert_eq!(
-            hint.opcode,
-            openmule_proto::opcodes::emule_udp::NATT_ENDPOINT_HINT
-        );
+        let hint = loop {
+            let (len, _) = req.recv_from(&mut buf).await.unwrap();
+            let plain =
+                openmule_proto::crypt::decrypt_ed2k_udp(&buf[..len], &bob.user_hash, lo.into())
+                    .unwrap_or_else(|| buf[..len].to_vec());
+            match openmule_proto::packet::Packet::decode_udp(&plain) {
+                Ok(p) if p.opcode == openmule_proto::opcodes::emule_udp::NATT_ENDPOINT_HINT => {
+                    break p;
+                }
+                _ => {}
+            }
+        };
         assert_eq!(hint.payload[1..17], node_hash.0);
         assert_eq!(hint.payload[49..55], [127, 0, 0, 1, 0x87, 0x13]);
         // A repeat within 2 s is dropped.
