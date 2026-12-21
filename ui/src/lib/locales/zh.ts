@@ -647,4 +647,8 @@ export default {
   "Matches anywhere in the name or software, ignoring case. Computers on your local network are never punished.": "在名称或软件的任意位置匹配，不区分大小写。本地网络中的电脑永远不会受罚。",
   "You downloaded this file before": "你以前下载过这个文件",
   "You cancelled this file before": "你以前取消过这个文件",
+  // NAT traversal and the ports in use
+  "Connect Low IDs to each other": "让 Low ID 互相连接",
+  "When both sides have a Low ID, the server helps them reach each other over UDP (NAT traversal).": "双方都是 Low ID 时，服务器帮助它们通过 UDP 互相连通（NAT 穿透）。",
+  "Ports in use now": "当前使用的端口",
 } satisfies Record<string, string>;

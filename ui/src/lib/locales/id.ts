@@ -647,4 +647,8 @@ export default {
   "Matches anywhere in the name or software, ignoring case. Computers on your local network are never punished.": "Cocok di mana saja dalam nama atau perangkat lunak, tanpa membedakan huruf besar. Komputer di jaringan lokal Anda tidak pernah dihukum.",
   "You downloaded this file before": "Anda sudah pernah mengunduh berkas ini",
   "You cancelled this file before": "Anda sudah pernah membatalkan berkas ini",
+  // NAT traversal and the ports in use
+  "Connect Low IDs to each other": "Hubungkan sesama Low ID",
+  "When both sides have a Low ID, the server helps them reach each other over UDP (NAT traversal).": "Jika kedua pihak punya Low ID, server membantu mereka saling terhubung lewat UDP (NAT traversal).",
+  "Ports in use now": "Port yang dipakai sekarang",
 } satisfies Record<string, string>;

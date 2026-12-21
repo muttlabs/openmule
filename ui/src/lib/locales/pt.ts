@@ -647,4 +647,8 @@ export default {
   "Matches anywhere in the name or software, ignoring case. Computers on your local network are never punished.": "Corresponde em qualquer parte do nome ou do software, sem diferenciar maiúsculas. Computadores da sua rede local nunca são punidos.",
   "You downloaded this file before": "Você já baixou este arquivo",
   "You cancelled this file before": "Você já cancelou este arquivo",
+  // NAT traversal and the ports in use
+  "Connect Low IDs to each other": "Ligar Low IDs entre si",
+  "When both sides have a Low ID, the server helps them reach each other over UDP (NAT traversal).": "Quando os dois lados têm Low ID, o servidor ajuda-os a chegar um ao outro por UDP (NAT traversal).",
+  "Ports in use now": "Portas em uso agora",
 } satisfies Record<string, string>;

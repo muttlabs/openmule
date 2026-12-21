@@ -647,4 +647,8 @@ export default {
   "Matches anywhere in the name or software, ignoring case. Computers on your local network are never punished.": "이름이나 소프트웨어의 어디에서든 대소문자 구분 없이 일치합니다. 로컬 네트워크의 컴퓨터는 처벌하지 않습니다.",
   "You downloaded this file before": "이 파일을 이전에 다운로드했습니다",
   "You cancelled this file before": "이 파일을 이전에 취소했습니다",
+  // NAT traversal and the ports in use
+  "Connect Low IDs to each other": "Low ID끼리 연결",
+  "When both sides have a Low ID, the server helps them reach each other over UDP (NAT traversal).": "양쪽 모두 Low ID일 때 서버가 UDP로 서로 연결되도록 돕습니다(NAT 통과).",
+  "Ports in use now": "현재 사용 중인 포트",
 } satisfies Record<string, string>;

@@ -647,4 +647,8 @@ export default {
   "Matches anywhere in the name or software, ignoring case. Computers on your local network are never punished.": "नाम या सॉफ़्टवेयर में कहीं भी, बड़े-छोटे अक्षरों का ध्यान रखे बिना मेल खाता है। आपके लोकल नेटवर्क के कंप्यूटर कभी दंडित नहीं होते।",
   "You downloaded this file before": "आप यह फ़ाइल पहले डाउनलोड कर चुके हैं",
   "You cancelled this file before": "आप यह फ़ाइल पहले रद्द कर चुके हैं",
+  // NAT traversal and the ports in use
+  "Connect Low IDs to each other": "Low ID को आपस में जोड़ें",
+  "When both sides have a Low ID, the server helps them reach each other over UDP (NAT traversal).": "जब दोनों ओर Low ID हो, तो सर्वर उन्हें UDP से एक-दूसरे तक पहुँचने में मदद करता है (NAT ट्रैवर्सल)।",
+  "Ports in use now": "अभी उपयोग में पोर्ट",
 } satisfies Record<string, string>;

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { conn, del, get, post, put } from "../lib/api";
   import { copy } from "../lib/format";
-  import { act, fail, toast } from "../lib/state.svelte";
+  import { act, app, fail, toast } from "../lib/state.svelte";
   import Switch from "../lib/Switch.svelte";
   import Wizard from "../lib/Wizard.svelte";
   import { confirmIt } from "../lib/ask.svelte";
@@ -300,6 +300,9 @@
             <div class="srow"><Switch bind:checked={cfg.obfuscation} label={t("Hide my traffic from simple filters")} hint={t("Protocol obfuscation, as in eMule and aMule.")} /></div>
             <div class="srow"><Switch bind:checked={cfg.require_obfuscation} label={t("Only talk to clients that hide their traffic")} hint={t("Refuses unobfuscated connections. Fewer sources, but nothing travels in the clear.")} /></div>
             <div class="srow"><Switch bind:checked={cfg.kad} label={t("Use the Kad network")} hint={t("Serverless search and sources.")} restart /></div>
+            {#if cfg.kad}
+              <div class="srow"><Switch bind:checked={cfg.nat_traversal} label={t("Connect Low IDs to each other")} hint={t("When both sides have a Low ID, the server helps them reach each other over UDP (NAT traversal).")} restart /></div>
+            {/if}
             <div class="srow"><Switch bind:checked={cfg.ipv6} label={t("Use IPv6")} hint={t("Reaches more people, even when your IPv4 has a Low ID. Off while a proxy or a network address is set.")} restart /></div>
             {#if cfg.ipv6}
               <label class="srow"><span class="lab">{t("Share my IPv6 address")}<small>{t("Others connect to the address they are told, so share it only when it is reachable.")}</small></span>
@@ -316,6 +319,9 @@
             <label class="srow"><span class="lab">{t("TCP port")} {@render restart()}</span><input class="input num-in" type="number" min="1" max="65535" bind:value={cfg.tcp_port} /></label>
             <label class="srow"><span class="lab">{t("UDP port")} {@render restart()}</span><input class="input num-in" type="number" min="1" max="65535" bind:value={cfg.udp_port} /></label>
             <div class="srow"><Switch bind:checked={cfg.random_ports} label={t("New random ports at every start")} hint={t("Harder to block by port. Needs the router to open ports automatically.")} restart /></div>
+            {#if app.status && (app.status.tcp_port !== cfg.tcp_port || app.status.udp_port !== cfg.udp_port)}
+              <div class="srow"><span class="lab">{t("Ports in use now")}<small>TCP {app.status.tcp_port}, UDP {app.status.udp_port}</small></span></div>
+            {/if}
           </div>
           <div class="group-title">{t("Optional")}</div>
           <div class="group">
