@@ -1,7 +1,7 @@
 //! eD2K client UDP: queue reasks (`OP_REASKFILEPING`) so queued downloads need no
 //! open TCP connection, in both roles. The datagrams share the Kad UDP socket.
 
-use std::net::SocketAddrV4;
+use std::net::{IpAddr, SocketAddr, SocketAddrV4};
 use std::time::{Duration, Instant};
 
 use openmule_proto::Md4Hash;
@@ -32,10 +32,17 @@ pub fn ping(file: &Md4Hash, parts: &[bool], udp_version: u32) -> Packet {
     Packet::new(proto::EMULE, op::REASKFILEPING, w.into_inner())
 }
 
-/// Datagram bytes for `p`, obfuscated when the peer supports it and we know our IP.
-pub fn wrap(e: &Engine, p: &Packet, peer: Option<&Md4Hash>) -> Vec<u8> {
+/// Datagram bytes for `p` to `to`, obfuscated when the peer supports it and we know
+/// the address it sees us from (our public IPv4, or our IPv6 for an IPv6 peer).
+pub fn wrap(e: &Engine, p: &Packet, peer: Option<&Md4Hash>, to: IpAddr) -> Vec<u8> {
     let plain = p.encode_udp();
-    let ip = e.state().public_ip();
+    let ip = {
+        let st = e.state();
+        match to {
+            IpAddr::V4(_) => st.public_ip().map(IpAddr::V4),
+            IpAddr::V6(_) => st.ipv6.local.map(IpAddr::V6),
+        }
+    };
     match (peer, ip, e.cfg().obfuscation) {
         (Some(h), Some(ip), true) => {
             let [m, r1, r2] = util::random_bytes();
@@ -89,11 +96,14 @@ fn on_direct_callback(e: &Engine, from: SocketAddrV4, payload: &[u8]) {
 }
 
 /// Handles an eD2K client datagram; returns the answer to send back, if any.
-pub fn on_packet(e: &Engine, from: SocketAddrV4, p: &Packet) -> Option<(Packet, Option<Md4Hash>)> {
+pub fn on_packet(e: &Engine, from: SocketAddr, p: &Packet) -> Option<(Packet, Option<Md4Hash>)> {
     match p.opcode {
-        op::REASKFILEPING => on_ping(e, from, &p.payload),
+        op::REASKFILEPING => on_ping(e, from.ip(), &p.payload),
         op::DIRECTCALLBACKREQ => {
-            on_direct_callback(e, from, &p.payload);
+            // A Kad feature, so IPv4 only.
+            if let SocketAddr::V4(from) = from {
+                on_direct_callback(e, from, &p.payload);
+            }
             None
         }
         op::REASKACK | op::FILENOTFOUND | op::QUEUEFULL => {
@@ -105,7 +115,7 @@ pub fn on_packet(e: &Engine, from: SocketAddrV4, p: &Packet) -> Option<(Packet, 
 }
 
 /// Uploader side: a waiting client asks for its queue rank.
-fn on_ping(e: &Engine, from: SocketAddrV4, payload: &[u8]) -> Option<(Packet, Option<Md4Hash>)> {
+fn on_ping(e: &Engine, from: IpAddr, payload: &[u8]) -> Option<(Packet, Option<Md4Hash>)> {
     let mut r = Reader::new(payload);
     let file = Md4Hash(r.array().ok()?);
     // UDP v4+ peers append their part status before the complete-source count.
@@ -127,7 +137,7 @@ fn on_ping(e: &Engine, from: SocketAddrV4, payload: &[u8]) -> Option<(Packet, Op
     };
     let ratios = st.queue_weights();
     let ratio = |u: &Md4Hash| ratios.get(u).copied().unwrap_or(1.0);
-    let Some((rank, queued_for)) = st.uploads.reask(*from.ip(), &ratio) else {
+    let Some((rank, queued_for)) = st.uploads.reask(from, &ratio) else {
         // Unknown to us: it must connect over TCP to queue.
         return None;
     };
@@ -138,7 +148,7 @@ fn on_ping(e: &Engine, from: SocketAddrV4, payload: &[u8]) -> Option<(Packet, Op
         .uploads
         .waiting
         .iter()
-        .find(|w| w.addr.ip() == std::net::IpAddr::V4(*from.ip()))
+        .find(|w| w.addr.ip() == from)
         .filter(|w| w.crypt)
         .map(|w| w.user_hash);
     drop(st);
@@ -154,7 +164,7 @@ fn on_ping(e: &Engine, from: SocketAddrV4, payload: &[u8]) -> Option<(Packet, Op
 }
 
 /// Downloader side: the answer to one of our reasks.
-fn on_answer(e: &Engine, from: SocketAddrV4, p: &Packet) {
+fn on_answer(e: &Engine, from: SocketAddr, p: &Packet) {
     let mut st = e.state();
     let now = Instant::now();
     for d in st.downloads.values_mut() {
@@ -164,7 +174,10 @@ fn on_answer(e: &Engine, from: SocketAddrV4, p: &Packet) {
             .find(|(_, s)| {
                 s.reask_sent.is_some()
                     && s.udp_port == from.port()
-                    && msg::id_to_ip(s.client_id) == *from.ip()
+                    && match from.ip() {
+                        IpAddr::V4(ip) => s.ipv6.is_none() && msg::id_to_ip(s.client_id) == ip,
+                        IpAddr::V6(ip) => s.ipv6 == Some(ip),
+                    }
             })
             .map(|(k, _)| *k)
         else {

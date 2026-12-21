@@ -69,7 +69,7 @@ pub enum Cmd {
     BuddyUp,
     BuddyDown,
     /// Send a ready eD2K client datagram from our UDP socket.
-    SendUdp(SocketAddrV4, Vec<u8>),
+    SendUdp(SocketAddr, Vec<u8>),
     /// Ask a firewalled source's buddy to make the source connect to us.
     Callback {
         addr: SocketAddrV4,
@@ -149,6 +149,8 @@ pub fn keywords(name: &str) -> Vec<String> {
 struct Node {
     e: Engine,
     sock: UdpSocket,
+    /// eD2K client UDP over IPv6 (reasks); Kad itself is IPv4 only.
+    sock6: Option<UdpSocket>,
     me: KadId,
     secret: u32,
     table: RoutingTable,
@@ -197,7 +199,12 @@ pub(crate) fn load_identity(dir: &std::path::Path) -> (KadId, u32) {
     )
 }
 
-pub async fn run(e: Engine, sock: UdpSocket, mut rx: mpsc::UnboundedReceiver<Cmd>) {
+pub async fn run(
+    e: Engine,
+    sock: UdpSocket,
+    sock6: Option<UdpSocket>,
+    mut rx: mpsc::UnboundedReceiver<Cmd>,
+) {
     let enabled = e.cfg().kad;
     e.state().kad.enabled = enabled;
     if !enabled {
@@ -214,6 +221,7 @@ pub async fn run(e: Engine, sock: UdpSocket, mut rx: mpsc::UnboundedReceiver<Cmd
     let mut node = Node {
         e: e.clone(),
         sock,
+        sock6,
         me,
         secret,
         table: RoutingTable::new(me),
@@ -255,6 +263,7 @@ pub async fn run(e: Engine, sock: UdpSocket, mut rx: mpsc::UnboundedReceiver<Cmd
         node.load_nodes(&d);
     }
     let mut buf = vec![0u8; 8192];
+    let mut buf6 = vec![0u8; 8192];
     let mut tick = tokio::time::interval(Duration::from_millis(500));
     let mut shutdown = e.shutdown.subscribe();
     let mut n: u64 = 0;
@@ -264,6 +273,20 @@ pub async fn run(e: Engine, sock: UdpSocket, mut rx: mpsc::UnboundedReceiver<Cmd
                 if let Ok((len, SocketAddr::V4(from))) = r {
                     let data = buf[..len].to_vec();
                     node.receive(&data, from).await;
+                }
+            }
+            r = async {
+                match &node.sock6 {
+                    Some(s) => s.recv_from(&mut buf6).await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                if let Ok((len, from @ SocketAddr::V6(a))) = r
+                    && openmule_proto::msg::is_global_v6(a.ip())
+                    && !node.e.state().blocked_addr(&from)
+                {
+                    let data = buf6[..len].to_vec();
+                    node.receive_ed2k(&data, from).await;
                 }
             }
             c = rx.recv() => match c {
@@ -440,26 +463,44 @@ impl Node {
         }
     }
 
+    /// Handles `data` if it is an eD2K client datagram, plain or obfuscated.
+    async fn receive_ed2k(&self, data: &[u8], from: SocketAddr) -> bool {
+        let ed2k = if data.first() == Some(&openmule_proto::opcodes::proto::EMULE) {
+            Some(data.to_vec())
+        } else if data.first().is_some_and(|m| m & 1 == 1) {
+            crypt::decrypt_ed2k_udp(data, &self.e.user_hash, from.ip())
+        } else {
+            None
+        };
+        let Some(p) = ed2k
+            .and_then(|raw| Packet::decode_udp(&raw).ok())
+            .filter(|p| p.proto == openmule_proto::opcodes::proto::EMULE)
+        else {
+            return false;
+        };
+        if let Some((answer, user)) = crate::reask::on_packet(&self.e, from, &p) {
+            let bytes = crate::reask::wrap(&self.e, &answer, user.as_ref(), from.ip());
+            self.send_raw(&bytes, from).await;
+        }
+        true
+    }
+
+    async fn send_raw(&self, bytes: &[u8], to: SocketAddr) {
+        let sock = match to {
+            SocketAddr::V4(_) => Some(&self.sock),
+            SocketAddr::V6(_) => self.sock6.as_ref(),
+        };
+        if let Some(sock) = sock {
+            let _ = sock.send_to(bytes, to).await;
+        }
+    }
+
     async fn receive(&mut self, data: &[u8], from: SocketAddrV4) {
         if self.e.state().ip_filter.lookup(*from.ip()).is_some() {
             return;
         }
         // eD2K client datagrams (reasks) share this socket, plain or obfuscated.
-        let ed2k = if data.first() == Some(&openmule_proto::opcodes::proto::EMULE) {
-            Some(data.to_vec())
-        } else if data.first().is_some_and(|m| m & 1 == 1) {
-            crypt::decrypt_ed2k_udp(data, &self.e.user_hash, *from.ip())
-        } else {
-            None
-        };
-        if let Some(raw) = ed2k
-            && let Ok(p) = Packet::decode_udp(&raw)
-            && p.proto == openmule_proto::opcodes::proto::EMULE
-        {
-            if let Some((answer, user)) = crate::reask::on_packet(&self.e, from, &p) {
-                let bytes = crate::reask::wrap(&self.e, &answer, user.as_ref());
-                let _ = self.sock.send_to(&bytes, from).await;
-            }
+        if self.receive_ed2k(data, from.into()).await {
             return;
         }
         let Some(d) = crypt::decrypt_kad(data, wire(&self.me), self.verify_key(*from.ip())) else {
@@ -1185,9 +1226,7 @@ impl Node {
                 }
                 let _ = self.sock.send_to(&bytes, to).await;
             }
-            Cmd::SendUdp(to, bytes) => {
-                let _ = self.sock.send_to(&bytes, to).await;
-            }
+            Cmd::SendUdp(to, bytes) => self.send_raw(&bytes, to).await,
             Cmd::FwChecked { udp, ok } => {
                 self.fw_serving = self.fw_serving.saturating_sub(1);
                 if ok {

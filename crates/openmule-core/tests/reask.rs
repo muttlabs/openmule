@@ -46,10 +46,10 @@ async fn reask_ping_and_answer() {
 
     // Uploader: unknown clients get no answer, unknown files a FILENOTFOUND.
     let ping = reask::ping(&file, &[true], 4);
-    assert!(reask::on_packet(&e, peer, &ping).is_none());
+    assert!(reask::on_packet(&e, peer.into(), &ping).is_none());
     let other = reask::ping(&Md4Hash::digest(b"nope"), &[true], 4);
     assert_eq!(
-        reask::on_packet(&e, peer, &other).unwrap().0.opcode,
+        reask::on_packet(&e, peer.into(), &other).unwrap().0.opcode,
         op::FILENOTFOUND
     );
     // A queued client gets its rank, after our (complete) part status.
@@ -69,7 +69,7 @@ async fn reask_ping_and_answer() {
         );
         st.uploads.detach(1);
     }
-    let (ack, _) = reask::on_packet(&e, peer, &ping).unwrap();
+    let (ack, _) = reask::on_packet(&e, peer.into(), &ping).unwrap();
     assert_eq!(ack.opcode, op::REASKACK);
     assert_eq!(ack.payload, [0, 0, 1, 0]);
 
@@ -89,7 +89,7 @@ async fn reask_ping_and_answer() {
         d.sources.insert((s.client_id, s.port), s);
     }
     let ans = Packet::new(0xC5, op::REASKACK, vec![3, 0, 0b101, 7, 0]);
-    assert!(reask::on_packet(&e, peer, &ans).is_none());
+    assert!(reask::on_packet(&e, peer.into(), &ans).is_none());
     {
         let st = e.state();
         let s = st.downloads[&want].sources.values().next().unwrap();
@@ -106,8 +106,42 @@ async fn reask_ping_and_answer() {
         .next()
         .unwrap()
         .reask_sent = Some(Instant::now());
-    reask::on_packet(&e, peer, &nf);
+    reask::on_packet(&e, peer.into(), &nf);
     assert!(e.state().downloads[&want].sources.is_empty());
+
+    // An IPv6 source is matched by its address, never by a stand-in ID.
+    let v6: std::net::SocketAddr = "[2001:4860::9]:4672".parse().unwrap();
+    {
+        let mut st = e.state();
+        let d = st.downloads.get_mut(&want).unwrap();
+        let mut s = Source::new(0xFF00_0001, 4662);
+        s.ipv6 = Some("2001:4860::9".parse().unwrap());
+        s.udp_port = 4672;
+        s.udp_version = 3;
+        s.state = SourceState::Queued;
+        s.reask_sent = Some(Instant::now());
+        d.sources.insert((s.client_id, s.port), s);
+    }
+    reask::on_packet(&e, "[2001:4860::8]:4672".parse().unwrap(), &ans);
+    assert!(
+        e.state().downloads[&want]
+            .sources
+            .values()
+            .next()
+            .unwrap()
+            .reask_sent
+            .is_some()
+    );
+    reask::on_packet(&e, v6, &Packet::new(0xC5, op::REASKACK, vec![9, 0]));
+    assert_eq!(
+        e.state().downloads[&want]
+            .sources
+            .values()
+            .next()
+            .unwrap()
+            .queue_rank,
+        9
+    );
 
     // A direct callback request (Kad source type 6) makes a firewalled us connect out.
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -115,11 +149,11 @@ async fn reask_ping_and_answer() {
     req.extend_from_slice(&[0; 17]);
     let cb = Packet::new(0xC5, op::DIRECTCALLBACKREQ, req);
     let local = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 4672);
-    reask::on_packet(&e, local, &cb); // not firewalled: ignored
+    reask::on_packet(&e, local.into(), &cb); // not firewalled: ignored
     let quiet = tokio::time::timeout(Duration::from_millis(500), l.accept()).await;
     assert!(quiet.is_err());
     e.state().kad.firewalled = true;
-    reask::on_packet(&e, local, &cb);
+    reask::on_packet(&e, local.into(), &cb);
     tokio::time::timeout(Duration::from_secs(5), l.accept())
         .await
         .expect("callback connection")

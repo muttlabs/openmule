@@ -626,17 +626,29 @@ impl std::ops::Deref for Engine {
     }
 }
 
-/// The IPv6 peer listener, IPv6 only so it never clashes with the IPv4 one.
-fn ipv6_listener(port: u16) -> std::io::Result<TcpListener> {
-    use socket2::{Domain, Socket, Type};
-    let s = Socket::new(Domain::IPV6, Type::STREAM, None)?;
+/// An IPv6-only socket on `port`, so it never clashes with the IPv4 one.
+fn ipv6_socket(ty: socket2::Type, port: u16) -> std::io::Result<socket2::Socket> {
+    let s = socket2::Socket::new(socket2::Domain::IPV6, ty, None)?;
     s.set_only_v6(true)?;
     #[cfg(not(windows))]
-    s.set_reuse_address(true)?;
+    if ty == socket2::Type::STREAM {
+        s.set_reuse_address(true)?;
+    }
     s.set_nonblocking(true)?;
     s.bind(&SocketAddr::from((Ipv6Addr::UNSPECIFIED, port)).into())?;
+    Ok(s)
+}
+
+/// The IPv6 peer listener.
+fn ipv6_listener(port: u16) -> std::io::Result<TcpListener> {
+    let s = ipv6_socket(socket2::Type::STREAM, port)?;
     s.listen(128)?;
     TcpListener::from_std(s.into())
+}
+
+/// The IPv6 client UDP socket, for eD2K reasks (Kad stays IPv4).
+fn ipv6_udp(port: u16) -> std::io::Result<tokio::net::UdpSocket> {
+    tokio::net::UdpSocket::from_std(ipv6_socket(socket2::Type::DGRAM, port)?.into())
 }
 
 fn load_or_create_user_hash(dir: &std::path::Path) -> Md4Hash {
@@ -673,6 +685,13 @@ impl Engine {
         };
         let udp = tokio::net::UdpSocket::bind((local, cfg.udp_port)).await?;
         let udp_port = udp.local_addr()?.port();
+        let udp6 = if listener6.is_some() {
+            ipv6_udp(udp_port)
+                .inspect_err(|err| tracing::info!("no IPv6 UDP socket: {err}"))
+                .ok()
+        } else {
+            None
+        };
 
         let servers = std::fs::read(cfg.data_dir.join("server.met"))
             .ok()
@@ -814,7 +833,7 @@ impl Engine {
         }
         tokio::spawn(server::run(e.clone(), server_rx));
         tokio::spawn(server_udp::run(e.clone(), server_udp_rx));
-        tokio::spawn(kad::run(e.clone(), udp, kad_rx));
+        tokio::spawn(kad::run(e.clone(), udp, udp6, kad_rx));
         tokio::spawn(e.clone().tick_loop());
         tokio::spawn(update::run(e.clone()));
         tokio::spawn(e.clone().rescan());
@@ -2427,6 +2446,7 @@ impl Engine {
                     && s.udp_port != 0
                     && s.udp_version >= 3
                     && !msg::is_low_id(s.client_id)
+                    && (s.ipv6.is_none() || v6)
                 {
                     match s.reask_sent {
                         Some(t) if now.duration_since(t) > reask::ANSWER_TIME => {
@@ -2436,7 +2456,10 @@ impl Engine {
                         Some(_) => continue,
                         None if s.next_try <= now => {
                             s.reask_sent = Some(now);
-                            let to = SocketAddrV4::new(msg::id_to_ip(s.client_id), s.udp_port);
+                            let to = match s.ipv6 {
+                                Some(ip) => SocketAddr::from((ip, s.udp_port)),
+                                None => (msg::id_to_ip(s.client_id), s.udp_port).into(),
+                            };
                             let p = reask::ping(&d.hash, &parts, s.udp_version);
                             reasks.push((to, p, s.obfuscation.then_some(s.user_hash).flatten()));
                             continue;
@@ -2528,14 +2551,14 @@ impl Engine {
         }
         drop(st);
         for (to, p, user) in reasks {
-            let bytes = reask::wrap(self, &p, user.as_ref());
+            let bytes = reask::wrap(self, &p, user.as_ref(), to.ip());
             let _ = self.kad_tx.send(kad::Cmd::SendUdp(to, bytes));
         }
         for (to, user, crypt, ..) in direct {
             tracing::debug!("asking firewalled source {to} for a direct callback");
             let p = reask::direct_callback(self);
-            let bytes = reask::wrap(self, &p, crypt.then_some(&user));
-            let _ = self.kad_tx.send(kad::Cmd::SendUdp(to, bytes));
+            let bytes = reask::wrap(self, &p, crypt.then_some(&user), (*to.ip()).into());
+            let _ = self.kad_tx.send(kad::Cmd::SendUdp(to.into(), bytes));
         }
         for ((addr, buddy), _, file, _) in kad_callbacks {
             let _ = self.kad_tx.send(kad::Cmd::Callback { addr, buddy, file });

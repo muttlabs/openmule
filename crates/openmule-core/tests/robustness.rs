@@ -128,7 +128,7 @@ fn parsers_survive_garbage() {
         let _ = msg::ServerStatus::decode(&b);
         let _ = msg::decode_part_status(&mut openmule_proto::io::Reader::new(&b));
         let _ = crypt::decrypt_kad(&b, [7; 16], 1234);
-        let _ = crypt::decrypt_ed2k_udp(&b, &hash, std::net::Ipv4Addr::new(1, 2, 3, 4));
+        let _ = crypt::decrypt_ed2k_udp(&b, &hash, [1, 2, 3, 4].into());
         // Disk: eMule/aMule files we import.
         let f = rng.input(&files);
         let _ = server_met::parse(&f);

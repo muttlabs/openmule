@@ -18,6 +18,8 @@
 //! C -> S : magic u32 | method u8 | padlen u8 | pad                (RC4)
 //! ```
 
+use std::net::IpAddr;
+
 use md5::{Digest, Md5};
 
 use crate::hash::Md4Hash;
@@ -240,10 +242,15 @@ pub fn decrypt_kad(dgram: &[u8], own_id: [u8; 16], own_verify_key: u32) -> Optio
     None
 }
 
-fn ed2k_udp_rc4(receiver: &Md4Hash, sender_ip: std::net::Ipv4Addr, random: u16) -> Rc4 {
-    let mut d = Vec::with_capacity(23);
+/// Key material: `hash | sender address | magic | random`, 23 bytes for IPv4 and 35 for
+/// IPv6 (address in network order, as aMule and emule-qt do).
+fn ed2k_udp_rc4(receiver: &Md4Hash, sender_ip: IpAddr, random: u16) -> Rc4 {
+    let mut d = Vec::with_capacity(35);
     d.extend_from_slice(&receiver.0);
-    d.extend_from_slice(&sender_ip.octets());
+    match sender_ip {
+        IpAddr::V4(ip) => d.extend_from_slice(&ip.octets()),
+        IpAddr::V6(ip) => d.extend_from_slice(&ip.octets()),
+    }
     d.push(MAGIC_UDP);
     d.extend_from_slice(&random.to_le_bytes());
     Rc4::new_no_discard(&Md5::digest(&d))
@@ -254,7 +261,7 @@ fn ed2k_udp_rc4(receiver: &Md4Hash, sender_ip: std::net::Ipv4Addr, random: u16) 
 pub fn encrypt_ed2k_udp(
     packet: &[u8],
     receiver: &Md4Hash,
-    sender_ip: std::net::Ipv4Addr,
+    sender_ip: IpAddr,
     marker: u8,
     random: u16,
 ) -> Vec<u8> {
@@ -276,11 +283,7 @@ pub fn encrypt_ed2k_udp(
 
 /// De-obfuscates an eD2K client datagram sent to us (`own` = our user hash) from
 /// `sender_ip`. `None` if it is not one.
-pub fn decrypt_ed2k_udp(
-    dgram: &[u8],
-    own: &Md4Hash,
-    sender_ip: std::net::Ipv4Addr,
-) -> Option<Vec<u8>> {
+pub fn decrypt_ed2k_udp(dgram: &[u8], own: &Md4Hash, sender_ip: IpAddr) -> Option<Vec<u8>> {
     if dgram.len() < 3 + 4 + 1 + 2 || is_udp_protocol(dgram[0]) {
         return None;
     }
@@ -311,13 +314,17 @@ mod tests {
     #[test]
     fn ed2k_udp_roundtrip() {
         let peer = Md4Hash::digest(b"peer");
-        let ip = std::net::Ipv4Addr::new(1, 2, 3, 4);
+        let ip: IpAddr = [1, 2, 3, 4].into();
         let pkt = [0xC5, 0x90, 1, 2, 3];
         let enc = encrypt_ed2k_udp(&pkt, &peer, ip, 0xC4, 777);
         assert!(!is_udp_protocol(enc[0]) && enc[0] & 1 == 1);
         assert_eq!(decrypt_ed2k_udp(&enc, &peer, ip).unwrap(), pkt);
-        assert!(decrypt_ed2k_udp(&enc, &peer, std::net::Ipv4Addr::new(1, 2, 3, 5)).is_none());
+        assert!(decrypt_ed2k_udp(&enc, &peer, [1, 2, 3, 5].into()).is_none());
         assert!(decrypt_ed2k_udp(&pkt, &peer, ip).is_none());
+        let v6: IpAddr = "2001:4860::1".parse().unwrap();
+        let enc = encrypt_ed2k_udp(&pkt, &peer, v6, 0xC4, 777);
+        assert_eq!(decrypt_ed2k_udp(&enc, &peer, v6).unwrap(), pkt);
+        assert!(decrypt_ed2k_udp(&enc, &peer, "2001:4860::2".parse().unwrap()).is_none());
     }
 
     #[test]

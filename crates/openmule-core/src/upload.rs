@@ -196,15 +196,8 @@ impl UploadQueue {
     }
 
     /// A waiting client asked again over UDP; returns its rank (1-based) and file.
-    pub fn reask(
-        &mut self,
-        ip: std::net::Ipv4Addr,
-        ratio: &dyn Fn(&Md4Hash) -> f32,
-    ) -> Option<(u16, Md4Hash)> {
-        let w = self
-            .waiting
-            .iter_mut()
-            .find(|w| w.addr.ip() == IpAddr::V4(ip))?;
+    pub fn reask(&mut self, ip: IpAddr, ratio: &dyn Fn(&Md4Hash) -> f32) -> Option<(u16, Md4Hash)> {
+        let w = self.waiting.iter_mut().find(|w| w.addr.ip() == ip)?;
         w.last_seen = Instant::now();
         let (user, file) = (w.user_hash, w.file);
         Some((
