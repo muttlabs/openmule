@@ -500,11 +500,11 @@ impl State {
         self.banned.get(ip).is_some_and(|&t| t > Instant::now())
     }
 
-    /// [`State::blocked`] for any peer address; the IP filter covers IPv4 only.
+    /// [`State::blocked`] for any peer address.
     pub fn blocked_addr(&self, addr: &SocketAddr) -> bool {
         match addr.ip() {
             IpAddr::V4(ip) => self.blocked(ip),
-            ip => self.is_banned(&ip),
+            ip => self.ip_filter.lookup(ip).is_some() || self.is_banned(&ip),
         }
     }
 
@@ -1703,8 +1703,11 @@ impl Engine {
         if client_id == our && port == self.tcp_port {
             return false;
         }
-        if src.ipv6.is_none() && !msg::is_low_id(client_id) && st.blocked(msg::id_to_ip(client_id))
-        {
+        let blocked = match src.ipv6 {
+            Some(ip) => st.blocked_addr(&(ip, port).into()),
+            None => !msg::is_low_id(client_id) && st.blocked(msg::id_to_ip(client_id)),
+        };
+        if blocked {
             return false;
         }
         let Some(d) = st
