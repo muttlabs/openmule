@@ -26,6 +26,7 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring",
 webpki-roots = "1"
 mdns-sd = { version = "0.23.1", default-features = false }
 if-addrs = "0.15"
+socket2 = "0.6"
 
 [dev-dependencies]
 tracing-subscriber = { workspace = true }

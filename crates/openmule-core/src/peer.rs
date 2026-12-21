@@ -4,7 +4,7 @@
 use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
-use std::net::{SocketAddr, SocketAddrV4};
+use std::net::{IpAddr, SocketAddr, SocketAddrV4};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -67,11 +67,13 @@ pub async fn listen(e: Engine, l: TcpListener) {
             },
             _ = shutdown.changed() => return,
         };
-        let SocketAddr::V4(addr) = addr else { continue };
         let (blocked, full) = {
-            let st = e.state();
+            let mut st = e.state();
+            if let (SocketAddr::V6(from), Ok(SocketAddr::V6(to))) = (addr, s.local_addr()) {
+                st.ipv6.inbound(from.ip(), to.ip());
+            }
             (
-                st.blocked(*addr.ip()),
+                st.blocked_addr(&addr),
                 st.sessions.len() >= e.cfg().max_connections + 20,
             )
         };
@@ -103,7 +105,7 @@ fn plain_allowed(e: &Engine, crypt: Option<&Md4Hash>) -> io::Result<()> {
 }
 
 /// Connects to a peer, optionally to download `file`.
-pub async fn connect(e: Engine, addr: SocketAddrV4, file: Option<Md4Hash>, crypt: Option<Md4Hash>) {
+pub async fn connect(e: Engine, addr: SocketAddr, file: Option<Md4Hash>, crypt: Option<Md4Hash>) {
     let mode = if crypt.is_some() {
         "obfuscated"
     } else {
@@ -127,7 +129,7 @@ pub async fn connect(e: Engine, addr: SocketAddrV4, file: Option<Md4Hash>, crypt
         Err(err) => {
             tracing::debug!("connect {addr}: {err}");
             if let Some(f) = file {
-                e.set_source(&f, addr, msg::ip_to_id(*addr.ip()), |s| {
+                e.set_source(&f, addr, crate::ipv6::peer_id(&addr), |s| {
                     s.state = SourceState::Failed;
                     s.failures += 1;
                     s.next_try =
@@ -144,7 +146,7 @@ pub async fn connect(e: Engine, addr: SocketAddrV4, file: Option<Md4Hash>, crypt
 pub async fn fw_check(e: Engine, addr: SocketAddrV4, crypt: Option<Md4Hash>, req: Packet) -> bool {
     let res = async {
         plain_allowed(&e, crypt.as_ref())?;
-        let s = timeout(Duration::from_secs(15), e.dial(addr)).await??;
+        let s = timeout(Duration::from_secs(15), e.dial(addr.into())).await??;
         let (mut rd, mut wr) =
             timeout(Duration::from_secs(20), conn::connect(s, crypt.as_ref())).await??;
         wr.send(&e.hello_info().packet(false)).await?;
@@ -168,13 +170,13 @@ pub async fn fw_check(e: Engine, addr: SocketAddrV4, crypt: Option<Md4Hash>, req
 pub async fn connect_buddy(e: Engine, addr: SocketAddrV4, crypt: Option<Md4Hash>) {
     let res = async {
         plain_allowed(&e, crypt.as_ref())?;
-        let s = timeout(Duration::from_secs(15), e.dial(addr)).await??;
+        let s = timeout(Duration::from_secs(15), e.dial(addr.into())).await??;
         timeout(Duration::from_secs(20), conn::connect(s, crypt.as_ref())).await?
     }
     .await;
     match res {
         Ok((rd, wr)) => {
-            let mut s = Session::new(e.clone(), addr, None, true);
+            let mut s = Session::new(e.clone(), addr.into(), None, true);
             s.buddy = Some(Buddy::Ours);
             let _ = s.run(rd, wr).await;
         }
@@ -196,7 +198,7 @@ struct Session {
     e: Engine,
     sid: u64,
     /// The peer's listening address.
-    addr: SocketAddrV4,
+    addr: SocketAddr,
     outgoing: bool,
     peer: PeerHello,
     /// Source key: the peer's client ID as servers report it.
@@ -230,21 +232,21 @@ struct Session {
 }
 
 /// Waits for the upload limiter, except for LAN peers, which do not use the internet link.
-async fn up_turn(e: &Engine, ip: std::net::Ipv4Addr) {
-    if !e.state().is_lan(ip) {
+async fn up_turn(e: &Engine, addr: SocketAddr) {
+    if !e.state().is_lan_addr(&addr) {
         e.up_limit.acquire(CHUNK).await;
     }
 }
 
 impl Session {
-    fn new(e: Engine, addr: SocketAddrV4, dl_file: Option<Md4Hash>, outgoing: bool) -> Self {
+    fn new(e: Engine, addr: SocketAddr, dl_file: Option<Md4Hash>, outgoing: bool) -> Self {
         Self {
             sid: e.new_sid(),
             e,
             addr,
             outgoing,
             peer: PeerHello::default(),
-            src_id: msg::ip_to_id(*addr.ip()),
+            src_id: crate::ipv6::peer_id(&addr),
             dl_file,
             dl: Dl::None,
             avail: None,
@@ -332,8 +334,8 @@ impl Session {
             return Err(io::Error::other("connected to ourselves"));
         }
         if !self.outgoing {
-            self.addr = SocketAddrV4::new(*self.addr.ip(), self.peer.tcp_port);
-            self.src_id = msg::ip_to_id(*self.addr.ip());
+            self.addr.set_port(self.peer.tcp_port);
+            self.src_id = crate::ipv6::peer_id(&self.addr);
             // A low-ID source calling us back after our server callback request.
             let cb = self.e.state().callbacks.remove(&self.peer.client_id);
             if let Some((file, _)) = cb {
@@ -353,7 +355,7 @@ impl Session {
                     && st
                         .buddy_pending
                         .take_if(|(ip, user, t)| {
-                            *ip == *self.addr.ip()
+                            IpAddr::V4(*ip) == self.addr.ip()
                                 && *user == self.peer.user_hash
                                 && t.elapsed() < Duration::from_secs(120)
                         })
@@ -424,7 +426,7 @@ impl Session {
                     Some(Cmd::Send(p)) => wr.send(&p).await?,
                     None => return Ok(()),
                 },
-                _ = up_turn(&self.e, *self.addr.ip()), if !self.up_pending.is_empty() => {
+                _ = up_turn(&self.e, self.addr), if !self.up_pending.is_empty() => {
                     self.pump(wr).await?;
                     self.touch();
                 }
@@ -499,7 +501,7 @@ impl Session {
             if ours != 0 && !msg::is_low_id(ours) {
                 (ours, sui::CIP_LOCAL)
             } else {
-                (msg::ip_to_id(*self.addr.ip()), sui::CIP_REMOTE)
+                (crate::ipv6::peer_id(&self.addr), sui::CIP_REMOTE)
             }
         });
         let sig = id.sign(&self.peer_key, self.sui_recv, ip);
@@ -626,7 +628,7 @@ impl Session {
                     let own = st.ratio(&user) * st.upload_priority(&hash).upload_weight();
                     weights.insert(user, own);
                     let ratios = move |u: &Md4Hash| weights.get(u).copied().unwrap_or(1.0);
-                    let lan = st.is_lan(*self.addr.ip());
+                    let lan = st.is_lan_addr(&self.addr);
                     let res = st.uploads.request(
                         self.sid,
                         self.peer.user_hash,
@@ -747,7 +749,7 @@ impl Session {
                 };
                 if check == self.e.kad_buddy_id() && known {
                     tracing::debug!("buddy callback: connecting to {ip}:{port}");
-                    self.e.connect_to(SocketAddrV4::new(ip, port));
+                    self.e.connect_to(SocketAddrV4::new(ip, port).into());
                 }
             }
             (proto::EMULE, emule::SECIDENTSTATE) if p.payload.len() == 5 => {
@@ -806,7 +808,9 @@ impl Session {
                     return Ok(());
                 };
                 let ip = match kind {
-                    Some(sui::CIP_LOCAL) => Some((msg::ip_to_id(*self.addr.ip()), sui::CIP_LOCAL)),
+                    Some(sui::CIP_LOCAL) => {
+                        Some((crate::ipv6::peer_id(&self.addr), sui::CIP_LOCAL))
+                    }
                     Some(k) => {
                         let ours = self.e.state().public_ip().map_or(0, msg::ip_to_id);
                         Some((ours, k))
@@ -840,7 +844,10 @@ impl Session {
                 let error = u8::from(self.dl_file.is_some() || self.up_file.is_some());
                 let ports = [intern, if extern_ == intern { 0 } else { extern_ }];
                 for port in ports.into_iter().filter(|&p| p != 0) {
-                    let to = SocketAddrV4::new(*self.addr.ip(), port);
+                    let IpAddr::V4(ip) = self.addr.ip() else {
+                        break;
+                    };
+                    let to = SocketAddrV4::new(ip, port);
                     let _ = self
                         .e
                         .kad_tx
@@ -848,13 +855,17 @@ impl Session {
                 }
             }
             (proto::EMULE, emule::KAD_FWTCPCHECK_ACK) => {
-                let _ = self.e.kad_tx.send(crate::kad::Cmd::FwAck(*self.addr.ip()));
+                if let IpAddr::V4(ip) = self.addr.ip() {
+                    let _ = self.e.kad_tx.send(crate::kad::Cmd::FwAck(ip));
+                }
             }
             (proto::EMULE, emule::PUBLICIP_REQ) => {
                 // Tell the peer which address it connects from (eMule uses it behind NAT).
-                let ip = self.addr.ip().octets().to_vec();
-                wr.send(&Packet::new(proto::EMULE, emule::PUBLICIP_ANSWER, ip))
-                    .await?;
+                if let IpAddr::V4(ip) = self.addr.ip() {
+                    let ip = ip.octets().to_vec();
+                    wr.send(&Packet::new(proto::EMULE, emule::PUBLICIP_ANSWER, ip))
+                        .await?;
+                }
             }
             (proto::EDONKEY, op::MESSAGE) => {
                 let mut r = Reader::new(&p.payload);
@@ -890,7 +901,7 @@ impl Session {
                         .state()
                         .downloads
                         .get_mut(&h)
-                        .is_some_and(|d| d.aich_vote(*self.addr.ip(), a));
+                        .is_some_and(|d| d.aich_vote(self.addr.ip(), a));
                     if trusted {
                         tracing::debug!("AICH master hash of {h} trusted: {a}");
                     }
@@ -1353,12 +1364,12 @@ impl Session {
         if Some(part.hash) != self.dl_file || self.dl != Dl::Downloading {
             return Ok(());
         }
-        if self.e.state().blocked(*self.addr.ip()) {
+        if self.e.state().blocked_addr(&self.addr) {
             return Err(io::Error::other("banned: sent corrupt data"));
         }
         let n = part.data.len() as u64;
         // LAN peers do not use the internet link: no limit for them.
-        if !self.e.state().is_lan(*self.addr.ip()) {
+        if !self.e.state().is_lan_addr(&self.addr) {
             self.e.down_limit.acquire(part.data.len()).await;
         }
         let end = part.start + n;
@@ -1398,7 +1409,7 @@ impl Session {
                     d.error = Some(format!("write failed: {err}"));
                     return Err(err);
                 }
-                d.record_sender(start..end, *self.addr.ip());
+                d.record_sender(start..end, self.addr.ip());
                 for i in d.fill(start, end) {
                     if let Some(h) = d.expected_hash(i) {
                         d.verifying.push(i);

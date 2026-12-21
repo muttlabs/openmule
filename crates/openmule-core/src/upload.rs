@@ -1,7 +1,7 @@
 //! Upload slots and the waiting queue, ordered by eMule's score
 //! (seconds waited × credit ratio).
 
-use std::net::SocketAddrV4;
+use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
 
 use openmule_proto::Md4Hash;
@@ -13,7 +13,7 @@ pub struct Slot {
     pub user_hash: Md4Hash,
     pub nick: String,
     pub software: String,
-    pub addr: SocketAddrV4,
+    pub addr: SocketAddr,
     pub file: Md4Hash,
     pub sent: u64,
     pub started: Instant,
@@ -26,7 +26,7 @@ pub struct Waiter {
     pub user_hash: Md4Hash,
     pub nick: String,
     pub software: String,
-    pub addr: SocketAddrV4,
+    pub addr: SocketAddr,
     pub file: Md4Hash,
     pub since: Instant,
     pub last_seen: Instant,
@@ -88,7 +88,7 @@ impl UploadQueue {
         user_hash: Md4Hash,
         nick: &str,
         software: &str,
-        addr: SocketAddrV4,
+        addr: SocketAddr,
         file: Md4Hash,
         slots: usize,
         lan: bool,
@@ -201,7 +201,10 @@ impl UploadQueue {
         ip: std::net::Ipv4Addr,
         ratio: &dyn Fn(&Md4Hash) -> f32,
     ) -> Option<(u16, Md4Hash)> {
-        let w = self.waiting.iter_mut().find(|w| *w.addr.ip() == ip)?;
+        let w = self
+            .waiting
+            .iter_mut()
+            .find(|w| w.addr.ip() == IpAddr::V4(ip))?;
         w.last_seen = Instant::now();
         let (user, file) = (w.user_hash, w.file);
         Some((
@@ -221,7 +224,7 @@ impl UploadQueue {
         &mut self,
         slots: usize,
         ratio: &dyn Fn(&Md4Hash) -> f32,
-    ) -> (Vec<u64>, Vec<(SocketAddrV4, Option<Md4Hash>)>) {
+    ) -> (Vec<u64>, Vec<(SocketAddr, Option<Md4Hash>)>) {
         let now = Instant::now();
         self.waiting
             .retain(|w| now.duration_since(w.last_seen) < QUEUE_EXPIRY);
@@ -248,7 +251,7 @@ impl UploadQueue {
             }
             let w = &mut self.waiting[i];
             if w.sid.is_none()
-                && !openmule_proto::msg::is_low_id(openmule_proto::msg::ip_to_id(*w.addr.ip()))
+                && !openmule_proto::msg::is_low_id(crate::ipv6::peer_id(&w.addr))
                 && w.called
                     .is_none_or(|t| now.duration_since(t) > Duration::from_secs(120))
             {
@@ -277,11 +280,12 @@ impl UploadQueue {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::SocketAddrV4;
 
     #[test]
     fn lan_peers_skip_the_queue() {
         let mut q = UploadQueue::default();
-        let addr = SocketAddrV4::new([192, 168, 1, 2].into(), 4662);
+        let addr = SocketAddr::from(SocketAddrV4::new([192, 168, 1, 2].into(), 4662));
         let one = |_: &Md4Hash| 1.0;
         let (a, b) = (Md4Hash::digest(b"a"), Md4Hash::digest(b"b"));
         let f = Md4Hash::default();
@@ -293,7 +297,7 @@ mod tests {
     #[test]
     fn slots_then_queue_then_grant() {
         let mut q = UploadQueue::default();
-        let addr = SocketAddrV4::new([127, 0, 0, 1].into(), 1);
+        let addr = SocketAddr::from(SocketAddrV4::new([127, 0, 0, 1].into(), 1));
         let one = |_: &Md4Hash| 1.0;
         let (a, b) = (Md4Hash::digest(b"a"), Md4Hash::digest(b"b"));
         let f = Md4Hash::default();
@@ -305,7 +309,7 @@ mod tests {
         assert!(q.is_active(2));
         // A disconnected waiter is called back once, not on every tick.
         let c = Md4Hash::digest(b"c");
-        let far = SocketAddrV4::new([8, 8, 8, 8].into(), 4662);
+        let far = SocketAddr::from(SocketAddrV4::new([8, 8, 8, 8].into(), 4662));
         assert_eq!(q.request(3, c, "", "", far, f, 1, false, &one), Err(1));
         q.detach(3);
         q.release(2);

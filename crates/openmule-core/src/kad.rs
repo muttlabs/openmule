@@ -860,6 +860,17 @@ impl Node {
                     // Crypt layer supported + requested.
                     Tag::id(kt::ENCRYPTION, TagValue::U8(0b011)),
                 ];
+                // eMuleAI's "ip6": peers firewalled on IPv4 may reach us there.
+                let ipv6 = {
+                    let mode = self.e.cfg().ipv6_advertise;
+                    self.e.state().ipv6.advertised(mode)
+                };
+                if let Some(ip) = ipv6 {
+                    tags.push(Tag::new(
+                        openmule_proto::tag::TagName::Str(b"ip6".to_vec()),
+                        TagValue::Str(crate::ipv6::to_hex(&ip)),
+                    ));
+                }
                 if let Some(b) = via {
                     tags.push(Tag::id(kt::SERVERIP, TagValue::U32(msg::ip_to_id(*b.ip()))));
                     tags.push(Tag::id(kt::SERVERPORT, TagValue::U16(b.port())));
@@ -952,6 +963,26 @@ impl Node {
                 }
                 for (id, tags) in sources {
                     let ty = kp::tag_u64(&tags, kt::SOURCETYPE).unwrap_or(0);
+                    // eMuleAI: a firewalled source can publish an IPv6 ("ip6") we may dial.
+                    let ip6 = tags
+                        .iter()
+                        .find(|t| t.name == openmule_proto::tag::TagName::Str(b"ip6".to_vec()))
+                        .and_then(|t| t.as_str())
+                        .and_then(crate::ipv6::from_hex);
+                    if let (true, Some(v6), Some(port)) = (
+                        matches!(ty, 3 | 5 | 6),
+                        ip6,
+                        kp::tag_u64(&tags, kt::SOURCEPORT),
+                    ) {
+                        let src = msg::SourceAddr {
+                            client_id: msg::IPV6_SENTINEL,
+                            port: port as u16,
+                            user_hash: Some(id.to_md4()),
+                            crypt: kp::tag_u64(&tags, kt::ENCRYPTION).unwrap_or(0) as u8 & 0x07,
+                            ipv6: Some(v6),
+                        };
+                        n += usize::from(self.e.add_source(&file, &src, None));
+                    }
                     let ip = kp::tag_u64(&tags, kt::SOURCEIP).map(|v| Ipv4Addr::from(v as u32));
                     let port = kp::tag_u64(&tags, kt::SOURCEPORT).map(|v| v as u16);
                     // Types 1 and 4 are directly reachable; 3 and 5 are firewalled behind
@@ -968,10 +999,11 @@ impl Node {
                             port,
                             user_hash: Some(user),
                             crypt: kp::tag_u64(&tags, kt::ENCRYPTION).unwrap_or(0) as u8 & 0x07,
+                            ipv6: None,
                         };
                         n += usize::from(self.e.add_source(&file, &src, None));
                         self.e
-                            .set_source(&file, SocketAddrV4::new(ip, port), key, |s| {
+                            .set_source(&file, SocketAddrV4::new(ip, port).into(), key, |s| {
                                 s.direct = Some(ip);
                                 s.udp_port = uport as u16;
                             });
@@ -996,6 +1028,7 @@ impl Node {
                             port,
                             user_hash: Some(user),
                             crypt: kp::tag_u64(&tags, kt::ENCRYPTION).unwrap_or(0) as u8 & 0x07,
+                            ipv6: None,
                         };
                         let fresh = self.e.add_source(&file, &src, None);
                         self.e.set_buddy(
@@ -1013,6 +1046,7 @@ impl Node {
                             port,
                             user_hash: Some(id.to_md4()),
                             crypt: kp::tag_u64(&tags, kt::ENCRYPTION).unwrap_or(0) as u8 & 0x07,
+                            ipv6: None,
                         };
                         if !self.e.add_source(&file, &src, None) {
                             continue;

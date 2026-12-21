@@ -61,7 +61,7 @@ async fn reask_ping_and_answer() {
             user,
             "bob",
             "",
-            SocketAddrV4::new(*peer.ip(), 4662),
+            SocketAddrV4::new(*peer.ip(), 4662).into(),
             file,
             0,
             false,

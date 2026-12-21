@@ -47,6 +47,8 @@ pub struct Source {
     /// Server the low-ID source is connected to (callback goes through it).
     pub server: Option<SocketAddrV4>,
     pub user_hash: Option<Md4Hash>,
+    /// Known by its IPv6 alone (server sentinel, Kad `ip6`): dialed there.
+    pub ipv6: Option<std::net::Ipv6Addr>,
     pub obfuscation: bool,
     pub state: SourceState,
     pub next_try: Instant,
@@ -76,6 +78,7 @@ impl Source {
             port,
             server: None,
             user_hash: None,
+            ipv6: None,
             obfuscation: false,
             state: SourceState::Idle,
             next_try: Instant::now(),
@@ -136,11 +139,11 @@ pub struct Download {
     /// Trusted AICH master hash (from the link, or agreed on by many sources).
     pub aich: Option<AichHash>,
     /// Master hashes sources reported, by IP, until one is trusted.
-    pub aich_votes: HashMap<std::net::Ipv4Addr, AichHash>,
+    pub aich_votes: HashMap<std::net::IpAddr, AichHash>,
     /// Corrupt parts to repair with AICH recovery data; `true` = asked.
     pub aich_pending: std::collections::BTreeMap<u64, bool>,
     /// Who sent each AICH block (by start offset) of unverified parts.
-    pub senders: HashMap<u64, Vec<std::net::Ipv4Addr>>,
+    pub senders: HashMap<u64, Vec<std::net::IpAddr>>,
 }
 
 /// eMule trusts a source-reported AICH hash once this many IPs report one…
@@ -212,7 +215,7 @@ impl Download {
 
     /// A source told us the file's AICH master hash; returns true when that
     /// makes a hash trusted.
-    pub fn aich_vote(&mut self, ip: std::net::Ipv4Addr, h: AichHash) -> bool {
+    pub fn aich_vote(&mut self, ip: std::net::IpAddr, h: AichHash) -> bool {
         if self.aich.is_some() {
             return false;
         }
@@ -228,7 +231,7 @@ impl Download {
     }
 
     /// Notes that `ip` sent `range`, for the corruption black box.
-    pub fn record_sender(&mut self, range: Range<u64>, ip: std::net::Ipv4Addr) {
+    pub fn record_sender(&mut self, range: Range<u64>, ip: std::net::IpAddr) {
         let mut b = aich_block_start(range.start);
         while b < range.end {
             let v = self.senders.entry(b).or_default();
@@ -245,7 +248,7 @@ impl Download {
         &mut self,
         part: u64,
         good: &[Range<u64>],
-    ) -> HashMap<std::net::Ipv4Addr, (u64, u64)> {
+    ) -> HashMap<std::net::IpAddr, (u64, u64)> {
         let r = self.part_range(part);
         let mut out: HashMap<_, (u64, u64)> = HashMap::new();
         let mut b = r.start;

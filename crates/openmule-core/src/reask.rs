@@ -85,7 +85,7 @@ fn on_direct_callback(e: &Engine, from: SocketAddrV4, payload: &[u8]) {
         "direct callback request: connecting to {}:{port}",
         from.ip()
     );
-    e.connect_to(SocketAddrV4::new(*from.ip(), port));
+    e.connect_to(SocketAddrV4::new(*from.ip(), port).into());
 }
 
 /// Handles an eD2K client datagram; returns the answer to send back, if any.
@@ -138,7 +138,7 @@ fn on_ping(e: &Engine, from: SocketAddrV4, payload: &[u8]) -> Option<(Packet, Op
         .uploads
         .waiting
         .iter()
-        .find(|w| *w.addr.ip() == *from.ip())
+        .find(|w| w.addr.ip() == std::net::IpAddr::V4(*from.ip()))
         .filter(|w| w.crypt)
         .map(|w| w.user_hash);
     drop(st);

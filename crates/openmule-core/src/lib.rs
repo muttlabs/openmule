@@ -7,6 +7,7 @@ pub mod config;
 pub mod conn;
 pub mod download;
 pub mod http;
+pub mod ipv6;
 pub mod kad;
 pub mod lan;
 pub mod library;
@@ -29,7 +30,7 @@ pub mod util;
 pub use priority::Priority;
 
 use std::collections::{HashMap, VecDeque};
-use std::net::{Ipv4Addr, SocketAddrV4};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -245,7 +246,7 @@ pub struct ConnectedServer {
 
 /// A live peer connection, as seen by the engine.
 pub struct SessionInfo {
-    pub addr: SocketAddrV4,
+    pub addr: SocketAddr,
     pub user_hash: Option<Md4Hash>,
     pub nick: String,
     pub software: String,
@@ -288,6 +289,19 @@ pub struct StatusView {
     pub connections: usize,
     pub issues: Vec<Issue>,
     pub update: Option<update::UpdateInfo>,
+    pub ipv6: Ipv6Status,
+}
+
+/// IPv6 as shown in the UI.
+#[derive(Debug, Clone, Serialize)]
+pub struct Ipv6Status {
+    /// Our global IPv6 address, when we have one.
+    pub address: Option<Ipv6Addr>,
+    /// Whether peers are told it.
+    pub advertised: bool,
+    /// See `ipv6::V6::state`: off, no_address, never, always, unreachable,
+    /// verified_by_server, verified_by_peer, waiting, unverified.
+    pub state: &'static str,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -426,7 +440,7 @@ pub struct State {
     /// Direct UDP callback requests we followed, by requester IP (flood guard).
     pub direct_callbacks: HashMap<Ipv4Addr, Instant>,
     /// Clients that sent corrupt data, until when (the corruption black box).
-    pub banned: HashMap<Ipv4Addr, Instant>,
+    pub banned: HashMap<IpAddr, Instant>,
     /// A newer release, if the last update check found one.
     pub update: Option<update::UpdateInfo>,
     /// Saved searches by [`config::SavedSearch::key`]: their runs, and the results
@@ -435,6 +449,8 @@ pub struct State {
     pub watch_seen: Option<HashMap<String, std::collections::HashSet<Md4Hash>>>,
     /// The configured `bind_address` (a VPN's, say) is gone: all traffic is stopped.
     pub vpn_down: bool,
+    /// Our IPv6 address and whether to advertise it.
+    pub ipv6: ipv6::V6,
     /// openmule instances found on the local network, by user hash.
     pub lan_peers: HashMap<Md4Hash, lan::LanPeer>,
     /// When each LAN peer was last offered as a source for each download (file, peer).
@@ -477,8 +493,19 @@ impl State {
     /// IP filter or a corruption ban. The filter skips LAN peers: block lists often
     /// cover private ranges.
     pub fn blocked(&self, ip: Ipv4Addr) -> bool {
-        (self.ip_filter.lookup(ip).is_some() && !self.is_lan(ip))
-            || self.banned.get(&ip).is_some_and(|&t| t > Instant::now())
+        (self.ip_filter.lookup(ip).is_some() && !self.is_lan(ip)) || self.is_banned(&ip.into())
+    }
+
+    fn is_banned(&self, ip: &IpAddr) -> bool {
+        self.banned.get(ip).is_some_and(|&t| t > Instant::now())
+    }
+
+    /// [`State::blocked`] for any peer address; the IP filter covers IPv4 only.
+    pub fn blocked_addr(&self, addr: &SocketAddr) -> bool {
+        match addr.ip() {
+            IpAddr::V4(ip) => self.blocked(ip),
+            ip => self.is_banned(&ip),
+        }
     }
 
     /// An openmule instance found on the local network.
@@ -486,12 +513,16 @@ impl State {
         self.lan_peers.values().any(|p| p.ip == ip)
     }
 
+    pub fn is_lan_addr(&self, addr: &SocketAddr) -> bool {
+        matches!(addr.ip(), IpAddr::V4(ip) if self.is_lan(ip))
+    }
+
     /// Bans `ip` for two hours (eMule's ban time) and drops it as a source.
     /// Returns false if it was already banned.
-    pub fn ban(&mut self, ip: Ipv4Addr) -> bool {
-        let fresh = !self.blocked(ip);
+    pub fn ban(&mut self, ip: IpAddr) -> bool {
+        let fresh = !self.is_banned(&ip);
         self.banned.insert(ip, Instant::now() + BAN_TIME);
-        let id = msg::ip_to_id(ip);
+        let id = ipv6::peer_id(&SocketAddr::new(ip, 0));
         for d in self.downloads.values_mut() {
             d.sources.retain(|&(cid, _), _| cid != id);
         }
@@ -501,7 +532,7 @@ impl State {
     /// The black box verdict on a repaired part: like eMule, a client is
     /// banned when more than 32% of what it sent for the part was corrupt.
     /// `bytes` is (good, corrupt) per sender. Returns the newly banned IPs.
-    pub fn judge_corruption(&mut self, bytes: HashMap<Ipv4Addr, (u64, u64)>) -> Vec<Ipv4Addr> {
+    pub fn judge_corruption(&mut self, bytes: HashMap<IpAddr, (u64, u64)>) -> Vec<IpAddr> {
         bytes
             .into_iter()
             .filter(|&(_, (good, bad))| bad * 100 > (good + bad) * 32)
@@ -595,6 +626,19 @@ impl std::ops::Deref for Engine {
     }
 }
 
+/// The IPv6 peer listener, IPv6 only so it never clashes with the IPv4 one.
+fn ipv6_listener(port: u16) -> std::io::Result<TcpListener> {
+    use socket2::{Domain, Socket, Type};
+    let s = Socket::new(Domain::IPV6, Type::STREAM, None)?;
+    s.set_only_v6(true)?;
+    #[cfg(not(windows))]
+    s.set_reuse_address(true)?;
+    s.set_nonblocking(true)?;
+    s.bind(&SocketAddr::from((Ipv6Addr::UNSPECIFIED, port)).into())?;
+    s.listen(128)?;
+    TcpListener::from_std(s.into())
+}
+
 fn load_or_create_user_hash(dir: &std::path::Path) -> Md4Hash {
     let p = dir.join("userhash.dat");
     if let Ok(b) = std::fs::read(&p)
@@ -620,6 +664,13 @@ impl Engine {
         let local = cfg.bind_ip().unwrap_or(Ipv4Addr::UNSPECIFIED);
         let listener = TcpListener::bind((local, cfg.tcp_port)).await?;
         let tcp_port = listener.local_addr()?.port();
+        let listener6 = if cfg.ipv6_usable() {
+            ipv6_listener(tcp_port)
+                .inspect_err(|err| tracing::info!("no IPv6 listener: {err}"))
+                .ok()
+        } else {
+            None
+        };
         let udp = tokio::net::UdpSocket::bind((local, cfg.udp_port)).await?;
         let udp_port = udp.local_addr()?.port();
 
@@ -734,6 +785,7 @@ impl Engine {
                 watch_runs: HashMap::new(),
                 watch_seen: None,
                 vpn_down: false,
+                ipv6: ipv6::V6::default(),
                 lan_peers: HashMap::new(),
                 lan_asked: HashMap::new(),
             }),
@@ -755,6 +807,11 @@ impl Engine {
         );
 
         tokio::spawn(peer::listen(e.clone(), listener));
+        if let Some(l) = listener6 {
+            e.state().ipv6.listener = true;
+            e.refresh_ipv6();
+            tokio::spawn(peer::listen(e.clone(), l));
+        }
         tokio::spawn(server::run(e.clone(), server_rx));
         tokio::spawn(server_udp::run(e.clone(), server_udp_rx));
         tokio::spawn(kad::run(e.clone(), udp, kad_rx));
@@ -788,15 +845,21 @@ impl Engine {
     }
 
     /// Opens an outgoing TCP connection, through the configured proxy if any.
-    pub async fn dial(&self, addr: SocketAddrV4) -> std::io::Result<tokio::net::TcpStream> {
+    pub async fn dial(&self, addr: SocketAddr) -> std::io::Result<tokio::net::TcpStream> {
         self.traffic_allowed()?;
         let (mut via, bind) = {
             let c = self.cfg();
             (c.proxy.clone(), c.bind_ip())
         };
         // A proxy out on the internet cannot reach the local network.
-        if self.state().is_lan(*addr.ip()) {
+        if let SocketAddr::V4(a) = addr
+            && self.state().is_lan(*a.ip())
+        {
             via.clear();
+        }
+        if addr.is_ipv6() {
+            // No proxy (IPv6 is off with one) and no bound IPv4 address.
+            return tokio::net::TcpStream::connect(addr).await;
         }
         proxy::connect(&via, bind, &addr.ip().to_string(), addr.port()).await
     }
@@ -862,7 +925,7 @@ impl Engine {
 
     /// What we tell peers and servers about ourselves.
     /// Opens a plain connection to a peer (callbacks: the peer then asks us for files).
-    pub(crate) fn connect_to(&self, addr: SocketAddrV4) {
+    pub(crate) fn connect_to(&self, addr: SocketAddr) {
         tokio::spawn(peer::connect(self.clone(), addr, None, None));
     }
 
@@ -873,14 +936,16 @@ impl Engine {
     }
 
     pub fn hello_info(&self) -> HelloInfo {
-        let (nick, server, id) = {
+        let mode = self.cfg().ipv6_advertise;
+        let (nick, server, id, ipv6) = {
             let st = self.state();
             let server = st
                 .server
                 .as_ref()
                 .and_then(|s| s.address.parse::<SocketAddrV4>().ok())
                 .map_or((Ipv4Addr::UNSPECIFIED, 0), |a| (*a.ip(), a.port()));
-            (self.cfg().nick.clone(), server, st.our_id())
+            let ipv6 = st.ipv6.advertised(mode);
+            (self.cfg().nick.clone(), server, st.our_id(), ipv6)
         };
         HelloInfo {
             user_hash: self.user_hash,
@@ -894,6 +959,28 @@ impl Engine {
             version: VERSION,
             secure_ident: self.sui.is_some(),
             crypt_required: self.cfg().require_obfuscation,
+            ipv6,
+        }
+    }
+
+    /// Looks up our IPv6 again (it can change, e.g. temporary addresses) and tells the
+    /// server when what it should know changed.
+    fn refresh_ipv6(&self) {
+        if !self.state().ipv6.listener {
+            return;
+        }
+        let local = ipv6::local_address();
+        let mut st = self.state();
+        if st.ipv6.local != local {
+            if let Some(ip) = local {
+                tracing::info!("our IPv6 address: {ip}");
+            }
+            st.ipv6.local = local;
+            // A new address has to be proved again.
+            st.ipv6.verdict = ipv6::Verdict::None;
+            st.ipv6.inbound_proof = None;
+            drop(st);
+            let _ = self.server_tx.send(server::Cmd::Ipv6Changed);
         }
     }
 
@@ -973,6 +1060,11 @@ impl Engine {
             connections: st.sessions.len(),
             issues,
             update: st.update.clone(),
+            ipv6: Ipv6Status {
+                address: st.ipv6.local,
+                advertised: st.ipv6.advertised(cfg.ipv6_advertise).is_some(),
+                state: st.ipv6.state(cfg.ipv6_advertise),
+            },
         }
     }
 
@@ -1540,16 +1632,26 @@ impl Engine {
         src: &msg::SourceAddr,
         server: Option<SocketAddrV4>,
     ) -> bool {
-        let (client_id, port) = (src.client_id, src.port);
+        let (mut client_id, port) = (src.client_id, src.port);
+        let mut st = self.state();
+        if let Some(ip) = src.ipv6 {
+            // Known by its IPv6 alone: keyed by a stand-in ID (see `ipv6::pseudo_id`).
+            if Some(ip) == st.ipv6.local && port == self.tcp_port {
+                return false;
+            }
+            client_id = ipv6::pseudo_id(&ip);
+        } else if client_id == msg::IPV6_SENTINEL {
+            return false;
+        }
         if client_id == 0 || port == 0 {
             return false;
         }
-        let mut st = self.state();
         let our = st.our_id();
         if client_id == our && port == self.tcp_port {
             return false;
         }
-        if !msg::is_low_id(client_id) && st.blocked(msg::id_to_ip(client_id)) {
+        if src.ipv6.is_none() && !msg::is_low_id(client_id) && st.blocked(msg::id_to_ip(client_id))
+        {
             return false;
         }
         let Some(d) = st
@@ -1571,6 +1673,7 @@ impl Engine {
             return false;
         }
         let mut s = Source::new(client_id, port);
+        s.ipv6 = src.ipv6;
         s.server = server;
         s.user_hash = src.user_hash;
         s.obfuscation = src.crypt & 1 != 0;
@@ -1613,7 +1716,9 @@ impl Engine {
             .sources
             .values()
             .map(|s| SourceView {
-                address: if msg::is_low_id(s.client_id) {
+                address: if let Some(ip) = s.ipv6 {
+                    SocketAddr::from((ip, s.port)).to_string()
+                } else if msg::is_low_id(s.client_id) {
                     format!("low ID {}:{}", s.client_id, s.port)
                 } else {
                     SocketAddrV4::new(msg::id_to_ip(s.client_id), s.port).to_string()
@@ -2108,6 +2213,9 @@ impl Engine {
             if n.is_multiple_of(15) {
                 self.ask_lan_peers();
             }
+            if n.is_multiple_of(60) {
+                self.refresh_ipv6();
+            }
             // Give the networks a minute and a half to connect first.
             if n >= 90 && n.is_multiple_of(30) {
                 self.run_saved_searches();
@@ -2238,6 +2346,7 @@ impl Engine {
                         port: p.port,
                         user_hash: Some(peer),
                         crypt: 1,
+                        ipv6: None,
                     };
                     due.push((d.hash, src));
                 }
@@ -2274,8 +2383,9 @@ impl Engine {
         let reachable = we_high || (st.kad.connected && !st.kad.firewalled);
         let kad_up = st.kad.connected;
         let mut budget = max.saturating_sub(st.sessions.len());
-        let connected: std::collections::HashSet<SocketAddrV4> =
+        let connected: std::collections::HashSet<SocketAddr> =
             st.sessions.values().map(|s| s.addr).collect();
+        let v6 = st.ipv6.listener && st.ipv6.local.is_some();
         let mut connect = Vec::new();
         let mut callbacks = Vec::new();
         let mut kad_callbacks = Vec::new();
@@ -2354,6 +2464,19 @@ impl Engine {
                 {
                     continue;
                 }
+                // Known by its IPv6: dial that, when we have IPv6 at all.
+                if let Some(ip) = s.ipv6 {
+                    let addr = SocketAddr::from((ip, s.port));
+                    if v6 && !connected.contains(&addr) {
+                        s.state = SourceState::Connecting;
+                        let crypt = (obfuscation && s.obfuscation)
+                            .then_some(s.user_hash)
+                            .flatten();
+                        connect.push((addr, d.hash, crypt));
+                        budget -= 1;
+                    }
+                    continue;
+                }
                 if msg::is_low_id(s.client_id) {
                     if let (Some(ip), Some(u)) = (s.direct, s.user_hash) {
                         if reachable && kad_up {
@@ -2382,7 +2505,7 @@ impl Engine {
                     }
                     continue;
                 }
-                let addr = SocketAddrV4::new(msg::id_to_ip(s.client_id), s.port);
+                let addr = SocketAddr::from((msg::id_to_ip(s.client_id), s.port));
                 if connected.contains(&addr) {
                     continue;
                 }
@@ -2442,7 +2565,7 @@ impl Engine {
                 let _ = s.tx.send(peer::Cmd::Grant);
             }
         }
-        let connected: std::collections::HashSet<SocketAddrV4> =
+        let connected: std::collections::HashSet<SocketAddr> =
             st.sessions.values().map(|s| s.addr).collect();
         drop(st);
         let obfuscation = self.cfg().obfuscation;
@@ -2459,7 +2582,7 @@ impl Engine {
     pub(crate) fn set_source(
         &self,
         file: &Md4Hash,
-        addr: SocketAddrV4,
+        addr: SocketAddr,
         client_id: u32,
         f: impl FnOnce(&mut Source),
     ) {
@@ -2473,11 +2596,15 @@ impl Engine {
         };
         let key = d.sources.keys().copied().find(|&(id, port)| {
             (id == client_id && port == addr.port())
-                || (id == msg::ip_to_id(*addr.ip()) && port == addr.port())
+                || (id == ipv6::peer_id(&addr) && port == addr.port())
         });
         let key = key.unwrap_or_else(|| {
             let k = (client_id, addr.port());
-            d.sources.insert(k, Source::new(client_id, addr.port()));
+            let mut s = Source::new(client_id, addr.port());
+            if let IpAddr::V6(ip) = addr.ip() {
+                s.ipv6 = Some(ip);
+            }
+            d.sources.insert(k, s);
             k
         });
         if let Some(s) = d.sources.get_mut(&key) {
@@ -2708,6 +2835,66 @@ mod tests {
         let v = version_string();
         assert_eq!(v.split('.').count(), 3, "{v}");
         assert!(v.split('.').all(|p| p.parse::<u32>().is_ok()), "{v}");
+    }
+
+    /// Two engines over IPv6 loopback: the downloader knows the source by its IPv6 alone,
+    /// as from a server's sentinel record or a Kad `ip6` tag.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn downloads_from_an_ipv6_only_source() {
+        if std::net::TcpListener::bind("[::1]:0").is_err() {
+            return; // no IPv6 on this machine
+        }
+        let root = std::env::temp_dir().join(format!("openmule-v6-{}", util::random_u32()));
+        let config = |name: &str| {
+            let d = root.join(name);
+            Config {
+                tcp_port: 0,
+                udp_port: 0,
+                data_dir: d.join("config"),
+                temp_dir: d.join("temp"),
+                incoming_dir: d.join("incoming"),
+                shared_dirs: vec![d.join("shared")],
+                auto_connect: false,
+                kad: false,
+                upnp: false,
+                ..Config::default()
+            }
+        };
+        let (ca, cb) = (config("alice"), config("bob"));
+        std::fs::create_dir_all(&ca.shared_dirs[0]).unwrap();
+        let data: Vec<u8> = (0..3_000_000u32).map(|i| (i * 7 + i / 13) as u8).collect();
+        std::fs::write(ca.shared_dirs[0].join("v6.bin"), &data).unwrap();
+        let alice = Engine::start(ca).await.unwrap();
+        let bob = Engine::start(cb).await.unwrap();
+        assert!(alice.state().ipv6.listener, "the IPv6 listener is up");
+        async fn until(what: &str, f: impl Fn() -> bool) {
+            for _ in 0..600 {
+                if f() {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            panic!("timed out waiting for {what}");
+        }
+        until("alice to hash", || alice.library().len() == 1).await;
+        let f = alice.library()[0].file.clone();
+        bob.add_download(f.hash, &f.name, f.size).unwrap();
+        // Loopback is no global address: pretend bob has one so it dials IPv6 at all.
+        bob.state().ipv6.local = Some("2a01:4f8::1".parse().unwrap());
+        let src = msg::SourceAddr {
+            ipv6: Some(Ipv6Addr::LOCALHOST),
+            ..msg::SourceAddr::new(msg::IPV6_SENTINEL, alice.tcp_port)
+        };
+        assert!(bob.add_source(&f.hash, &src, None));
+        until("the download over IPv6", || {
+            bob.downloads()
+                .first()
+                .is_some_and(|d| d.status == Status::Complete)
+        })
+        .await;
+        let got = std::fs::read(bob.cfg().incoming_dir.join("v6.bin")).unwrap();
+        assert!(got == data);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[tokio::test]

@@ -22,6 +22,8 @@ pub enum Cmd {
     GetSources(Vec<(Md4Hash, u64)>),
     Callback(u32),
     Offer,
+    /// Our IPv6 address or its advertising state changed.
+    Ipv6Changed,
 }
 
 enum Exit {
@@ -62,6 +64,7 @@ pub async fn run(e: Engine, mut rx: mpsc::UnboundedReceiver<Cmd>) {
                 Ok((rd, wr, id, flags)) => {
                     connected = true;
                     exit = session(&e, &mut rx, rd, wr, addr, id, flags).await;
+                    e.state().ipv6.server_probes = false;
                     break;
                 }
                 Err(err) => {
@@ -140,7 +143,7 @@ async fn login(
     let obfuscated = if e.cfg().obfuscation && obf_port != 0 {
         let to = SocketAddrV4::new(*addr.ip(), obf_port);
         let r = timeout(Duration::from_secs(10), async {
-            conn::connect_server(e.dial(to).await?).await
+            conn::connect_server(e.dial(to.into()).await?).await
         })
         .await;
         match r {
@@ -160,7 +163,7 @@ async fn login(
     let (mut rd, mut wr) = match obfuscated {
         Some(c) => c,
         None => {
-            let s = timeout(Duration::from_secs(10), e.dial(addr))
+            let s = timeout(Duration::from_secs(10), e.dial(addr.into()))
                 .await
                 .map_err(|_| {
                     std::io::Error::new(std::io::ErrorKind::TimedOut, "connect timeout")
@@ -204,9 +207,19 @@ fn handle_misc(e: &Engine, addr: SocketAddrV4, m: ServerMsg) {
             }
         }
         ServerMsg::Ident {
-            name, description, ..
+            name,
+            description,
+            ipv6_status,
+            ..
         } => {
             let mut st = e.state();
+            if let Some(bits) = ipv6_status {
+                let v = crate::ipv6::Verdict::from_status(bits);
+                if v != st.ipv6.verdict {
+                    tracing::info!("server's verdict on our IPv6: {v:?}");
+                    st.ipv6.verdict = v;
+                }
+            }
             if let Some(n) = &name
                 && let Some(c) = st.server.as_mut()
             {
@@ -295,11 +308,29 @@ async fn session(
         .is_ok()
         && wr.send(&offer(e, id, flags)).await.is_ok();
     let mut last_offer = Instant::now();
+    // IPv6: a server that sets both flags takes OP_IPV6_UPDATE; one that also probes
+    // tests the address before publishing it.
+    let v6_updates =
+        flags & (srvflag::IPV6 | srvflag::IPV6_UPDATE) == srvflag::IPV6 | srvflag::IPV6_UPDATE;
+    let mode = e.cfg().ipv6_advertise;
+    // Once the server has an IPv6 of ours, its source lists may carry IPv6 records, even
+    // after we withdraw it (no reply tells us when it took note).
+    let mut v6_sources = {
+        let mut st = e.state();
+        st.ipv6.server_probes = v6_updates && flags & srvflag::IPV6_PROBE != 0;
+        st.ipv6.advertised(mode).is_some()
+    };
+    let mut v6_sent = None;
+    if v6_updates && ok {
+        ok = send_ipv6(e, &mut wr, mode, &mut v6_sent, &mut v6_sources)
+            .await
+            .is_ok();
+    }
     while ok {
         tokio::select! {
             p = rd.recv() => {
                 let Ok(p) = p else { return Exit::Lost };
-                match ServerMsg::decode(&p) {
+                match ServerMsg::decode_with(&p, v6_sources) {
                     Ok(ServerMsg::SearchResults { results, more }) => {
                         if let Some(sid) = current_search {
                             e.add_results(sid, results.iter().filter_map(SearchResult::from_entry), true);
@@ -316,7 +347,7 @@ async fn session(
                     Ok(ServerMsg::CallbackRequested { ip, port }) => {
                         let blocked = e.state().blocked(ip);
                         if !blocked {
-                            tokio::spawn(crate::peer::connect(e.clone(), SocketAddrV4::new(ip, port), None, None));
+                            tokio::spawn(crate::peer::connect(e.clone(), SocketAddrV4::new(ip, port).into(), None, None));
                         }
                     }
                     Ok(ServerMsg::CallbackFailed) => tracing::debug!("server callback failed"),
@@ -360,6 +391,10 @@ async fn session(
                         r
                     }
                     Cmd::Callback(low) => wr.send(&msg::callback_request(low)).await,
+                    Cmd::Ipv6Changed if v6_updates => {
+                        send_ipv6(e, &mut wr, mode, &mut v6_sent, &mut v6_sources).await
+                    }
+                    Cmd::Ipv6Changed => Ok(()),
                     Cmd::Offer => {
                         // Servers throttle offers; batch rapid changes.
                         if last_offer.elapsed() > Duration::from_secs(5) {
@@ -376,6 +411,23 @@ async fn session(
         }
     }
     Exit::Lost
+}
+
+/// Sends the server the IPv6 it should know, when that changed.
+async fn send_ipv6(
+    e: &Engine,
+    wr: &mut ConnWriter,
+    mode: crate::ipv6::Advertise,
+    sent: &mut Option<Option<std::net::Ipv6Addr>>,
+    sources: &mut bool,
+) -> std::io::Result<()> {
+    let ip = e.state().ipv6.for_server(mode);
+    if *sent == Some(ip) {
+        return Ok(());
+    }
+    *sent = Some(ip);
+    *sources |= ip.is_some();
+    wr.send(&msg::ipv6_update(ip)).await
 }
 
 /// `OP_OFFERFILES` with every shared file (eMule also offers partial files).

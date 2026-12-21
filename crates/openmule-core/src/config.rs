@@ -54,6 +54,10 @@ pub struct Config {
     pub proxy: String,
     /// Local IPv4 address all eD2K/Kad traffic uses ("" = any), e.g. a VPN's.
     pub bind_address: String,
+    /// Talk to peers over IPv6 too (off while `bind_address` or `proxy` is set).
+    pub ipv6: bool,
+    /// When to give peers our IPv6 address: verified, always or never.
+    pub ipv6_advertise: crate::ipv6::Advertise,
     /// Download categories, each optionally with its own finished-files folder.
     pub categories: Vec<Category>,
     /// Named bandwidth/connection settings to switch between, e.g. "Night".
@@ -160,6 +164,12 @@ pub struct Profile {
 }
 
 impl Config {
+    /// IPv6 is on and nothing pins traffic to IPv4: a bound address (a VPN's, say) or a
+    /// proxy, which carries IPv4 only.
+    pub fn ipv6_usable(&self) -> bool {
+        self.ipv6 && self.bind_address.trim().is_empty() && self.proxy.trim().is_empty()
+    }
+
     /// The parsed `bind_address`, if set and valid.
     pub fn bind_ip(&self) -> Option<std::net::Ipv4Addr> {
         self.bind_address.trim().parse().ok()
@@ -202,6 +212,8 @@ impl Default for Config {
             web_dir: PathBuf::from("ui/dist"),
             proxy: String::new(),
             bind_address: String::new(),
+            ipv6: true,
+            ipv6_advertise: crate::ipv6::Advertise::Verified,
             categories: Vec::new(),
             api_tokens: Vec::new(),
             profiles: Vec::new(),
