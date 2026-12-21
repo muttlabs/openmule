@@ -12,7 +12,7 @@
   import { byNum, byText, Columns } from "../lib/columns.svelte";
   import { openMenu, type MenuItem } from "../lib/menu.svelte";
   import { confirmIt } from "../lib/ask.svelte";
-  import { local, openPath, reveal } from "../lib/desktop";
+  import { local, openFile, openPath, reveal } from "../lib/desktop";
   import type { Config, Download, Priority as Prio, Upload } from "../lib/types";
 
   let selected = $state<string | null>(null);
@@ -121,7 +121,7 @@
     if (d.status === "downloading") items.push({ label: t("Pause"), icon: "pause", run: () => action(d, "pause") });
     if (d.status === "paused" || d.status === "error") items.push({ label: t("Resume"), icon: "play", run: () => action(d, "resume") });
     if (local && done && d.path) {
-      items.push({ label: t("Open"), icon: "open", run: desk(() => openPath(d.path!)) });
+      items.push({ label: t("Open"), icon: "open", run: desk(() => openFile(d.path!)) });
       items.push({ label: t("Show in folder"), icon: "folder", run: desk(() => reveal(d.path!)) });
     } else if (local && dir) items.push({ label: t("Open the destination folder"), icon: "folder", run: desk(() => openPath(dir)) });
     items.push({ label: t("Copy link"), icon: "copy", run: () => copyLink(d.link) });

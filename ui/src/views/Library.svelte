@@ -10,7 +10,7 @@
   import ColumnHead from "../lib/ColumnHead.svelte";
   import { byNum, byText, Columns } from "../lib/columns.svelte";
   import { openMenu, type MenuItem } from "../lib/menu.svelte";
-  import { local, openPath, reveal } from "../lib/desktop";
+  import { local, openFile, reveal } from "../lib/desktop";
 
   let files = $state<SharedFile[]>([]);
   let filter = $state("");
@@ -36,7 +36,7 @@
   function rowMenu(e: MouseEvent, f: SharedFile) {
     selected = f.hash;
     const items: MenuItem[] = [];
-    if (local) items.push({ label: t("Open"), icon: "open", run: desk(() => openPath(f.path)) },
+    if (local) items.push({ label: t("Open"), icon: "open", run: desk(() => openFile(f.path)) },
       { label: t("Show in folder"), icon: "folder", run: desk(() => reveal(f.path)) });
     items.push({ label: t("Copy link"), icon: "copy", run: () => copyLink(f) });
     openMenu(e, items);
@@ -97,7 +97,7 @@
         <tbody>
           {#each shown as f (f.hash)}
             <tr class:sel={selected === f.hash} onclick={() => (selected = f.hash)} oncontextmenu={(e) => rowMenu(e, f)}
-              ondblclick={() => local && openPath(f.path).catch(fail)}>
+              ondblclick={() => local && openFile(f.path).catch(fail)}>
               {#each cols.visible as c (c.id)}
                 <td class={cols.cls(c)}>
                   {#if c.id === "name"}
