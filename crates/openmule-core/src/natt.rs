@@ -1385,7 +1385,12 @@ impl quinn::AsyncUdpSocket for Socket {
         frame.extend_from_slice(&[PROTO, QUIC]);
         frame.extend_from_slice(t.contents);
         let bytes = self.table.lock().expect("natt table").wrap(frame, to, None);
-        sock.try_send_to(&bytes, to).map(drop)
+        // Only "try again" reaches quinn, which ends the connection on any other error:
+        // Windows reports an earlier port-unreachable (a swept port) on the next send.
+        match sock.try_send_to(&bytes, to) {
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Err(e),
+            _ => Ok(()),
+        }
     }
 
     fn poll_recv(
