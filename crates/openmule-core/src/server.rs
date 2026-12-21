@@ -224,9 +224,20 @@ fn handle_misc(e: &Engine, addr: SocketAddrV4, m: ServerMsg) {
             description,
             ipv6_status,
             ipv6_callback,
+            udp_flags,
             ..
         } => {
             let mut st = e.state();
+            if let Some(f) = udp_flags {
+                if let Some(s) = st.servers.iter_mut().find(|s| s.addr() == addr) {
+                    s.entry.set_number(st::UDPFLAGS, f);
+                }
+                // The status answer may not have come yet: the wake reads this word too.
+                let here = addr.to_string();
+                if let Some(c) = st.server.as_mut().filter(|c| c.address == here) {
+                    c.wake = crate::natcb::session_flags(c.flags, c.nat_callback, f).1;
+                }
+            }
             st.ipv6.server_callback = ipv6_callback;
             if let Some(bits) = ipv6_status {
                 let v = crate::ipv6::Verdict::from_status(bits);
@@ -292,10 +303,6 @@ async fn session(
             .to_owned();
         if let Some(s) = info {
             s.failures = 0;
-            // The NAT callback needs the server's UDP key: ask its status soon.
-            if nat_callback && s.entry.number(st::UDPKEY) == 0 {
-                s.last_ping = None;
-            }
         }
         st.server = Some(ConnectedServer {
             address: addr.to_string(),
@@ -308,6 +315,10 @@ async fn session(
             nat_callback,
             wake,
         });
+        // The NAT callback needs the server's UDP key for our IP: ask its status soon.
+        if nat_callback && crate::natcb::way(&st, addr).is_none() {
+            crate::natcb::recover(&mut st, addr, Instant::now());
+        }
         // New server, new chance to find sources.
         for d in st.downloads.values_mut() {
             d.last_source_ask = None;
@@ -353,10 +364,10 @@ async fn session(
     // NAT-T: the server learns our UDP endpoint from a keepalive sent from the client UDP
     // socket to its TCP port + 4, while we are LowID.
     // On a wake server it goes server-way to the obfuscation UDP port once the key is known.
-    let natt = !high
-        && e.natt.get().is_some()
-        && (flags & srvflag::LOWID_HOLEPUNCH != 0
-            || e.state().server.as_ref().is_some_and(|s| s.wake));
+    // The wake may start with the SERVERIDENT's UDP flags, after the login.
+    let natt = !high && e.natt.get().is_some();
+    let punch = flags & srvflag::LOWID_HOLEPUNCH != 0;
+    let keepalive_due = || punch || e.state().server.as_ref().is_some_and(|s| s.wake);
     let mut keepalive = tokio::time::interval(Duration::from_secs(60));
     if v6_updates && ok {
         ok = send_ipv6(e, &mut wr, mode, &mut v6_sent, &mut v6_sources)
@@ -426,7 +437,7 @@ async fn session(
                     Err(err) => tracing::debug!("bad server packet {:#x}: {err}", p.opcode),
                 }
             }
-            _ = keepalive.tick(), if natt => crate::natcb::keepalive(e),
+            _ = keepalive.tick(), if natt && keepalive_due() => crate::natcb::keepalive(e),
             c = rx.recv() => {
                 let Some(c) = c else { return Exit::Shutdown };
                 let large = flags & srvflag::LARGEFILES != 0;

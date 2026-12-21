@@ -8,6 +8,7 @@ use std::net::SocketAddrV4;
 use std::time::{Duration, Instant};
 
 use openmule_proto::Md4Hash;
+use openmule_proto::crypt;
 use openmule_proto::msg::{self, SearchQuery};
 use openmule_proto::opcodes::{proto, server_udp as op, st};
 use openmule_proto::packet::Packet;
@@ -25,6 +26,8 @@ pub enum Cmd {
 
 /// eMule pings each server about every 4 hours.
 const PING_EVERY: Duration = Duration::from_secs(4 * 3600);
+/// An obfuscated ping's answer may take this long before the plain one goes.
+const CRYPT_PING_WAIT: Duration = Duration::from_secs(20);
 /// Source requests go to one server at a time, round robin.
 const SOURCES_EVERY: Duration = Duration::from_secs(30);
 /// Files per source request (eMule's `MAX_REQUESTS_PER_SERVER`).
@@ -97,18 +100,36 @@ pub async fn run(e: Engine, mut rx: mpsc::UnboundedReceiver<Cmd>) {
             }
             r = sock.recv_from(&mut buf) => {
                 let Ok((n, std::net::SocketAddr::V4(from))) = r else { continue };
-                // Answers come from the server's UDP port, TCP port + 4.
-                let server = SocketAddrV4::new(*from.ip(), from.port().wrapping_sub(4));
-                if !e.state().servers.iter().any(|s| s.addr() == server) {
-                    continue;
-                }
-                let Ok(p) = Packet::decode_udp(&buf[..n]) else { continue };
+                let Some((server, d)) = incoming(&e, from, &buf[..n]) else { continue };
+                let Ok(p) = Packet::decode_udp(&d) else { continue };
                 if p.proto == proto::EDONKEY {
                     on_packet(&e, server, &p, search.as_ref().map(|s| s.id));
                 }
             }
         }
     }
+}
+
+/// A datagram from a listed server: plain from its TCP port + 4, or obfuscated (from
+/// + 12 or its obfuscation port), keyed with a pending crypt ping's challenge or its key.
+fn incoming(e: &Engine, from: SocketAddrV4, b: &[u8]) -> Option<(SocketAddrV4, Vec<u8>)> {
+    let st = e.state();
+    let s = st.servers.iter().find(|s| {
+        s.entry.ip == *from.ip()
+            && (s.entry.port.wrapping_add(4) == from.port()
+                || s.entry.port.wrapping_add(12) == from.port()
+                || s.entry.number(st::UDPPORTOBFUSCATION) == u64::from(from.port()))
+    })?;
+    if b.first() == Some(&0xE3) {
+        return Some((s.addr(), b.to_vec()));
+    }
+    let challenge = s.crypt_ping.map(|_| s.challenge);
+    let key = s.entry.number(st::UDPKEY) as u32;
+    let d = challenge
+        .into_iter()
+        .chain([key])
+        .find_map(|k| crypt::decrypt_server_udp(b, k, true))?;
+    Some((s.addr(), d))
 }
 
 /// Known servers other than the one we are connected to.
@@ -133,31 +154,53 @@ fn flags_of(e: &Engine, addr: SocketAddrV4) -> u32 {
         .map_or(0, |s| s.entry.number(st::UDPFLAGS) as u32)
 }
 
-/// Pings the server that waited longest, if one is due. Like eMule, an unanswered
-/// ping counts as a failure until the answer arrives.
+/// Pings the server that waited longest, if one is due: obfuscated first when we know our
+/// public IP (its answer always carries the UDP key), plain 20 s later if unanswered. Like
+/// eMule, an unanswered plain ping counts as a failure until the answer arrives, except in
+/// a round brought forward for a NAT callback's key.
 async fn ping_one(e: &Engine, sock: &UdpSocket) {
     let now = Instant::now();
+    let obfuscation = e.cfg().obfuscation;
     let due = {
         let mut st = e.state();
+        let public = st.public_ip();
         let s = st
             .servers
             .iter_mut()
             .filter(|s| !s.entry.ip.is_unspecified())
-            .filter(|s| {
-                s.last_ping
-                    .is_none_or(|t| now.duration_since(t) > PING_EVERY)
+            .filter(|s| match s.crypt_ping {
+                Some(t) => now.duration_since(t) > CRYPT_PING_WAIT,
+                None => {
+                    s.last_ping
+                        .is_none_or(|t| now.duration_since(t) > PING_EVERY)
+                        || s.recover_at.is_some_and(|t| now >= t)
+                }
             })
             .min_by_key(|s| s.last_ping);
         s.map(|s| {
-            s.challenge = 0x55AA_0000 | (util::random_u32() & 0xFFFF);
             s.last_ping = Some(now);
-            s.failures += 1;
-            (s.addr(), s.challenge)
+            if s.crypt_ping.is_none() && obfuscation && public.is_some() {
+                s.challenge = util::random_u32().max(1);
+                s.crypt_ping = Some(now);
+                let pad = util::random_bytes::<15>();
+                let n = (util::random_u32() % 16) as usize;
+                let to = SocketAddrV4::new(s.entry.ip, s.entry.port.wrapping_add(12));
+                (to, msg::crypt_ping(s.challenge, &pad[..n]))
+            } else {
+                s.challenge = 0x55AA_0000 | (util::random_u32() & 0xFFFF);
+                s.crypt_ping = None;
+                if s.recover_at.take().is_none() {
+                    s.failures += 1;
+                }
+                (
+                    udp_addr(s.addr()),
+                    msg::server_status_request(s.challenge).encode_udp(),
+                )
+            }
         })
     };
-    if let Some((addr, challenge)) = due {
-        let p = msg::server_status_request(challenge);
-        let _ = sock.send_to(&p.encode_udp(), udp_addr(addr)).await;
+    if let Some((to, bytes)) = due {
+        let _ = sock.send_to(&bytes, to).await;
     }
 }
 
@@ -201,6 +244,7 @@ fn on_packet(e: &Engine, server: SocketAddrV4, p: &Packet, search: Option<u32>) 
                 return;
             };
             let mut stt = e.state();
+            let public = stt.public_ip();
             let Some(info) = stt.servers.iter_mut().find(|x| x.addr() == server) else {
                 return;
             };
@@ -209,6 +253,13 @@ fn on_packet(e: &Engine, server: SocketAddrV4, p: &Packet, search: Option<u32>) 
             }
             info.challenge = 0;
             info.failures = 0;
+            info.crypt_ping = None;
+            info.recover_at = None;
+            // A plain answer from some servers carries no key: keep the one we have.
+            let keyed = s.udp_key != 0;
+            if keyed {
+                info.udp_key_for = Some(public);
+            }
             info.users = s.users;
             info.files = s.files;
             // Servers that announce obfuscation without ports use the defaults.
@@ -224,7 +275,9 @@ fn on_packet(e: &Engine, server: SocketAddrV4, p: &Packet, search: Option<u32>) 
             entry.set_number(st::UDPFLAGS, s.udp_flags);
             entry.set_number(st::TCPPORTOBFUSCATION, u32::from(tcp_obf));
             entry.set_number(st::UDPPORTOBFUSCATION, u32::from(s.udp_obfuscation_port));
-            entry.set_number(st::UDPKEY, s.udp_key);
+            if keyed {
+                entry.set_number(st::UDPKEY, s.udp_key);
+            }
             entry.set_number(st::MAXUSERS, s.max_users);
             entry.set_number(st::LOWIDUSERS, s.low_id_users);
         }

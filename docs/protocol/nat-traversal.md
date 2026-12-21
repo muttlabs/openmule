@@ -121,8 +121,16 @@ emule-qt.
   `0xA6` naming the requester, so the server forwards us to it, unless the requester ID is
   0 or the forward answers our own request. Identical forwards within 10 s and more than 20
   a minute are dropped.
-- **Wake keepalive.** On a server that also sets `0x100000` (TCP flags, or the UDP flags of
-  its status answer), every `OP_NATT_KEEPALIVE` goes server-way to the obfuscation UDP
+- **Server UDP key.** The key comes with the server's status answer and is for the public
+  IP we had then; a new public IP makes it stale. With our public IP known, the status ping
+  goes obfuscated first (`<challenge 4>` and up to 15 random bytes, raw, to TCP port + 12;
+  the answer comes server-way keyed with the challenge and always carries the key), plain 20
+  s later if unanswered. A plain answer without a key keeps the one we have. When a NAT
+  callback waits for a key (our callback server, or a listed cross-server one our LowID
+  sources name), checked every 30 s, that server's next ping comes forward to now or 20
+  minutes after its last one; such a round never counts as a failure.
+- **Wake keepalive.** On a server that also sets `0x100000` (TCP flags, the UDP flags of
+  its status answer, or `ST_UDPFLAGS` in its `OP_SERVERIDENT`), every `OP_NATT_KEEPALIVE` goes server-way to the obfuscation UDP
   port once we know the server's UDP key, and one goes with each `0x60`. A `0x37` there is
   a wake: we send the keepalive at 0, 0.5 and 1 s and punch the requester. On a server
   with `0x20000` an `OP_LOWID_HOLEPUNCH_INFO` naming the requester then decides who dials;

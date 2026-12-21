@@ -620,6 +620,8 @@ pub enum ServerMsg {
         ipv6_status: Option<u8>,
         /// The server relays IPv6 callbacks (`st::IPV6_CALLBACK` bit 0).
         ipv6_callback: bool,
+        /// Its UDP flags (`st::UDPFLAGS`), as a status answer would give them.
+        udp_flags: Option<u32>,
     },
     ServerList(Vec<(Ipv4Addr, u16)>),
     SearchResults {
@@ -763,6 +765,7 @@ impl ServerMsg {
                         .and_then(|v| u8::try_from(v).ok()),
                     ipv6_callback: tag_u64(&tags, crate::opcodes::st::IPV6_CALLBACK)
                         .is_some_and(|v| v & 1 != 0),
+                    udp_flags: tag_u64(&tags, crate::opcodes::st::UDPFLAGS).map(|v| v as u32),
                 }
             }
             server::SERVERLIST => {
@@ -863,6 +866,14 @@ pub fn search_request(q: &SearchQuery, large_ok: bool) -> Packet {
 // ---------------------------------------------------------------- server UDP
 
 /// `OP_GLOBSERVSTATREQ`: ping a server's UDP port (TCP port + 4).
+/// The obfuscated status ping, raw to the server's TCP port + 12: `<challenge 4>` and up to
+/// 15 random bytes. The answer comes server-way, keyed with the challenge.
+pub fn crypt_ping(challenge: u32, padding: &[u8]) -> Vec<u8> {
+    let mut b = challenge.to_le_bytes().to_vec();
+    b.extend_from_slice(&padding[..padding.len().min(15)]);
+    b
+}
+
 pub fn server_status_request(challenge: u32) -> Packet {
     Packet::new(
         proto::EDONKEY,
@@ -1504,6 +1515,21 @@ mod tests {
                 reason: 0
             }
         );
+    }
+
+    #[test]
+    fn ident_carries_the_udp_flags() {
+        use crate::tag::{Form, Tag, TagValue};
+        let mut w = Writer::new();
+        w.bytes(&[7; 16]).bytes(&[0; 6]).u32(1);
+        Tag::id(crate::opcodes::st::UDPFLAGS, TagValue::U32(0x10_0000))
+            .write(&mut w, Form::Wire)
+            .unwrap();
+        let p = Packet::new(proto::EDONKEY, server::SERVERIDENT, w.into_inner());
+        let Ok(ServerMsg::Ident { udp_flags, .. }) = ServerMsg::decode(&p) else {
+            panic!()
+        };
+        assert_eq!(udp_flags, Some(0x10_0000));
     }
 
     #[test]

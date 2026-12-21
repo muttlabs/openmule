@@ -220,6 +220,13 @@ pub struct ServerInfo {
     /// Pending UDP status ping, and when we last sent one.
     pub challenge: u32,
     pub last_ping: Option<Instant>,
+    /// The obfuscated status ping waits for its answer since then (20 s, then plain).
+    pub crypt_ping: Option<Instant>,
+    /// Set when a status answer of this run gave the UDP key: our public IP then. The key
+    /// is for that IP only.
+    pub udp_key_for: Option<Option<Ipv4Addr>>,
+    /// A NAT callback needs the key: ping early, at this time.
+    pub recover_at: Option<Instant>,
 }
 
 impl ServerInfo {
@@ -789,6 +796,9 @@ impl Engine {
                 files: 0,
                 challenge: 0,
                 last_ping: None,
+                crypt_ping: None,
+                udp_key_for: None,
+                recover_at: None,
             })
             .collect();
         let aich_sets = std::fs::read(cfg.data_dir.join("known2_64.met"))
@@ -1369,6 +1379,9 @@ impl Engine {
             files: 0,
             challenge: 0,
             last_ping: None,
+            crypt_ping: None,
+            udp_key_for: None,
+            recover_at: None,
         });
         true
     }
@@ -3417,6 +3430,7 @@ mod tests {
             let mut st = e.state();
             let s = st.servers.iter_mut().find(|s| s.addr() == tcp).unwrap();
             s.entry.set_number(tag::UDPKEY, key);
+            s.udp_key_for = Some(None);
             s.entry.set_number(tag::UDPPORTOBFUSCATION, u32::from(obf));
             st.server = Some(ConnectedServer {
                 address: tcp.to_string(),
@@ -3488,6 +3502,7 @@ mod tests {
             let mut st = e.state();
             let s = st.servers.iter_mut().find(|s| s.addr() == tcp).unwrap();
             s.entry.set_number(tag::UDPKEY, key);
+            s.udp_key_for = Some(None);
             s.entry.set_number(tag::UDPPORTOBFUSCATION, u32::from(obf));
             s.entry
                 .set_number(tag::UDPFLAGS, msg::udpflag::FOREIGN_NAT_CALLBACK);
@@ -3547,6 +3562,138 @@ mod tests {
         let bytes = crypt::encrypt_server_udp(&answer.encode_udp(), key, 5, false);
         server.send_to(&bytes, (lo, bob.udp_port)).await.unwrap();
         natt_done(root, alice, bob, data).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_buddy_refresh_moves_the_hinted_endpoint() {
+        let (root, alice, bob, _) = natt_pair("refresh").await;
+        let ip = Ipv4Addr::new(1, 2, 3, 4);
+        let (node, moved) = (SocketAddrV4::new(ip, 4672), SocketAddrV4::new(ip, 4700));
+        let node_hash = Md4Hash::digest(b"node");
+        let requester = SocketAddrV4::new(Ipv4Addr::new(5, 6, 7, 8), 4672);
+        let (tx, _rx) = mpsc::unbounded_channel();
+        {
+            let mut st = alice.state();
+            st.sessions.insert(
+                77,
+                SessionInfo {
+                    addr: SocketAddrV4::new(ip, 4662).into(),
+                    user_hash: Some(node_hash),
+                    nick: String::new(),
+                    software: String::new(),
+                    tx,
+                    outgoing: false,
+                },
+            );
+            st.buddy_serving = Some(77);
+            st.buddy_node = Some((node, 0));
+            // Another node, or the node's hash from another IP, is no refresh.
+            let other = Md4Hash::digest(b"other");
+            assert!(kad::refresh_buddy_node(&mut st, moved, other, 0).is_none());
+            let away = SocketAddrV4::new(Ipv4Addr::new(9, 9, 9, 9), 4672);
+            assert!(kad::refresh_buddy_node(&mut st, away, node_hash, 0).is_none());
+            // The same port again hints nothing.
+            st.buddy_hint = Some((Instant::now(), requester, vec![0; 56], None));
+            assert_eq!(
+                kad::refresh_buddy_node(&mut st, node, node_hash, 0),
+                Some(None)
+            );
+            // A move within 3 s of a hint sends that hint again, with the new port.
+            let (to, h, _) = kad::refresh_buddy_node(&mut st, moved, node_hash, 0xC3)
+                .unwrap()
+                .unwrap();
+            assert_eq!((to, &h[49..55]), (requester, &[1, 2, 3, 4, 0x5C, 0x12][..]));
+            assert_eq!(st.buddy_node, Some((moved, 0xC3)));
+            assert_eq!(
+                kad::refresh_buddy_node(&mut st, node, node_hash, 0),
+                Some(None)
+            );
+        }
+        alice.shutdown().await;
+        bob.shutdown().await;
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_crypt_ping_recovers_the_server_key_for_our_ip() {
+        use openmule_proto::crypt;
+        use openmule_proto::opcodes::{server_udp, st as tag};
+        let _serial = natt::SERIAL.lock().await;
+        let (root, alice, bob, _) = natt_pair("srvkey").await;
+        let lo = Ipv4Addr::LOCALHOST;
+        let server = tokio::net::UdpSocket::bind((lo, 0)).await.unwrap();
+        let crypt_port = server.local_addr().unwrap().port();
+        let tcp = SocketAddrV4::new(lo, crypt_port - 12);
+        bob.add_server(lo, tcp.port(), None);
+        {
+            let mut st = bob.state();
+            st.kad_ip = Some(Ipv4Addr::new(1, 2, 3, 4));
+            st.natcb.key_check = None; // look now, not at the next 30 s check
+            let s = st.servers.iter_mut().find(|s| s.addr() == tcp).unwrap();
+            // Its regular ping is hours away; the NAT callback brings it forward.
+            s.last_ping = Instant::now().checked_sub(Duration::from_secs(21 * 60));
+            s.entry
+                .set_number(tag::UDPFLAGS, msg::udpflag::UDPOBFUSCATION);
+            st.server = Some(ConnectedServer {
+                address: tcp.to_string(),
+                name: String::new(),
+                client_id: 9,
+                high_id: false,
+                flags: msg::srvflag::NAT_CALLBACK,
+                users: 0,
+                files: 0,
+                nat_callback: true,
+                wake: false,
+            });
+        }
+        let mut buf = [0u8; 512];
+        let (challenge, from) = loop {
+            let (len, from) =
+                tokio::time::timeout(Duration::from_secs(20), server.recv_from(&mut buf))
+                    .await
+                    .expect("an obfuscated status ping")
+                    .unwrap();
+            if (4..=19).contains(&len) {
+                break (u32::from_le_bytes(buf[..4].try_into().unwrap()), from);
+            }
+        };
+        let mut w = Vec::new();
+        for v in [
+            challenge,
+            10,
+            20,
+            100,
+            0,
+            0,
+            msg::udpflag::UDPOBFUSCATION,
+            0,
+        ] {
+            w.extend_from_slice(&v.to_le_bytes());
+        }
+        w.extend_from_slice(&crypt_port.to_le_bytes());
+        w.extend_from_slice(&0u16.to_le_bytes());
+        w.extend_from_slice(&0xABCDu32.to_le_bytes());
+        let answer = openmule_proto::packet::Packet::new(
+            openmule_proto::opcodes::proto::EDONKEY,
+            server_udp::GLOBSERVSTATRES,
+            w,
+        );
+        let bytes = crypt::encrypt_server_udp(&answer.encode_udp(), challenge, 3, false);
+        server.send_to(&bytes, from).await.unwrap();
+        for _ in 0..50 {
+            if natcb::way(&bob.state(), tcp).is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let w = natcb::way(&bob.state(), tcp).expect("the key from the answer");
+        assert_eq!((w.key, w.to.port()), (0xABCD, crypt_port));
+        // A new public IP makes the key stale until the server gives one for it.
+        bob.state().kad_ip = Some(Ipv4Addr::new(5, 6, 7, 8));
+        assert!(natcb::way(&bob.state(), tcp).is_none());
+        alice.shutdown().await;
+        bob.shutdown().await;
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// Two engines on loopback, NAT-T on: alice shares a file, bob wants it from alice

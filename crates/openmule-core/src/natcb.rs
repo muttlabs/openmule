@@ -36,6 +36,9 @@ const FOREIGN_BURST: f64 = 5.0;
 const FOREIGN_TARGETS: usize = 30;
 const FOREIGN_WAIT: Duration = Duration::from_secs(30);
 const COOLDOWN: Duration = Duration::from_secs(600);
+/// A missing key is asked for at most every 20 min, and looked for every 30 s.
+const KEY_REASK: Duration = Duration::from_secs(1200);
+const KEY_CHECK: Duration = Duration::from_secs(30);
 
 /// A token bucket.
 #[derive(Default)]
@@ -92,6 +95,8 @@ pub struct Book {
     seen: HashMap<(SocketAddrV4, u32), Instant>,
     actions: VecDeque<Instant>,
     foreign: HashMap<SocketAddrV4, Foreign>,
+    /// When we last looked for servers whose key a NAT callback waits for.
+    pub(crate) key_check: Option<Instant>,
 }
 
 impl Book {
@@ -159,13 +164,64 @@ pub(crate) fn way(st: &State, server: SocketAddrV4) -> Option<Way> {
     let s = st.servers.iter().find(|s| s.addr() == server)?;
     let port = s.entry.number(st::UDPPORTOBFUSCATION) as u16;
     let key = s.entry.number(st::UDPKEY) as u32;
-    // shortcut: the key is for the address our last ping came from; a new public IP
-    // makes it stale until the next status answer.
-    (port != 0 && key != 0).then_some(Way {
+    // The key is for the public IP we had when it came; another one makes it stale.
+    let fresh = s
+        .udp_key_for
+        .is_some_and(|ip| ip.is_none() || ip == st.public_ip());
+    (port != 0 && key != 0 && fresh).then_some(Way {
         to: SocketAddrV4::new(*server.ip(), port),
         key,
         udp_flags: s.entry.number(st::UDPFLAGS) as u32,
     })
+}
+
+/// Brings `server`'s next status ping forward, to now or 20 min after its last one: a
+/// NAT callback waits for its UDP key. Never later, and not while a ping is out.
+pub(crate) fn recover(st: &mut State, server: SocketAddrV4, now: Instant) {
+    let Some(s) = st.servers.iter_mut().find(|s| s.addr() == server) else {
+        return;
+    };
+    let flags = s.entry.number(st::UDPFLAGS) as u32;
+    if s.crypt_ping.is_some() || (flags != 0 && flags & udpflag::UDPOBFUSCATION == 0) {
+        return;
+    }
+    let at = s.last_ping.map_or(now, |t| (t + KEY_REASK).max(now));
+    s.recover_at = Some(s.recover_at.map_or(at, |r| r.min(at)));
+}
+
+/// Servers whose UDP key a NAT callback waits for: our callback server, and listed
+/// cross-server ones our LowID sources name. Their pings come early.
+fn recover_keys(st: &mut State, now: Instant) {
+    if st.public_ip().is_none() {
+        return; // the ping would go plain, which Lugdunum answers without a key
+    }
+    let mut need: Vec<SocketAddrV4> = st
+        .server
+        .as_ref()
+        .filter(|c| c.nat_callback)
+        .and_then(|c| c.address.parse().ok())
+        .into_iter()
+        .collect();
+    let foreign: std::collections::HashSet<SocketAddrV4> = st
+        .servers
+        .iter()
+        .filter(|s| s.entry.number(st::UDPFLAGS) as u32 & udpflag::FOREIGN_NAT_CALLBACK != 0)
+        .map(|s| s.addr())
+        .collect();
+    for d in st.downloads.values() {
+        need.extend(
+            d.sources
+                .values()
+                .filter(|s| msg::is_low_id(s.client_id))
+                .filter_map(|s| s.server.filter(|a| foreign.contains(a))),
+        );
+    }
+    need.sort();
+    need.dedup();
+    need.retain(|a| way(st, *a).is_none());
+    for a in need {
+        recover(st, a, now);
+    }
 }
 
 /// A server that takes cross-server callbacks.
@@ -313,6 +369,14 @@ pub(crate) fn tick(e: &Engine) {
     let mut copies = Vec::new();
     let (w, us) = {
         let mut st = e.state();
+        if st
+            .natcb
+            .key_check
+            .is_none_or(|t| now.duration_since(t) >= KEY_CHECK)
+        {
+            st.natcb.key_check = Some(now);
+            recover_keys(&mut st, now);
+        }
         let cur = current(&st);
         let us = st.our_id();
         let State {

@@ -188,6 +188,42 @@ struct Node {
     last_find_buddy: Option<Instant>,
 }
 
+/// A hint to send again: to whom, its bytes with the new endpoint, and its key.
+type Rehint = (SocketAddrV4, Vec<u8>, Option<Md4Hash>);
+
+/// A `FINDBUDDY_REQ` repeated by the node we serve (same user hash and IP): its new
+/// endpoint, and the last hint again when it moved within 3 s of it. `None` when it is
+/// not from that node.
+pub(crate) fn refresh_buddy_node(
+    st: &mut crate::State,
+    from: SocketAddrV4,
+    user: Md4Hash,
+    options: u8,
+) -> Option<Option<Rehint>> {
+    let ours = st
+        .buddy_serving
+        .and_then(|sid| st.sessions.get(&sid))
+        .is_some_and(|s| {
+            s.user_hash == Some(user) && s.addr.ip() == std::net::IpAddr::V4(*from.ip())
+        });
+    if !ours {
+        return None;
+    }
+    let moved = st.buddy_node.is_some_and(|(at, _)| at != from);
+    st.buddy_node = Some((from, options));
+    Some(match st.buddy_hint.take() {
+        Some((at, to, mut h, key)) if moved && at.elapsed() < Duration::from_secs(3) => {
+            h[49..53].copy_from_slice(&from.ip().octets());
+            h[53..55].copy_from_slice(&from.port().to_le_bytes());
+            Some((to, h, key))
+        }
+        hint => {
+            st.buddy_hint = hint;
+            None
+        }
+    })
+}
+
 pub(crate) fn load_identity(dir: &std::path::Path) -> (KadId, u32) {
     let p = dir.join("kad.dat");
     if let Ok(b) = std::fs::read(&p)
@@ -377,27 +413,9 @@ impl Node {
     async fn buddy_refresh(&self, from: SocketAddrV4, user: Md4Hash, options: u8) -> bool {
         let rehint = {
             let mut st = self.e.state();
-            let ours = st
-                .buddy_serving
-                .and_then(|sid| st.sessions.get(&sid))
-                .is_some_and(|s| {
-                    s.user_hash == Some(user) && s.addr.ip() == std::net::IpAddr::V4(*from.ip())
-                });
-            if !ours {
-                return false;
-            }
-            let moved = st.buddy_node.is_some_and(|(at, _)| at != from);
-            st.buddy_node = Some((from, options));
-            match st.buddy_hint.take() {
-                Some((at, to, mut h, key)) if moved && at.elapsed() < Duration::from_secs(3) => {
-                    h[49..53].copy_from_slice(&from.ip().octets());
-                    h[53..55].copy_from_slice(&from.port().to_le_bytes());
-                    Some((to, h, key))
-                }
-                hint => {
-                    st.buddy_hint = hint;
-                    None
-                }
+            match refresh_buddy_node(&mut st, from, user, options) {
+                None => return false,
+                Some(r) => r,
             }
         };
         if let Some((to, h, key)) = rehint {
