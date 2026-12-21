@@ -199,14 +199,20 @@ every_hours = 12      # default 6
 openmule takes peers over IPv6 as well as IPv4, the way aMule 3, eMuleAI and emule-qt do. It
 helps most with a Low ID: two users who cannot reach each other over IPv4 often can over IPv6.
 
-- A second listener takes IPv6 connections on the same TCP port. Open that port for IPv6 in
-  your router's firewall too; many routers block incoming IPv6 by default.
+- A second listener takes IPv6 connections on the same TCP port, and a second UDP socket on
+  the UDP port takes queue reasks. Many routers block incoming IPv6 by default: with UPnP on,
+  openmule asks an IGD2 router to open both ports for your IPv6 address; otherwise open them
+  in the router's IPv6 firewall yourself.
 - Peers who know your IPv6 connect only there, so openmule tells them only once it is known
   to work: a server that supports it tests the address first, or someone from outside your
   network connected to it. Set `ipv6_advertise = "always"` if you know the port is open, or
   `"never"` to keep it to yourself. **Network** shows the address and its state.
-- Sources come from servers that list IPv6 users and from Kad. Kad itself, UDP and the server
-  connection stay on IPv4.
+- Sources come from servers that list IPv6 users and from Kad. When both of you have a Low
+  ID on the same server and the server offers it, the server can ask the other user to dial
+  your IPv6 (the IPv6 server callback).
+- The IP filter takes IPv6 lines too: `2001:db8::/32,000,description`, a bare
+  `2001:db8::/32`, or `2001:db8:: - 2001:db8::ffff , 000 , description`.
+- Kad itself and the server connection stay on IPv4.
 
 ### Local network
 
