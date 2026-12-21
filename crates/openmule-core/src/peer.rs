@@ -185,6 +185,19 @@ pub async fn connect_buddy(e: Engine, addr: SocketAddrV4, crypt: Option<Md4Hash>
     let _ = e.kad_tx.send(crate::kad::Cmd::BuddyDown);
 }
 
+/// Runs a session over a NAT-T stream. The dialler speaks first, as over TCP.
+pub(crate) async fn natt_session(
+    e: Engine,
+    addr: SocketAddr,
+    rd: conn::ConnReader,
+    wr: conn::ConnWriter,
+    outgoing: bool,
+) {
+    let mut s = Session::new(e, addr, None, outgoing);
+    s.natt = true;
+    let _ = s.run(rd, wr).await;
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Dl {
     None,
@@ -200,6 +213,8 @@ struct Session {
     /// The peer's listening address.
     addr: SocketAddr,
     outgoing: bool,
+    /// Over a NAT-T stream: the peer is a LowID we matched by its ID, either way.
+    natt: bool,
     peer: PeerHello,
     /// Source key: the peer's client ID as servers report it.
     src_id: u32,
@@ -245,6 +260,7 @@ impl Session {
             e,
             addr,
             outgoing,
+            natt: false,
             peer: PeerHello::default(),
             src_id: crate::ipv6::peer_id(&addr),
             dl_file,
@@ -342,7 +358,7 @@ impl Session {
         ) {
             return Err(io::Error::other("banned by protection rules"));
         }
-        if !self.outgoing {
+        if !self.outgoing || self.natt {
             self.addr.set_port(self.peer.tcp_port);
             self.src_id = crate::ipv6::peer_id(&self.addr);
             // A low-ID source calling us back after our server callback request.

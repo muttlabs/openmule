@@ -148,7 +148,7 @@ pub fn keywords(name: &str) -> Vec<String> {
 
 struct Node {
     e: Engine,
-    sock: UdpSocket,
+    sock: std::sync::Arc<UdpSocket>,
     /// eD2K client UDP over IPv6 (reasks); Kad itself is IPv4 only.
     sock6: Option<UdpSocket>,
     /// Our public IP as peers report it: the /24s that said so.
@@ -203,7 +203,7 @@ pub(crate) fn load_identity(dir: &std::path::Path) -> (KadId, u32) {
 
 pub async fn run(
     e: Engine,
-    sock: UdpSocket,
+    sock: std::sync::Arc<UdpSocket>,
     sock6: Option<UdpSocket>,
     mut rx: mpsc::UnboundedReceiver<Cmd>,
 ) {
@@ -469,13 +469,25 @@ impl Node {
 
     /// Handles `data` if it is an eD2K client datagram, plain or obfuscated.
     async fn receive_ed2k(&self, data: &[u8], from: SocketAddr) -> bool {
-        let ed2k = if data.first() == Some(&openmule_proto::opcodes::proto::EMULE) {
+        let ed2k = if matches!(
+            data.first(),
+            Some(&openmule_proto::opcodes::proto::EMULE | &crate::natt::PROTO)
+        ) {
             Some(data.to_vec())
         } else if data.first().is_some_and(|m| m & 1 == 1) {
             crypt::decrypt_ed2k_udp(data, &self.e.user_hash, from.ip())
         } else {
             None
         };
+        if let Some(raw) = ed2k
+            .as_ref()
+            .filter(|r| r.first() == Some(&crate::natt::PROTO))
+        {
+            if let Some(n) = self.e.natt.get() {
+                n.receive(from, raw);
+            }
+            return true;
+        }
         let Some(p) = ed2k
             .and_then(|raw| Packet::decode_udp(&raw).ok())
             .filter(|p| p.proto == openmule_proto::opcodes::proto::EMULE)
@@ -491,7 +503,7 @@ impl Node {
 
     async fn send_raw(&self, bytes: &[u8], to: SocketAddr) {
         let sock = match to {
-            SocketAddr::V4(_) => Some(&self.sock),
+            SocketAddr::V4(_) => Some(&*self.sock),
             SocketAddr::V6(_) => self.sock6.as_ref(),
         };
         if let Some(sock) = sock {

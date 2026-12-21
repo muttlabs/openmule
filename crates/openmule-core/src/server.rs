@@ -23,6 +23,8 @@ pub enum Cmd {
     Callback(u32),
     /// `OP_IPV6_CALLBACK_REQUEST` for a LowID source.
     Ipv6Callback(u32),
+    /// `OP_LOWID_HOLEPUNCH_REQUEST` for a LowID source (NAT-T).
+    HolePunch(u32),
     Offer,
     /// Our IPv6 address or its advertising state changed.
     Ipv6Changed,
@@ -331,6 +333,11 @@ async fn session(
     };
     let mut v6_sent = None;
     let mut opted = false;
+    // NAT-T: the server learns our UDP endpoint from a keepalive sent from the client UDP
+    // socket to its TCP port + 4, while we are LowID.
+    let natt = !high && flags & srvflag::LOWID_HOLEPUNCH != 0 && e.natt.get().is_some();
+    let mut keepalive = tokio::time::interval(Duration::from_secs(60));
+    let keepalive_to = std::net::SocketAddr::from((*addr.ip(), addr.port().wrapping_add(4)));
     if v6_updates && ok {
         ok = send_ipv6(e, &mut wr, mode, &mut v6_sent, &mut v6_sources)
             .await
@@ -380,6 +387,11 @@ async fn session(
                             e.callback_failed(low, reason, addr);
                         }
                     }
+                    Ok(ServerMsg::HolePunchInfo(h)) => crate::natt::on_info(e, h),
+                    Ok(ServerMsg::HolePunchFail { target, reason }) => {
+                        tracing::debug!("server cannot punch to {target} (reason {reason})");
+                        e.state().punches.remove(&target);
+                    }
                     Ok(m @ ServerMsg::Ident { .. }) => {
                         handle_misc(e, addr, m);
                         ok = opt_in(e, &mut wr, mode, &mut opted).await.is_ok();
@@ -389,6 +401,10 @@ async fn session(
                     Ok(m) => handle_misc(e, addr, m),
                     Err(err) => tracing::debug!("bad server packet {:#x}: {err}", p.opcode),
                 }
+            }
+            _ = keepalive.tick(), if natt => {
+                let bytes = msg::natt_keepalive(&e.user_hash).encode_udp();
+                let _ = e.kad_tx.send(crate::kad::Cmd::SendUdp(keepalive_to, bytes));
             }
             c = rx.recv() => {
                 let Some(c) = c else { return Exit::Shutdown };
@@ -425,6 +441,7 @@ async fn session(
                     }
                     Cmd::Callback(low) => wr.send(&msg::callback_request(low)).await,
                     Cmd::Ipv6Callback(low) => wr.send(&msg::ipv6_callback_request(low)).await,
+                    Cmd::HolePunch(low) => wr.send(&msg::holepunch_request(low, e.udp_port)).await,
                     Cmd::Ipv6Changed if v6_updates => {
                         let r = send_ipv6(e, &mut wr, mode, &mut v6_sent, &mut v6_sources).await;
                         // Withdrawing the address withdraws the opt-in too.

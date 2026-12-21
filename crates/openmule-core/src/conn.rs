@@ -6,20 +6,19 @@ use openmule_proto::Md4Hash;
 use openmule_proto::crypt::{self, Rc4};
 use openmule_proto::io::{Reader, Writer};
 use openmule_proto::packet::Packet;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 
 use crate::util::{random_bytes, random_u32};
 
 pub struct ConnReader {
-    half: OwnedReadHalf,
+    half: Box<dyn AsyncRead + Send + Unpin>,
     buf: Vec<u8>,
     key: Option<Rc4>,
 }
 
 pub struct ConnWriter {
-    half: OwnedWriteHalf,
+    half: Box<dyn AsyncWrite + Send + Unpin>,
     key: Option<Rc4>,
 }
 
@@ -87,11 +86,14 @@ pub async fn connect(
     stream.set_nodelay(true)?;
     let (r, w) = stream.into_split();
     let mut rd = ConnReader {
-        half: r,
+        half: Box::new(r),
         buf: Vec::new(),
         key: None,
     };
-    let mut wr = ConnWriter { half: w, key: None };
+    let mut wr = ConnWriter {
+        half: Box::new(w),
+        key: None,
+    };
     let Some(target) = target else {
         return Ok((rd, wr));
     };
@@ -126,11 +128,14 @@ pub async fn connect_server(stream: TcpStream) -> io::Result<(ConnReader, ConnWr
     stream.set_nodelay(true)?;
     let (r, w) = stream.into_split();
     let mut rd = ConnReader {
-        half: r,
+        half: Box::new(r),
         buf: Vec::new(),
         key: None,
     };
-    let mut wr = ConnWriter { half: w, key: None };
+    let mut wr = ConnWriter {
+        half: Box::new(w),
+        key: None,
+    };
     let p = BigUint::from_bytes_be(&crypt::DH768_P);
     let a = BigUint::from_bytes_be(&random_bytes::<16>());
     let [marker, pad] = random_bytes();
@@ -172,6 +177,24 @@ fn be96(n: &rsa::BigUint) -> [u8; 96] {
 
 /// Incoming connection: detects a plain or obfuscated stream.
 /// With `plain_ok` false, unobfuscated streams are refused.
+/// A plain eD2K packet stream over any transport (NAT-T streams are TLS-protected already).
+pub fn plain(
+    rd: impl AsyncRead + Send + Unpin + 'static,
+    wr: impl AsyncWrite + Send + Unpin + 'static,
+) -> (ConnReader, ConnWriter) {
+    (
+        ConnReader {
+            half: Box::new(rd),
+            buf: Vec::new(),
+            key: None,
+        },
+        ConnWriter {
+            half: Box::new(wr),
+            key: None,
+        },
+    )
+}
+
 pub async fn accept(
     stream: TcpStream,
     own: &Md4Hash,
@@ -180,11 +203,14 @@ pub async fn accept(
     stream.set_nodelay(true)?;
     let (r, w) = stream.into_split();
     let mut rd = ConnReader {
-        half: r,
+        half: Box::new(r),
         buf: Vec::new(),
         key: None,
     };
-    let mut wr = ConnWriter { half: w, key: None };
+    let mut wr = ConnWriter {
+        half: Box::new(w),
+        key: None,
+    };
     let first = rd.exact(1).await?;
     if crypt::is_protocol_marker(first[0]) {
         if !plain_ok {
@@ -293,7 +319,7 @@ mod tests {
             recv.apply(&mut reply);
             assert_eq!(reply[..4], crypt::MAGIC_SYNC.to_le_bytes());
             let mut rd = ConnReader {
-                half: s.into_split().0,
+                half: Box::new(s.into_split().0),
                 buf: Vec::new(),
                 key: Some(recv),
             };

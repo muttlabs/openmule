@@ -15,6 +15,7 @@ pub mod library;
 pub mod limiter;
 pub mod migrate;
 pub mod nat;
+pub mod natt;
 pub mod pcp;
 pub mod peer;
 pub mod persist;
@@ -452,6 +453,10 @@ pub struct State {
     pub buddy: Option<SocketAddrV4>,
     /// Direct UDP callback requests we followed, by requester IP (flood guard).
     pub direct_callbacks: HashMap<Ipv4Addr, Instant>,
+    /// LowIDs we asked our server to hole-punch to (NAT-T), and when.
+    pub punches: HashMap<u32, Instant>,
+    /// Our public IPv4 as a hole-punching server saw our UDP.
+    pub natt_ip: Option<Ipv4Addr>,
     /// Clients that sent corrupt data, until when (the corruption black box).
     pub banned: HashMap<IpAddr, Instant>,
     /// A newer release, if the last update check found one.
@@ -623,7 +628,7 @@ impl State {
         if id != 0 && !msg::is_low_id(id) {
             return Some(msg::id_to_ip(id));
         }
-        self.kad_ip
+        self.kad_ip.or(self.natt_ip)
     }
 
     /// Other clients can open TCP connections to us.
@@ -648,6 +653,8 @@ pub struct Inner {
     pub udp_port: u16,
     /// Our RSA identity for Secure User Identification (`None` if it could not load).
     pub sui: Option<sui::Identity>,
+    /// QUIC NAT traversal on the client UDP socket, when enabled.
+    pub natt: std::sync::OnceLock<natt::Natt>,
     next_sid: AtomicU64,
 }
 
@@ -871,6 +878,8 @@ impl Engine {
                 buddy_serving: None,
                 buddy: None,
                 direct_callbacks: HashMap::new(),
+                punches: HashMap::new(),
+                natt_ip: None,
                 banned: HashMap::new(),
                 update: None,
                 port_mapped: None,
@@ -888,6 +897,7 @@ impl Engine {
             shutdown,
             tcp_port,
             udp_port,
+            natt: std::sync::OnceLock::new(),
             next_sid: AtomicU64::new(1),
         }));
         e.log(
@@ -906,6 +916,20 @@ impl Engine {
         }
         tokio::spawn(server::run(e.clone(), server_rx));
         tokio::spawn(server_udp::run(e.clone(), server_udp_rx));
+        let udp = Arc::new(udp);
+        let (natt_on, obfuscation) = {
+            let c = e.cfg();
+            (c.nat_traversal && c.kad, c.obfuscation)
+        };
+        if natt_on {
+            match natt::Natt::new(udp.clone(), e.user_hash, obfuscation) {
+                Ok(n) => {
+                    let _ = e.natt.set(n);
+                    tokio::spawn(natt::serve(e.clone()));
+                }
+                Err(err) => tracing::warn!("NAT traversal unavailable: {err}"),
+            }
+        }
         tokio::spawn(kad::run(e.clone(), udp, udp6, kad_rx));
         tokio::spawn(e.clone().tick_loop());
         tokio::spawn(update::run(e.clone()));
@@ -1031,8 +1055,11 @@ impl Engine {
     }
 
     pub fn hello_info(&self) -> HelloInfo {
-        let mode = self.cfg().ipv6_advertise;
-        let (nick, server, id, ipv6) = {
+        let (mode, nick, kad, natt) = {
+            let c = self.cfg();
+            (c.ipv6_advertise, c.nick.clone(), c.kad, c.nat_traversal)
+        };
+        let (server, id, ipv6, firewalled) = {
             let st = self.state();
             let server = st
                 .server
@@ -1040,21 +1067,22 @@ impl Engine {
                 .and_then(|s| s.address.parse::<SocketAddrV4>().ok())
                 .map_or((Ipv4Addr::UNSPECIFIED, 0), |a| (*a.ip(), a.port()));
             let ipv6 = st.ipv6.advertised(mode);
-            (self.cfg().nick.clone(), server, st.our_id(), ipv6)
+            (server, st.our_id(), ipv6, !st.reachable())
         };
         HelloInfo {
             user_hash: self.user_hash,
             client_id: id,
             tcp_port: self.tcp_port,
             // One UDP socket serves Kad and eD2K client UDP, and it only runs with Kad.
-            udp_port: if self.cfg().kad { self.udp_port } else { 0 },
-            kad_udp_port: if self.cfg().kad { self.udp_port } else { 0 },
+            udp_port: if kad { self.udp_port } else { 0 },
+            kad_udp_port: if kad { self.udp_port } else { 0 },
             nick,
             server,
             version: VERSION,
             secure_ident: self.sui.is_some(),
             crypt_required: self.cfg().require_obfuscation,
             ipv6,
+            natt: natt && kad && firewalled && self.natt.get().is_some(),
         }
     }
 
@@ -2633,6 +2661,17 @@ impl Engine {
         let now = Instant::now();
         let our_id = st.our_id();
         let we_high = our_id != 0 && !msg::is_low_id(our_id);
+        // LowID to LowID through a hole-punching server (NAT-T), at most 8 asks in flight.
+        let punch_ok = !we_high
+            && self.natt.get().is_some()
+            && st
+                .server
+                .as_ref()
+                .is_some_and(|s| s.flags & msg::srvflag::LOWID_HOLEPUNCH != 0);
+        st.punches
+            .retain(|_, t| now.duration_since(*t) < Duration::from_secs(30));
+        let mut punch_room = 8usize.saturating_sub(st.punches.len());
+        let mut punches = Vec::new();
         let server_addr = st
             .server
             .as_ref()
@@ -2772,6 +2811,12 @@ impl Engine {
                         s.state = SourceState::Connecting;
                         s.next_try = now + Duration::from_secs(60);
                         budget -= 1;
+                    } else if ours && punch_ok && punch_room > 0 {
+                        punches.push((s.client_id, d.hash));
+                        punch_room -= 1;
+                        s.state = SourceState::Connecting;
+                        s.next_try = now + Duration::from_secs(60);
+                        budget -= 1;
                     }
                     continue;
                 }
@@ -2787,8 +2832,11 @@ impl Engine {
                 budget -= 1;
             }
         }
-        for (id, h) in &callbacks {
+        for (id, h) in callbacks.iter().chain(&punches) {
             st.callbacks.insert(*id, (*h, now));
+        }
+        for (id, _) in &punches {
+            st.punches.insert(*id, now);
         }
         for (_, user, file, id) in &kad_callbacks {
             st.kad_callbacks.insert(*user, (*file, *id, now));
@@ -2817,6 +2865,9 @@ impl Engine {
                 server::Cmd::Ipv6Callback(id)
             };
             let _ = self.server_tx.send(cmd);
+        }
+        for (id, _) in punches {
+            let _ = self.server_tx.send(server::Cmd::HolePunch(id));
         }
         for (addr, file, crypt) in connect {
             tokio::spawn(peer::connect(self.clone(), addr, Some(file), crypt));
@@ -3170,6 +3221,92 @@ mod tests {
         .await;
         let got = std::fs::read(bob.cfg().incoming_dir.join("v6.bin")).unwrap();
         assert!(got == data);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn downloads_between_two_lowids_over_natt() {
+        let root = std::env::temp_dir().join(format!("openmule-natt-{}", util::random_u32()));
+        let config = |name: &str| {
+            let d = root.join(name);
+            Config {
+                tcp_port: 0,
+                udp_port: 0,
+                data_dir: d.join("config"),
+                temp_dir: d.join("temp"),
+                incoming_dir: d.join("incoming"),
+                shared_dirs: vec![d.join("shared")],
+                auto_connect: false,
+                // Kad runs the UDP socket NAT-T rides on; it finds no nodes here.
+                nodes_dat_url: "http://127.0.0.1:1/nodes.dat".into(),
+                upnp: false,
+                countries: false,
+                ..Config::default()
+            }
+        };
+        let (ca, cb) = (config("alice"), config("bob"));
+        std::fs::create_dir_all(&ca.shared_dirs[0]).unwrap();
+        let data: Vec<u8> = (0..3_000_000u32).map(|i| (i * 11 + i / 7) as u8).collect();
+        std::fs::write(ca.shared_dirs[0].join("natt.bin"), &data).unwrap();
+        let alice = Engine::start(ca).await.unwrap();
+        let bob = Engine::start(cb).await.unwrap();
+        let server: SocketAddrV4 = "127.0.0.1:1".parse().unwrap();
+        // Both LowIDs on one server, which has no other way to bring them together.
+        for (e, id) in [(&alice, 5), (&bob, 6)] {
+            e.state().server = Some(ConnectedServer {
+                address: server.to_string(),
+                name: String::new(),
+                client_id: id,
+                high_id: false,
+                flags: 0,
+                users: 0,
+                files: 0,
+            });
+        }
+        async fn until(what: &str, f: impl Fn() -> bool) {
+            for _ in 0..600 {
+                if f() {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            panic!("timed out waiting for {what}");
+        }
+        until("alice to hash", || alice.library().len() == 1).await;
+        let f = alice.library()[0].file.clone();
+        bob.add_download(f.hash, &f.name, f.size).unwrap();
+        assert!(bob.add_source(
+            &f.hash,
+            &msg::SourceAddr::new(5, alice.tcp_port),
+            Some(server)
+        ));
+        // What the server's hole-punch info does on each side: bob asked, so bob dials.
+        bob.state().callbacks.insert(5, (f.hash, Instant::now()));
+        let lo = Ipv4Addr::LOCALHOST;
+        natt::rendezvous(
+            &alice,
+            SocketAddrV4::new(lo, bob.udp_port),
+            bob.user_hash,
+            true,
+            false,
+        );
+        natt::rendezvous(
+            &bob,
+            SocketAddrV4::new(lo, alice.udp_port),
+            alice.user_hash,
+            true,
+            true,
+        );
+        until("the download over NAT-T", || {
+            bob.downloads()
+                .first()
+                .is_some_and(|d| d.status == Status::Complete)
+        })
+        .await;
+        let got = std::fs::read(bob.cfg().incoming_dir.join("natt.bin")).unwrap();
+        assert!(got == data);
+        alice.shutdown().await;
+        bob.shutdown().await;
         let _ = std::fs::remove_dir_all(&root);
     }
 

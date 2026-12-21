@@ -84,6 +84,9 @@ pub struct Config {
     pub leecher_rules: Vec<crate::protect::Rule>,
     /// Ask before downloading a file that was finished or cancelled before.
     pub download_validator: bool,
+    /// While firewalled, reach other firewalled peers over QUIC through the client UDP
+    /// port, when the server coordinates a hole punch (needs Kad's UDP socket).
+    pub nat_traversal: bool,
     /// The first-run assistant was completed or skipped. Config files written
     /// before it existed count as done.
     #[serde(default = "yes")]
@@ -243,6 +246,7 @@ impl Default for Config {
             protection: true,
             leecher_rules: Vec::new(),
             download_validator: true,
+            nat_traversal: true,
             setup_done: false,
         }
     }
