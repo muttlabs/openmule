@@ -208,6 +208,8 @@ pub struct SearchView {
     pub text: String,
     pub running: bool,
     pub more: bool,
+    /// What was asked, in the form that saves it.
+    pub asked: config::SavedSearch,
     pub results: Vec<SearchResult>,
 }
 
@@ -1497,6 +1499,15 @@ impl Engine {
             text: s.query.text.clone(),
             running: s.running,
             more: s.more,
+            asked: config::SavedSearch {
+                text: s.query.text.clone(),
+                file_type: s.query.file_type.clone(),
+                min_size: s.query.min_size,
+                max_size: s.query.max_size,
+                extension: s.query.extension.clone(),
+                network: s.network,
+                every_hours: 6,
+            },
             results,
         })
     }

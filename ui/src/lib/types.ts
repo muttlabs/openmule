@@ -44,7 +44,7 @@ export interface SavedSearch {
   network: string; every_hours: number;
 }
 export interface SavedSearchView extends SavedSearch { search_id: number | null; running: boolean; new: number; last_run_secs: number | null }
-export interface Search { id: number; text: string; running: boolean; more: boolean; results: SearchResult[] }
+export interface Search { id: number; text: string; running: boolean; more: boolean; asked: SavedSearch; results: SearchResult[] }
 export interface SearchSummary { id: number; text: string; results: number }
 export type Priority = "very_low" | "low" | "normal" | "high" | "very_high" | "auto";
 export interface SharedFile {

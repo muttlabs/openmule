@@ -1,9 +1,3 @@
-<script lang="ts" module>
-  import type { SavedSearch as Asked } from "../lib/types";
-  /** What each search asked for, kept while the app runs, to save it as is. */
-  const askedOf = new Map<number, Asked>();
-</script>
-
 <script lang="ts">
   import { onDestroy } from "svelte";
   import { del, get, post } from "../lib/api";
@@ -43,6 +37,8 @@
   let onlyComplete = $state(false);
   let within = $state("");
   let timer: ReturnType<typeof setTimeout> | undefined;
+  /** What each tab's search asked for, to save it as is or spot it run again. */
+  const askedOf = new Map<number, SavedSearch>();
   /** Searches started here, one tab each; saved searches have their own row. */
   let tabs = $state<SearchSummary[]>([]);
   /** Oldest tabs close past this, so finished searches don't pile up in memory. */
@@ -71,6 +67,8 @@
       const s = await get<Search>(`/searches/${id}`);
       if (showing !== id) return; // another tab was picked meanwhile
       search = s;
+      if (!asked) asked = s.asked;
+      if (tabs.some((x) => x.id === id)) askedOf.set(id, s.asked);
       if (!text) text = s.text;
       const tab = tabs.find((x) => x.id === id);
       if (tab) tab.results = s.results.length;
