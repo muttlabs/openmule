@@ -414,6 +414,8 @@ pub struct State {
     pub searches: HashMap<u32, Search>,
     pub next_search: u32,
     pub uploads: UploadQueue,
+    /// Downloads the user cancelled (for the download validator).
+    pub cancelled: HashSet<Md4Hash>,
     /// Anti-leecher and spam state.
     pub guard: protect::Guard,
     /// Complete sources a requester last said it knows for each shared file.
@@ -668,6 +670,10 @@ fn ipv6_socket(ty: socket2::Type, port: u16) -> std::io::Result<socket2::Socket>
     Ok(s)
 }
 
+/// The download validator's refusals; `force` adds the file anyway.
+pub const DOWNLOADED_BEFORE: &str = "You downloaded this file before";
+pub const CANCELLED_BEFORE: &str = "You cancelled this file before";
+
 /// The IPv6 peer listener.
 fn ipv6_listener(port: u16) -> std::io::Result<TcpListener> {
     let s = ipv6_socket(socket2::Type::STREAM, port)?;
@@ -780,6 +786,7 @@ impl Engine {
                 }
             }
         }
+        let cancelled = persist::load_cancelled(&cfg.data_dir);
         let mut uploads = UploadQueue::default();
         persist::load_queue(&cfg.data_dir, &mut uploads);
         let restored = persist::load_sources(&cfg.data_dir, &mut downloads);
@@ -817,6 +824,7 @@ impl Engine {
                 searches: HashMap::new(),
                 next_search: 1,
                 uploads,
+                cancelled,
                 guard: protect::Guard::default(),
                 complete_reports: HashMap::new(),
                 credits,
@@ -1622,6 +1630,11 @@ impl Engine {
 
     /// Handles any ed2k link: file (download), server (add + connect), serverlist (import).
     pub async fn add_link(&self, link: &str) -> Result<String, String> {
+        self.add_link_as(link, false).await
+    }
+
+    /// [`Engine::add_link`]; `force` skips the download validator.
+    pub async fn add_link_as(&self, link: &str, force: bool) -> Result<String, String> {
         let l: Ed2kLink = link
             .trim()
             .parse()
@@ -1633,7 +1646,7 @@ impl Engine {
                 let hash = if known {
                     f.hash
                 } else {
-                    self.add_download(f.hash, &f.name, f.size)?
+                    self.add_download_as(f.hash, &f.name, f.size, force)?
                 };
                 if !f.part_hashes.is_empty()
                     && let Some(d) = self.state().downloads.get_mut(&hash)
@@ -1694,6 +1707,18 @@ impl Engine {
     }
 
     pub fn add_download(&self, hash: Md4Hash, name: &str, size: u64) -> Result<Md4Hash, String> {
+        self.add_download_as(hash, name, size, false)
+    }
+
+    /// [`Engine::add_download`]; `force` skips the download validator, which refuses
+    /// files finished or cancelled before with [`DOWNLOADED_BEFORE`] / [`CANCELLED_BEFORE`].
+    pub fn add_download_as(
+        &self,
+        hash: Md4Hash,
+        name: &str,
+        size: u64,
+        force: bool,
+    ) -> Result<Md4Hash, String> {
         if size == 0 || size > MAX_FILE_SIZE {
             return Err("invalid file size".into());
         }
@@ -1708,6 +1733,16 @@ impl Engine {
                 return Err("you already have this file".into());
             }
         }
+        if !force && self.cfg().download_validator {
+            let st = self.state();
+            if st.known.iter().any(|k| k.hash == hash) {
+                return Err(DOWNLOADED_BEFORE.into());
+            }
+            if st.cancelled.contains(&hash) {
+                return Err(CANCELLED_BEFORE.into());
+            }
+        }
+        self.state().cancelled.remove(&hash);
         let d = Download::create(&temp, hash, &name, size).map_err(|e| e.to_string())?;
         self.state().downloads.insert(hash, d);
         self.emit(Event::DownloadAdded {
@@ -1773,6 +1808,15 @@ impl Engine {
 
     /// Downloads a search result.
     pub fn download_result(&self, search: u32, hash: Md4Hash) -> Result<Md4Hash, String> {
+        self.download_result_as(search, hash, false)
+    }
+
+    pub fn download_result_as(
+        &self,
+        search: u32,
+        hash: Md4Hash,
+        force: bool,
+    ) -> Result<Md4Hash, String> {
         let r = {
             let st = self.state();
             st.searches
@@ -1781,7 +1825,7 @@ impl Engine {
                 .cloned()
         }
         .ok_or("no such search result")?;
-        self.add_download(r.hash, &r.name, r.size)
+        self.add_download_as(r.hash, &r.name, r.size, force)
     }
 
     pub(crate) fn add_source(
@@ -1936,6 +1980,10 @@ impl Engine {
         if d.status != Status::Complete {
             let _ = std::fs::remove_file(&d.data_path);
             let _ = std::fs::remove_file(&d.met_path);
+            let dir = self.cfg().data_dir.clone();
+            let mut st = self.state();
+            st.cancelled.insert(*hash);
+            persist::save_cancelled(&dir, &st.cancelled);
         }
         self.emit(Event::DownloadRemoved { hash: *hash });
         self.log("info", format!("Cancelled {}", d.name));
@@ -3071,6 +3119,33 @@ mod tests {
         .await;
         let got = std::fs::read(bob.cfg().incoming_dir.join("v6.bin")).unwrap();
         assert!(got == data);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn validator_asks_before_a_cancelled_file() {
+        let root = std::env::temp_dir().join(format!("openmule-valid-{}", util::random_u32()));
+        let c = Config {
+            tcp_port: 0,
+            udp_port: 0,
+            data_dir: root.join("config"),
+            temp_dir: root.join("temp"),
+            incoming_dir: root.join("incoming"),
+            auto_connect: false,
+            kad: false,
+            upnp: false,
+            ..Config::default()
+        };
+        let e = Engine::start(c).await.unwrap();
+        let h = Md4Hash([7; 16]);
+        e.add_download(h, "a.bin", 1000).unwrap();
+        assert!(e.cancel(&h));
+        assert_eq!(
+            e.add_download(h, "a.bin", 1000),
+            Err(CANCELLED_BEFORE.into())
+        );
+        e.add_download_as(h, "a.bin", 1000, true).unwrap();
+        e.shutdown().await;
         let _ = std::fs::remove_dir_all(&root);
     }
 

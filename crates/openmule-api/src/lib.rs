@@ -316,10 +316,22 @@ async fn status(State(a): State<App>) -> ApiResult {
 #[derive(Deserialize)]
 struct LinkBody {
     link: String,
+    /// Skip the download validator ("you downloaded / cancelled this before").
+    #[serde(default)]
+    force: bool,
+}
+
+/// A refusal the user may override with `force`: 409, so the UI can ask.
+fn refused(msg: String) -> ApiError {
+    if msg == openmule_core::DOWNLOADED_BEFORE || msg == openmule_core::CANCELLED_BEFORE {
+        ApiError(StatusCode::CONFLICT, msg)
+    } else {
+        bad(msg)
+    }
 }
 
 async fn add_link(State(a): State<App>, Json(b): Json<LinkBody>) -> ApiResult {
-    let msg = a.e.add_link(&b.link).await.map_err(bad)?;
+    let msg = a.e.add_link_as(&b.link, b.force).await.map_err(refused)?;
     ok(json!({ "message": msg }))
 }
 
@@ -733,17 +745,21 @@ struct DownloadBody {
     link: Option<String>,
     search_id: Option<u32>,
     hash: Option<String>,
+    #[serde(default)]
+    force: bool,
 }
 
 async fn add_download(State(a): State<App>, Json(b): Json<DownloadBody>) -> ApiResult {
     if let Some(link) = b.link {
-        let msg = a.e.add_link(&link).await.map_err(bad)?;
+        let msg = a.e.add_link_as(&link, b.force).await.map_err(refused)?;
         return ok(json!({ "message": msg }));
     }
     let (Some(sid), Some(h)) = (b.search_id, b.hash) else {
         return Err(bad("give a link, or search_id and hash"));
     };
-    let h = a.e.download_result(sid, hash(&h)?).map_err(bad)?;
+    let h =
+        a.e.download_result_as(sid, hash(&h)?, b.force)
+            .map_err(refused)?;
     ok(json!({ "hash": h.to_string() }))
 }
 

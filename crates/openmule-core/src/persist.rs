@@ -183,6 +183,24 @@ pub fn load_queue(dir: &Path, q: &mut UploadQueue) {
     }
 }
 
+/// Hashes of cancelled downloads, for the download validator.
+pub fn save_cancelled(dir: &Path, set: &std::collections::HashSet<Md4Hash>) {
+    let list: Vec<String> = set.iter().map(ToString::to_string).collect();
+    if let Ok(j) = serde_json::to_vec(&list) {
+        let _ = util::write_atomic(&dir.join("cancelled.json"), &j);
+    }
+}
+
+pub fn load_cancelled(dir: &Path) -> std::collections::HashSet<Md4Hash> {
+    std::fs::read(dir.join("cancelled.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Vec<String>>(&b).ok())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|h| h.parse().ok())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
