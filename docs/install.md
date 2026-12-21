@@ -141,8 +141,9 @@ When you are stuck with a Low ID, openmule can still download from other Low ID 
 server that coordinates hole punches (ed2k-server 0.9.84 and later), or the other user's
 Kad buddy, tells both sides where the other is; both open their NAT toward each other over
 UDP, and the transfer runs over QUIC or uTP through the UDP port, compatible with aMule,
-eMuleAI and emule-qt. It needs Kad on (Kad's UDP socket carries it) and works through most
-home routers, but not through NATs that pick a new port for every destination.
+eMuleAI and emule-qt (over IPv6 too, when both sides have it). It needs Kad on (Kad's UDP
+socket carries it) and works through most home routers, including those that move the
+port a little, but not through NATs that pick a random port for every destination.
 
 ## Remote access
 
