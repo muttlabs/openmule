@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, untrack } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
   import { lang, t } from "../lib/i18n";
   import { del, get, post, put } from "../lib/api";
   import { bytes, copy, duration, flag, ftype, rate } from "../lib/format";
@@ -13,6 +13,7 @@
   import { openMenu, type MenuItem } from "../lib/menu.svelte";
   import { confirmIt } from "../lib/ask.svelte";
   import { Selection } from "../lib/selection";
+  import { Rows } from "../lib/virtual.svelte";
   import { local, openFile, openPath, reveal } from "../lib/desktop";
   import type { Config, Download, Priority as Prio, Upload } from "../lib/types";
 
@@ -100,6 +101,8 @@
     { id: "rank", label: "Rank", width: 72, num: true, sort: byNum((u) => u.rank) },
   ], { id: "rank", dir: 1 });
   const rows = $derived(cols.sorted(list));
+  const win = new Rows();
+  const w = $derived(win.range(rows.length));
   const hashes = $derived(rows.map((d) => d.hash));
   const picked = $derived(sel.picked(rows, (d) => d.hash));
   // The details panel follows a single picked download.
@@ -201,7 +204,10 @@
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         e.preventDefault();
         const next = rows[Math.max(0, Math.min(list.length - 1, i + (e.key === "ArrowDown" ? 1 : -1)))];
-        if (next) sel.click({ shiftKey: e.shiftKey }, next.hash, hashes);
+        if (next) {
+          sel.click({ shiftKey: e.shiftKey }, next.hash, hashes);
+          tick().then(() => document.querySelector(`tr[data-key="${next.hash}"]`)?.scrollIntoView({ block: "nearest" }));
+        }
       } else if (e.key === "Escape") sel.clear();
       else if (e.key.toLowerCase() === "p" && picked.length) {
         if (picked.length === 1) toggle(picked[0]);
@@ -290,10 +296,11 @@
       <div class="grid-wrap grow">
         <table class="list" style:min-width="{cols.minWidth + 36}px">
           <ColumnHead {cols} pick={{ all: picked.length > 0 && picked.length === rows.length, some: picked.length > 0, set: (on) => sel.all(hashes, on) }} />
-          <tbody>
-            {#each rows as d (d.hash)}
+          <tbody {@attach win.attach}>
+            {#if w.before}<tr class="spacer" aria-hidden="true"><td colspan={cols.visible.length + 2} style:height="{w.before}px"></td></tr>{/if}
+            {#each rows.slice(w.start, w.end) as d (d.hash)}
               {@const on = sel.keys.has(d.hash)}
-              <tr class:sel={on} onclick={(e) => sel.click(e, d.hash, hashes)} onmousedown={(e) => { if (e.shiftKey) e.preventDefault(); }}
+              <tr data-key={d.hash} class:sel={on} onclick={(e) => sel.click(e, d.hash, hashes)} onmousedown={(e) => { if (e.shiftKey) e.preventDefault(); }}
                 ondblclick={() => toggle(d)} oncontextmenu={(e) => rowMenu(e, d)} aria-selected={on}>
                 <td class="rowpick"><input type="checkbox" checked={on} aria-label={t("Select {name}", { name: d.name })}
                   onclick={(e) => { e.stopPropagation(); if (e.shiftKey) { e.preventDefault(); sel.click({ shiftKey: true, ctrlKey: true }, d.hash, hashes); } else sel.toggle(d.hash); }} /></td>
@@ -301,6 +308,7 @@
                 {#if cols.filler}<td class="filler"></td>{/if}
               </tr>
             {/each}
+            {#if w.after}<tr class="spacer" aria-hidden="true"><td colspan={cols.visible.length + 2} style:height="{w.after}px"></td></tr>{/if}
           </tbody>
         </table>
       </div>

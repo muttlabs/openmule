@@ -2,6 +2,7 @@
   import { onDestroy, tick, untrack } from "svelte";
   import { ApiError, del, get, post } from "../lib/api";
   import { Selection } from "../lib/selection";
+  import { Rows } from "../lib/virtual.svelte";
   import { confirmIt } from "../lib/ask.svelte";
   import { bytes, ftype } from "../lib/format";
   import { act, app, fail, go, refreshLists, validated } from "../lib/state.svelte";
@@ -60,6 +61,8 @@
       && (!hideFakes || x.trust !== "fake")
       && words.every((w) => x.name.toLowerCase().includes(w))));
   });
+  const win = new Rows();
+  const w = $derived(win.range(results.length));
 
   async function refresh(id: number) {
     clearTimeout(timer);
@@ -387,8 +390,9 @@
         <div class="table"><table class="list" style:min-width="{cols.minWidth + 36}px">
           <ColumnHead {cols} pick={{ all: picked.length > 0 && picked.length === results.filter((r) => !r.known).length, some: picked.length > 0,
             set: (on) => sel.all(on ? results.filter((r) => !r.known).map((r) => r.hash) : [], on) }} />
-          <tbody>
-            {#each results as r (r.hash)}
+          <tbody {@attach win.attach}>
+            {#if w.before}<tr class="spacer" aria-hidden="true"><td colspan={cols.visible.length + 2} style:height="{w.before}px"></td></tr>{/if}
+            {#each results.slice(w.start, w.end) as r (r.hash)}
               {@const on = !r.known && sel.keys.has(r.hash)}
               <tr class:sel={on} aria-selected={on} oncontextmenu={(e) => rowMenu(e, r)} ondblclick={() => (r.known ? showKnown(r) : download(r))}
                 onmousedown={(e) => { if (e.shiftKey) e.preventDefault(); }}
@@ -419,6 +423,7 @@
                 {#if cols.filler}<td class="filler"></td>{/if}
               </tr>
             {/each}
+            {#if w.after}<tr class="spacer" aria-hidden="true"><td colspan={cols.visible.length + 2} style:height="{w.after}px"></td></tr>{/if}
           </tbody>
         </table></div>
       {/if}

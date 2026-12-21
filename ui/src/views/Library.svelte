@@ -8,6 +8,7 @@
   import Notes from "../lib/Notes.svelte";
   import Priority from "../lib/Priority.svelte";
   import ColumnHead from "../lib/ColumnHead.svelte";
+  import { Rows } from "../lib/virtual.svelte";
   import { byNum, byText, Columns } from "../lib/columns.svelte";
   import { openMenu, type MenuItem } from "../lib/menu.svelte";
   import { local, openFile, reveal } from "../lib/desktop";
@@ -30,6 +31,8 @@
     { id: "folder", label: "Folder", width: 220, hide: "md", off: true, sort: byText((f) => f.path) },
   ], { id: "uploaded", dir: -1 });
   const shown = $derived(cols.sorted(files.filter((f) => f.name.toLowerCase().includes(filter.toLowerCase()))));
+  const win = new Rows();
+  const w = $derived(win.range(shown.length));
   const dirOf = (p: string) => p.replace(/[\\/][^\\/]*$/, "");
 
   const desk = (f: () => unknown) => () => Promise.resolve().then(f).catch(fail);
@@ -94,8 +97,9 @@
     {:else}
       <div class="table"><table class="list" style:min-width="{cols.minWidth}px">
         <ColumnHead {cols} />
-        <tbody>
-          {#each shown as f (f.hash)}
+        <tbody {@attach win.attach}>
+          {#if w.before}<tr class="spacer" aria-hidden="true"><td colspan={cols.visible.length + 1} style:height="{w.before}px"></td></tr>{/if}
+          {#each shown.slice(w.start, w.end) as f (f.hash)}
             <tr class:sel={selected === f.hash} onclick={() => (selected = f.hash)} oncontextmenu={(e) => rowMenu(e, f)}
               ondblclick={() => local && openFile(f.path).catch(fail)}>
               {#each cols.visible as c (c.id)}
@@ -114,6 +118,7 @@
               {#if cols.filler}<td class="filler"></td>{/if}
             </tr>
           {/each}
+          {#if w.after}<tr class="spacer" aria-hidden="true"><td colspan={cols.visible.length + 1} style:height="{w.after}px"></td></tr>{/if}
         </tbody>
       </table></div>
     {/if}

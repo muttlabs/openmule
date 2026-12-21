@@ -236,6 +236,7 @@ a { color: var(--ed2k); }
 .icon-btn { cursor: pointer; }
 .table { overflow: auto; }
 .table tbody tr { cursor: default; }
+table.list tr.spacer td { padding: 0; border: 0; }
 .table tbody tr.click { cursor: pointer; }
 .table tbody tr.click:hover td { background: var(--surface-2); }
 .table th.sortable { cursor: pointer; user-select: none; }
