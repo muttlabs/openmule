@@ -85,13 +85,14 @@
   ];
 
   // Sections, like the system's settings app: one at a time, found by name or by any setting in them.
-  type Sec = "general" | "connections" | "folders" | "speed" | "network" | "remote" | "advanced";
+  type Sec = "general" | "connections" | "folders" | "speed" | "network" | "protection" | "remote" | "advanced";
   const SECTIONS: { id: Sec; icon: string; label: string; keys: string[] }[] = [
-    { id: "general", icon: "settings", label: "General", keys: ["Your name on the network", "Language", "Connect on start", "Tell me when a new version is out", "Import from eMule or aMule…"] },
+    { id: "general", icon: "settings", label: "General", keys: ["Your name on the network", "Language", "Connect on start", "Tell me when a new version is out", "Show where people are from", "Import from eMule or aMule…"] },
     { id: "connections", icon: "swap", label: "Connections", keys: ["This computer", "Another openmule…", "Remember this connection"] },
-    { id: "folders", icon: "folder", label: "Sharing and folders", keys: ["Shared folders", "Finished downloads (Incoming)", "Downloads in progress (Temp)", "Categories"] },
+    { id: "folders", icon: "folder", label: "Sharing and folders", keys: ["Shared folders", "Finished downloads (Incoming)", "Downloads in progress (Temp)", "Categories", "Serve rare files first", "Which parts to download first"] },
     { id: "speed", icon: "gauge", label: "Bandwidth", keys: ["Download limit (KB/s, 0 = none)", "Upload limit (KB/s, 0 = none)", "Upload slots", "Max connections", "Profiles"] },
-    { id: "network", icon: "plug", label: "Network and ports", keys: ["Connection", "Open ports on the router automatically", "Hide my traffic from simple filters", "Only talk to clients that hide their traffic", "Use the Kad network", "Use IPv6", "Share my IPv6 address", "Find openmule on my local network", "TCP port", "UDP port", "Proxy", "Network address to use"] },
+    { id: "network", icon: "plug", label: "Network and ports", keys: ["Connection", "Open ports on the router automatically", "Hide my traffic from simple filters", "Only talk to clients that hide their traffic", "Use the Kad network", "Use IPv6", "Share my IPv6 address", "Find openmule on my local network", "TCP port", "UDP port", "New random ports at every start", "Proxy", "Network address to use"] },
+    { id: "protection", icon: "shield", label: "Protection", keys: ["Protect me from leechers", "Rules", "Filter spam messages", "Ask before downloading a file again"] },
     { id: "remote", icon: "key", label: "Remote access", keys: ["Remote access address", "Access tokens"] },
     { id: "advanced", icon: "sliders", label: "Advanced", keys: ["Server list URL", "Kad bootstrap (nodes.dat) URL", "Data folder"] },
   ];
@@ -114,6 +115,7 @@
       case "folders": return t("{n} folders · {m} categories", { n: lines(shared).length, m: cfg.categories.length });
       case "speed": return profileNow ? t("Profile: {name}", { name: profileNow }) : `↓ ${cfg.max_download_kbps || "∞"} · ↑ ${cfg.max_upload_kbps || "∞"} KB/s`;
       case "network": return `TCP ${cfg.tcp_port} · UDP ${cfg.udp_port}${cfg.kad ? " · Kad" : ""}`;
+      case "protection": return cfg.protection ? t("{n} rules", { n: cfg.leecher_rules.length }) : t("Off");
       case "remote": return tokens.length === 1 ? t("1 token") : t("{n} tokens", { n: tokens.length });
       case "advanced": return t("Only if you know what it does");
     }
@@ -181,6 +183,7 @@
           <div class="group">
             <div class="srow"><Switch bind:checked={cfg.auto_connect} label={t("Connect on start")} hint={t("Log in to an eD2K server and join Kad when openmule starts.")} /></div>
             <div class="srow"><Switch bind:checked={cfg.check_updates} label={t("Tell me when a new version is out")} hint={t("Checks openmule's release page once a day. Nothing is installed without you.")} /></div>
+            <div class="srow"><Switch bind:checked={cfg.countries} label={t("Show where people are from")} hint={t("A flag next to each source and upload. Downloads a free country list from DB-IP once a month.")} restart /></div>
           </div>
           <div class="group-title">{t("Coming from eMule or aMule?")}</div>
           <div class="group">
@@ -248,6 +251,16 @@
             <div class="srow foot"><button type="button" class="btn" onclick={() => cfg!.categories.push({ name: "", incoming_dir: "" })}>{t("Add category")}</button>
               <small>{t("Group downloads. A category can send its finished files to its own folder, which is shared too.")}</small></div>
           </div>
+          <div class="group-title">{t("Sharing")}</div>
+          <div class="group">
+            <div class="srow"><Switch bind:checked={cfg.powershare_auto} label={t("Serve rare files first")} hint={t("People asking for files few others have get a slot before the queue (PowerShare). Files set to Release always do. Half the slots stay for everyone else.")} /></div>
+            <label class="srow"><span class="lab">{t("Which parts to download first")}</span>
+              <select class="input" bind:value={cfg.chunk_selection}>
+                <option value="rarest">{t("Finish started parts, then the rarest")}</option>
+                <option value="spread">{t("Always the rarest (helps spread a file)")}</option>
+                <option value="sequential">{t("In order (to watch while downloading)")}</option>
+              </select></label>
+          </div>
 
         {:else if section === "speed"}
           <div class="group-title">{t("How do you want to use your connection?")}</div>
@@ -302,12 +315,42 @@
           <div class="group">
             <label class="srow"><span class="lab">{t("TCP port")} {@render restart()}</span><input class="input num-in" type="number" min="1" max="65535" bind:value={cfg.tcp_port} /></label>
             <label class="srow"><span class="lab">{t("UDP port")} {@render restart()}</span><input class="input num-in" type="number" min="1" max="65535" bind:value={cfg.udp_port} /></label>
+            <div class="srow"><Switch bind:checked={cfg.random_ports} label={t("New random ports at every start")} hint={t("Harder to block by port. Needs the router to open ports automatically.")} restart /></div>
           </div>
           <div class="group-title">{t("Optional")}</div>
           <div class="group">
             <label class="srow"><span class="lab">Proxy<small>{t("socks5:// or http://, with user:pass@ if needed. Covers TCP; Kad and other UDP traffic stay direct.")}</small></span><input class="input" placeholder="socks5://host:1080" bind:value={cfg.proxy} /></label>
             <label class="srow"><span class="lab">{t("Network address to use")} {@render restart()}<small>{t("Your IPv4 address on one interface (a VPN, say), so all eD2K and Kad traffic goes through it. If that address disappears, openmule stops all traffic until it is back.")}</small></span><input class="input" placeholder={t("Any")} bind:value={cfg.bind_address} /></label>
           </div>
+
+        {:else if section === "protection"}
+          <div class="group">
+            <div class="srow"><Switch bind:checked={cfg.protection} label={t("Protect me from leechers")} hint={t("Bans clients that change their user hash or ask for a slot again and again, and applies your rules below.")} /></div>
+            <div class="srow"><Switch bind:checked={cfg.message_filter} label={t("Filter spam messages")} hint={t("Drops chat messages with web links and floods.")} /></div>
+            <div class="srow"><Switch bind:checked={cfg.download_validator} label={t("Ask before downloading a file again")} hint={t("When you finished or cancelled the same file before.")} /></div>
+          </div>
+          {#if cfg.protection}
+            <div class="group-title">{t("Rules")}</div>
+            <div class="group">
+              {#each cfg.leecher_rules as r, i (i)}
+                <div class="srow">
+                  <select class="input" style="width:auto" aria-label={t("Looks at")} bind:value={r.field}>
+                    <option value="nick">{t("Name")}</option>
+                    <option value="software">{t("Client software")}</option>
+                  </select>
+                  <input class="input" style="flex:1" placeholder={t("Text it contains")} aria-label={t("Text it contains")} bind:value={r.pattern} />
+                  <select class="input" style="width:auto" aria-label={t("Then")} bind:value={r.action}>
+                    <option value="ban">{t("Ban")}</option>
+                    <option value="no_upload">{t("Never upload to it")}</option>
+                    <option value="low_score">{t("Upload to it last")}</option>
+                  </select>
+                  <button type="button" class="icon-btn small" aria-label={t("Remove rule")} onclick={() => cfg!.leecher_rules.splice(i, 1)}><Icon name="close" /></button>
+                </div>
+              {/each}
+              <div class="srow foot"><button type="button" class="btn" onclick={() => cfg!.leecher_rules.push({ field: "software", pattern: "", action: "ban" })}>{t("Add rule")}</button>
+                <small>{t("Matches anywhere in the name or software, ignoring case. Computers on your local network are never punished.")}</small></div>
+            </div>
+          {/if}
 
         {:else if section === "remote"}
           <p class="sec-desc">{t("Control this openmule from a browser, a phone or another computer.")}</p>

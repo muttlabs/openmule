@@ -40,3 +40,8 @@ export function ftype(name: string): [string, string] {
 export function copy(text: string): Promise<void> {
   return navigator.clipboard.writeText(text);
 }
+
+/** A country's flag from its two-letter code ("" for none), e.g. "ES" → 🇪🇸. */
+export function flag(cc: string): string {
+  return /^[A-Z]{2}$/.test(cc) ? String.fromCodePoint(...[...cc].map((c) => 0x1f1a5 + c.charCodeAt(0))) : "";
+}

@@ -7,6 +7,11 @@ beforeAll(async () => {
 });
 
 describe("format", () => {
+  it("flag turns a country code into its emoji", () => {
+    expect(f.flag("ES")).toBe("🇪🇸");
+    expect(f.flag("")).toBe("");
+    expect(f.flag("zz1")).toBe("");
+  });
   it("bytes picks a unit and precision", () => {
     expect(f.bytes(0)).toBe("0 B");
     expect(f.bytes(1023)).toBe("1,023 B");

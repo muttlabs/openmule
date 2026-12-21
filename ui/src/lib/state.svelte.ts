@@ -2,6 +2,7 @@
 import { ApiError, events, get, post } from "./api";
 import type { Download, EngineEvent, Status, Uploads } from "./types";
 import { t } from "./i18n";
+import { confirmIt } from "./ask.svelte";
 
 export type View = "transfers" | "search" | "library" | "network" | "stats" | "settings";
 const VIEWS: View[] = ["transfers", "search", "library", "network", "stats", "settings"];
@@ -82,6 +83,19 @@ export async function act<T>(fn: () => Promise<T>, done?: string | ((r: T) => st
   }
 }
 
+/** Runs a download request; when the download validator objects (409: finished or
+ *  cancelled before), asks the user and sends it again with `force`. */
+export async function validated<T>(fn: (force: boolean) => Promise<T>): Promise<T> {
+  try {
+    return await fn(false);
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 409
+      && (await confirmIt({ title: e.message, body: t("Download it again anyway?"), ok: t("Download") })))
+      return fn(true);
+    throw e;
+  }
+}
+
 /** Adds any link (file, server, server list, nodes list) or searches for text. */
 export async function addOrSearch(input: string) {
   const text = input.trim();
@@ -89,7 +103,7 @@ export async function addOrSearch(input: string) {
   if (/^(ed2k|magnet):/i.test(text) || /^https?:\/\/.+\.(met|dat)$/i.test(text)) {
     const lines = text.split(/\s+/).filter((l) => /^(ed2k|magnet|https?):/i.test(l));
     for (const link of lines) {
-      await act(() => post<{ message: string }>("/links", { link }), (r) => t(r.message));
+      await act(() => validated((force) => post<{ message: string }>("/links", { link, force })), (r) => t(r.message));
     }
   } else {
     app.pendingSearch = text;

@@ -3,7 +3,7 @@
   import { del, get, post } from "../lib/api";
   import { confirmIt } from "../lib/ask.svelte";
   import { bytes, ftype } from "../lib/format";
-  import { act, app, fail, go } from "../lib/state.svelte";
+  import { act, app, fail, go, validated } from "../lib/state.svelte";
   import Icon from "../lib/Icon.svelte";
   import ColumnHead from "../lib/ColumnHead.svelte";
   import { byNum, byText, Columns } from "../lib/columns.svelte";
@@ -136,7 +136,7 @@
       title: t(r.trust === "fake" ? "This looks like a fake" : "This file looks suspicious"),
       body: why(r), ok: t("Download anyway"),
     }))) return;
-    await act(() => post<{ message?: string }>("/downloads", { search_id: search!.id, hash: r.hash }), t("Downloading {name}", { name: r.name }));
+    await act(() => validated((force) => post<{ message?: string }>("/downloads", { search_id: search!.id, hash: r.hash, force })), t("Downloading {name}", { name: r.name }));
     r.known = true;
   }
 

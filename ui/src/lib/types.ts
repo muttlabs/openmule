@@ -17,7 +17,7 @@ export interface Status {
 export type Ipv6State = "off" | "no_address" | "never" | "always" | "unreachable" | "verified_by_server" | "verified_by_peer" | "waiting" | "unverified";
 export type DlStatus = "downloading" | "paused" | "completing" | "complete" | "error";
 export type SourceState = "idle" | "connecting" | "asking" | "queued" | "downloading" | "no_needed_parts" | "failed";
-export interface SourceView { address: string; state: SourceState; software: string; queue_rank: number; available_parts: number | null }
+export interface SourceView { address: string; country: string; state: SourceState; software: string; queue_rank: number; available_parts: number | null }
 export interface Download {
   hash: string; name: string; size: number; completed: number; progress: number; status: DlStatus;
   rate: number; eta_secs: number | null; sources: number; active_sources: number; queued_sources: number;
@@ -53,7 +53,7 @@ export interface SharedFile {
 }
 export interface Note { by: string; name: string; rating: number; comment: string }
 export interface Upload {
-  nick: string; software: string; address: string; file: string; file_name: string;
+  nick: string; software: string; address: string; country: string; file: string; file_name: string;
   transferred: number; waiting_secs: number; rank: number;
 }
 export interface Uploads { active: Upload[]; waiting: Upload[] }
@@ -63,9 +63,12 @@ export interface Config {
   nick: string; tcp_port: number; udp_port: number; data_dir: string; temp_dir: string; incoming_dir: string;
   shared_dirs: string[]; max_upload_kbps: number; max_download_kbps: number; upload_slots: number;
   max_connections: number; obfuscation: boolean; require_obfuscation: boolean; auto_connect: boolean; kad: boolean; upnp: boolean; lan_discovery: boolean; ipv6: boolean; ipv6_advertise: "verified" | "always" | "never";
+  powershare_auto: boolean; chunk_selection: "rarest" | "spread" | "sequential"; countries: boolean; random_ports: boolean;
+  message_filter: boolean; protection: boolean; leecher_rules: LeecherRule[]; download_validator: boolean;
   server_met_url: string; nodes_dat_url: string; api_bind: string; api_token: string; web_dir: string; proxy: string; bind_address: string;
   categories: Category[]; setup_done: boolean; profiles: Profile[]; check_updates: boolean; saved_searches: SavedSearch[];
 }
+export interface LeecherRule { field: "nick" | "software"; pattern: string; action: "ban" | "no_upload" | "low_score" }
 export interface Profile { name: string; max_upload_kbps: number; max_download_kbps: number; upload_slots: number; max_connections: number }
 export interface Category { name: string; incoming_dir: string }
 export type EngineEvent =

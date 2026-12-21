@@ -2,7 +2,7 @@
   import { onMount } from "svelte";
   import { lang, t } from "../lib/i18n";
   import { del, get, post, put } from "../lib/api";
-  import { bytes, copy, duration, ftype, rate } from "../lib/format";
+  import { bytes, copy, duration, flag, ftype, rate } from "../lib/format";
   import { act, app, fail, filterOf, poll, toast, type Filter } from "../lib/state.svelte";
   import Trail from "../lib/Trail.svelte";
   import Icon from "../lib/Icon.svelte";
@@ -261,7 +261,7 @@
                 {#each uc.visible as c (c.id)}
                   <td class={uc.cls(c)}>
                     {#if c.id === "file"}<div class="name"><span class="t" title={u.file_name}>{u.file_name}</span></div>
-                    {:else if c.id === "user"}{u.nick || u.address}
+                    {:else if c.id === "user"}{#if u.country}<span class="flag" title={u.country}>{flag(u.country)}</span> {/if}{u.nick || u.address}
                     {:else if c.id === "client"}<span class="muted">{u.software}</span>
                     {:else if c.id === "sent"}{bytes(u.transferred)}
                     {:else if c.id === "waiting"}{duration(u.waiting_secs)}
@@ -333,7 +333,7 @@
                 {#each [...known].sort((a, b) => (order[a.state] ?? 9) - (order[b.state] ?? 9) || a.queue_rank - b.queue_rank).slice(0, 100) as src (src.address)}
                   <tr>
                     <td>{src.software || "–"}</td>
-                    <td class="mono">{src.address}</td>
+                    <td class="mono">{#if src.country}<span class="flag" title={src.country}>{flag(src.country)}</span> {/if}{src.address}</td>
                     <td class:dl={src.state === "downloading"} class:q={src.state === "queued"}>{stateLabel[src.state] ?? src.state}{src.state === "queued" && src.queue_rank ? ` · #${src.queue_rank}` : ""}</td>
                     <td class="num">{src.available_parts == null ? "–" : `${src.available_parts}/${d.parts.length}`}</td>
                   </tr>
