@@ -1,6 +1,7 @@
 //! Router port mapping with UPnP IGD (SSDP discovery + SOAP `AddPortMapping`),
 //! or PCP / NAT-PMP when the router has no UPnP ([`crate::pcp`]), so users
-//! behind a home router get a High ID without manual forwarding.
+//! behind a home router get a High ID without manual forwarding. An IGD2 router also
+//! gets IPv6 firewall pinholes for the same ports (`WANIPv6FirewallControl`).
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::time::Duration;
@@ -15,6 +16,7 @@ const SERVICES: [&str; 3] = [
     "urn:schemas-upnp-org:service:WANIPConnection:1",
     "urn:schemas-upnp-org:service:WANPPPConnection:1",
 ];
+const FIREWALL6: &str = "urn:schemas-upnp-org:service:WANIPv6FirewallControl:1";
 /// Mappings are renewed well before this lease (seconds) expires.
 const LEASE: u32 = 3600;
 
@@ -22,6 +24,8 @@ pub struct Gateway {
     pub control_url: String,
     pub service: &'static str,
     pub local_ip: Ipv4Addr,
+    /// Control URL of the IPv6 firewall service, on IGD2 routers.
+    pub firewall6: Option<String>,
 }
 
 pub async fn map_ports(e: Engine) {
@@ -31,6 +35,8 @@ pub async fn map_ports(e: Engine) {
     // The PCP / NAT-PMP gateway, once it mapped our ports.
     let mut pcp_gw: Option<(std::net::SocketAddrV4, Ipv4Addr)> = None;
     let mut pcp_ip = None;
+    // IPv6 pinholes: (our address, TCP and UDP pinhole IDs).
+    let mut pinholes: Option<(std::net::Ipv6Addr, Vec<String>)> = None;
     loop {
         if gw.is_none() && pcp_gw.is_none() {
             gw = discover().await;
@@ -114,6 +120,9 @@ pub async fn map_ports(e: Engine) {
                 _ => {}
             }
         }
+        if let Some(g) = &gw {
+            pinholes = open_pinholes(&e, g, pinholes.take(), tcp, udp).await;
+        }
         if !ok {
             gw = None;
         }
@@ -123,6 +132,12 @@ pub async fn map_ports(e: Engine) {
                 if let Some(g) = &gw {
                     let _ = soap(g, "DeletePortMapping", &delete_args("TCP", tcp)).await;
                     let _ = soap(g, "DeletePortMapping", &delete_args("UDP", udp)).await;
+                    if let (Some(url), Some((_, ids))) = (&g.firewall6, &pinholes) {
+                        for id in ids {
+                            let args = format!("<UniqueID>{id}</UniqueID>");
+                            let _ = soap_at(url, FIREWALL6, "DeletePinhole", &args).await;
+                        }
+                    }
                 }
                 if let Some((at, local)) = pcp_gw {
                     let _ = crate::pcp::map(at, local, true, tcp, 0).await;
@@ -132,6 +147,56 @@ pub async fn map_ports(e: Engine) {
             }
         }
     }
+}
+
+/// Opens (or renews) IPv6 pinholes for both ports to our IPv6 address.
+async fn open_pinholes(
+    e: &Engine,
+    g: &Gateway,
+    held: Option<(std::net::Ipv6Addr, Vec<String>)>,
+    tcp: u16,
+    udp: u16,
+) -> Option<(std::net::Ipv6Addr, Vec<String>)> {
+    let url = g.firewall6.as_deref()?;
+    let ip = {
+        let st = e.state();
+        st.ipv6.local.filter(|_| st.ipv6.listener)?
+    };
+    if let Some((held_ip, ids)) = &held
+        && *held_ip == ip
+    {
+        let mut ok = true;
+        for id in ids {
+            let args = format!("<UniqueID>{id}</UniqueID><NewLeaseTime>{LEASE}</NewLeaseTime>");
+            ok &= soap_at(url, FIREWALL6, "UpdatePinhole", &args)
+                .await
+                .is_ok();
+        }
+        if ok {
+            return held;
+        }
+    }
+    let mut ids = Vec::new();
+    for (proto, port) in [(6, tcp), (17, udp)] {
+        let args = format!(
+            "<RemoteHost></RemoteHost><RemotePort>0</RemotePort><InternalClient>{ip}</InternalClient>\
+             <InternalPort>{port}</InternalPort><Protocol>{proto}</Protocol><LeaseTime>{LEASE}</LeaseTime>"
+        );
+        match soap_at(url, FIREWALL6, "AddPinhole", &args).await {
+            Ok(body) => ids.extend(between(&body, "<UniqueID>", "</UniqueID>").map(str::to_owned)),
+            Err(err) => {
+                tracing::info!("UPnP: the router refused an IPv6 pinhole: {err}");
+                return None;
+            }
+        }
+    }
+    if held.is_none() {
+        e.log(
+            "info",
+            format!("UPnP: opened the router's IPv6 firewall for TCP {tcp} and UDP {udp}"),
+        );
+    }
+    Some((ip, ids))
 }
 
 /// Maps both ports with PCP / NAT-PMP on the default gateway: returns the
@@ -211,18 +276,30 @@ async fn describe(location: &str, router: Ipv4Addr) -> Option<Gateway> {
         let rest = &xml[i..];
         let end = rest.find("</service>").unwrap_or(rest.len());
         let ctl = between(&rest[..end], "<controlURL>", "</controlURL>")?;
-        let control_url = if ctl.starts_with("http://") {
-            ctl.to_owned()
-        } else {
-            format!("{base}{}{ctl}", if ctl.starts_with('/') { "" } else { "/" })
-        };
+        let firewall6 = xml
+            .find(&format!("<serviceType>{FIREWALL6}</serviceType>"))
+            .and_then(|i| {
+                let rest = &xml[i..];
+                let end = rest.find("</service>").unwrap_or(rest.len());
+                between(&rest[..end], "<controlURL>", "</controlURL>")
+            })
+            .map(|ctl| absolute(&base, ctl));
         return Some(Gateway {
-            control_url,
+            control_url: absolute(&base, ctl),
             service,
             local_ip: local_ip_towards(router).await?,
+            firewall6,
         });
     }
     None
+}
+
+fn absolute(base: &str, ctl: &str) -> String {
+    if ctl.starts_with("http://") {
+        ctl.to_owned()
+    } else {
+        format!("{base}{}{ctl}", if ctl.starts_with('/') { "" } else { "/" })
+    }
 }
 
 fn between<'a>(s: &'a str, a: &str, b: &str) -> Option<&'a str> {
@@ -279,17 +356,20 @@ pub async fn external_ip(g: &Gateway) -> Option<Ipv4Addr> {
 }
 
 async fn soap(g: &Gateway, action: &str, args: &str) -> Result<String, String> {
+    soap_at(&g.control_url, g.service, action, args).await
+}
+
+async fn soap_at(url: &str, svc: &str, action: &str, args: &str) -> Result<String, String> {
     let body = format!(
         "<?xml version=\"1.0\"?>\r\n<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" \
-         s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body><u:{action} xmlns:u=\"{svc}\">{args}</u:{action}></s:Body></s:Envelope>",
-        svc = g.service
+         s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body><u:{action} xmlns:u=\"{svc}\">{args}</u:{action}></s:Body></s:Envelope>"
     );
-    let soap_action = format!("\"{}#{action}\"", g.service);
+    let soap_action = format!("\"{svc}#{action}\"");
     let headers = [
         ("Content-Type", "text/xml; charset=\"utf-8\""),
         ("SOAPAction", soap_action.as_str()),
     ];
-    http::request("POST", &g.control_url, &headers, body.as_bytes())
+    http::request("POST", url, &headers, body.as_bytes())
         .await
         .map(|b| String::from_utf8_lossy(&b).into_owned())
         .map_err(|e| e.to_string())
