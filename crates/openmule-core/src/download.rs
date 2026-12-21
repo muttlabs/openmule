@@ -497,11 +497,21 @@ impl Download {
     /// Creates `NNN.part(.met)` in `temp` for a new download.
     pub fn create(temp: &Path, hash: Md4Hash, name: &str, size: u64) -> std::io::Result<Self> {
         std::fs::create_dir_all(temp)?;
-        let n = (1..)
-            .find(|n| !temp.join(format!("{n:03}.part.met")).exists())
-            .expect("free slot");
-        let data_path = temp.join(format!("{n:03}.part"));
-        File::create(&data_path)?;
+        // Creating the .part claims its number: downloads added at the same time can't pick
+        // the same one (a check for the file first would let them).
+        let mut n = 1;
+        let data_path = loop {
+            let p = temp.join(format!("{n:03}.part"));
+            // A .part.met alone (its data lost) keeps its number too.
+            if !p.with_extension("part.met").exists() {
+                match File::options().write(true).create_new(true).open(&p) {
+                    Ok(_) => break p,
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            n += 1;
+        };
         let mut d = Self::from_parts(
             hash,
             name.to_owned(),
@@ -727,6 +737,32 @@ mod tests {
         assert_eq!(s.kad_former, [at(4), at(3), at(2)]);
         s.set_kad_addr(Some(at(3)));
         assert_eq!(s.kad_former, [at(5), at(4), at(2)]);
+    }
+
+    #[test]
+    fn downloads_added_at_once_get_their_own_files() {
+        let dir = std::env::temp_dir().join(format!("om-dl-race-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // A .part.met without its data keeps its number.
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("001.part.met"), b"").unwrap();
+        let paths: Vec<_> = (0..16u8)
+            .map(|i| {
+                let dir = dir.clone();
+                std::thread::spawn(move || {
+                    Download::create(&dir, Md4Hash([i; 16]), "r", 1000)
+                        .unwrap()
+                        .data_path
+                })
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|t| t.join().unwrap())
+            .collect();
+        let unique: std::collections::HashSet<_> = paths.iter().collect();
+        assert_eq!(unique.len(), 16);
+        assert!(!unique.contains(&dir.join("001.part")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
