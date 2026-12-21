@@ -139,6 +139,8 @@ pub struct HelloInfo {
     pub version: (u32, u32, u32),
     /// We have an RSA identity (Secure User Identification v1 + v2).
     pub secure_ident: bool,
+    /// We refuse connections without the crypt layer.
+    pub crypt_required: bool,
 }
 
 impl HelloInfo {
@@ -152,8 +154,10 @@ impl HelloInfo {
         let sui = if self.secure_ident { 3 << 16 } else { 0 };
         // AICH (version 1) lets peers repair our corrupt parts and us theirs.
         let misc1 = 1 << 29 | 1 << 28 | udp_ver | sui | 1 << 4 | 1 << 2;
-        // MiscOptions2: SX2, crypt layer supported + requested, large files, Kad version.
-        let misc2 = 1 << 10 | 1 << 8 | 1 << 7 | 1 << 4 | 0x0A;
+        // MiscOptions2: SX2, crypt layer supported + requested (+ required), large files,
+        // Kad version.
+        let required = if self.crypt_required { 1 << 9 } else { 0 };
+        let misc2 = 1 << 10 | required | 1 << 8 | 1 << 7 | 1 << 4 | 0x0A;
         let (ma, mi, up) = self.version;
         let ver = OPENMULE_CLIENT_ID << 24 | ma << 17 | mi << 10 | up << 7;
         vec![
@@ -981,6 +985,7 @@ mod tests {
             server: (Ipv4Addr::new(5, 6, 7, 8), 4661),
             version: (0, 1, 0),
             secure_ident: true,
+            crypt_required: false,
         }
     }
 

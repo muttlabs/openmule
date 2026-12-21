@@ -81,7 +81,8 @@ pub async fn listen(e: Engine, l: TcpListener) {
         let e = e.clone();
         tokio::spawn(async move {
             let own = e.user_hash;
-            match timeout(Duration::from_secs(20), conn::accept(s, &own)).await {
+            let plain_ok = !e.cfg().require_obfuscation;
+            match timeout(Duration::from_secs(20), conn::accept(s, &own, plain_ok)).await {
                 Ok(Ok((rd, wr))) => {
                     let _ = Session::new(e, addr, None, false).run(rd, wr).await;
                 }
@@ -89,6 +90,16 @@ pub async fn listen(e: Engine, l: TcpListener) {
             }
         });
     }
+}
+
+/// Outgoing connections without the crypt layer, refused when obfuscation is required.
+fn plain_allowed(e: &Engine, crypt: Option<&Md4Hash>) -> io::Result<()> {
+    if crypt.is_none() && e.cfg().require_obfuscation {
+        return Err(io::Error::other(
+            "obfuscation is required and this peer cannot",
+        ));
+    }
+    Ok(())
 }
 
 /// Connects to a peer, optionally to download `file`.
@@ -100,6 +111,7 @@ pub async fn connect(e: Engine, addr: SocketAddrV4, file: Option<Md4Hash>, crypt
     };
     tracing::debug!("connecting to {addr} ({mode})");
     let res = async {
+        plain_allowed(&e, crypt.as_ref())?;
         let s = timeout(Duration::from_secs(15), e.dial(addr))
             .await
             .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "connect timeout"))??;
@@ -131,6 +143,7 @@ pub async fn connect(e: Engine, addr: SocketAddrV4, file: Option<Md4Hash>, crypt
 /// our UDP port with `OP_FWCHECKUDPREQ`. Returns whether it worked.
 pub async fn fw_check(e: Engine, addr: SocketAddrV4, crypt: Option<Md4Hash>, req: Packet) -> bool {
     let res = async {
+        plain_allowed(&e, crypt.as_ref())?;
         let s = timeout(Duration::from_secs(15), e.dial(addr)).await??;
         let (mut rd, mut wr) =
             timeout(Duration::from_secs(20), conn::connect(s, crypt.as_ref())).await??;
@@ -154,6 +167,7 @@ pub async fn fw_check(e: Engine, addr: SocketAddrV4, crypt: Option<Md4Hash>, req
 /// Connects to the node that agreed to be our Kad buddy and keeps the link up.
 pub async fn connect_buddy(e: Engine, addr: SocketAddrV4, crypt: Option<Md4Hash>) {
     let res = async {
+        plain_allowed(&e, crypt.as_ref())?;
         let s = timeout(Duration::from_secs(15), e.dial(addr)).await??;
         timeout(Duration::from_secs(20), conn::connect(s, crypt.as_ref())).await?
     }

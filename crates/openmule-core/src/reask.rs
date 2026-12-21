@@ -52,7 +52,15 @@ pub fn direct_callback(e: &Engine) -> Packet {
     w.u16(e.tcp_port);
     w.bytes(&e.user_hash.0);
     // Crypt layer supported and requested.
-    w.u8(if e.cfg().obfuscation { 0b011 } else { 0 });
+    // Bit 2: required.
+    let c = e.cfg();
+    w.u8(if c.require_obfuscation {
+        0b111
+    } else if c.obfuscation {
+        0b011
+    } else {
+        0
+    });
     Packet::new(proto::EMULE, op::DIRECTCALLBACKREQ, w.into_inner())
 }
 

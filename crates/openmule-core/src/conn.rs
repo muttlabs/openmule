@@ -171,7 +171,12 @@ fn be96(n: &rsa::BigUint) -> [u8; 96] {
 }
 
 /// Incoming connection: detects a plain or obfuscated stream.
-pub async fn accept(stream: TcpStream, own: &Md4Hash) -> io::Result<(ConnReader, ConnWriter)> {
+/// With `plain_ok` false, unobfuscated streams are refused.
+pub async fn accept(
+    stream: TcpStream,
+    own: &Md4Hash,
+    plain_ok: bool,
+) -> io::Result<(ConnReader, ConnWriter)> {
     stream.set_nodelay(true)?;
     let (r, w) = stream.into_split();
     let mut rd = ConnReader {
@@ -182,6 +187,9 @@ pub async fn accept(stream: TcpStream, own: &Md4Hash) -> io::Result<(ConnReader,
     let mut wr = ConnWriter { half: w, key: None };
     let first = rd.exact(1).await?;
     if crypt::is_protocol_marker(first[0]) {
+        if !plain_ok {
+            return Err(invalid("plain connection refused: obfuscation is required"));
+        }
         rd.buf = first;
         return Ok((rd, wr));
     }
@@ -219,7 +227,7 @@ mod tests {
         let srv = tokio::spawn(async move {
             for _ in 0..2 {
                 let (s, _) = l.accept().await.unwrap();
-                let (mut r, mut w) = accept(s, &own).await.unwrap();
+                let (mut r, mut w) = accept(s, &own, true).await.unwrap();
                 let p = r.recv().await.unwrap();
                 w.send(&p).await.unwrap();
             }
@@ -232,6 +240,27 @@ mod tests {
             assert_eq!(r.recv().await.unwrap(), p);
         }
         srv.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn plain_streams_can_be_refused() {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let own = Md4Hash::digest(b"strict side");
+        let srv = tokio::spawn(async move {
+            let mut ok = Vec::new();
+            for _ in 0..2 {
+                let (s, _) = l.accept().await.unwrap();
+                ok.push(accept(s, &own, false).await.is_ok());
+            }
+            ok
+        });
+        for target in [Some(own), None] {
+            let s = TcpStream::connect(addr).await.unwrap();
+            let (_r, mut w) = connect(s, target.as_ref()).await.unwrap();
+            let _ = w.send(&Packet::new(proto::EDONKEY, 0x42, vec![1])).await;
+        }
+        assert_eq!(srv.await.unwrap(), [true, false]);
     }
 
     /// A minimal server side of the DH handshake, as eMule servers run it.

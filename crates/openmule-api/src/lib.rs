@@ -81,6 +81,14 @@ pub fn router(e: Engine, web_dir: PathBuf) -> Router {
         .route("/searches", get(searches).post(start_search))
         .route("/searches/{id}", get(search).delete(remove_search))
         .route("/searches/{id}/more", post(search_more))
+        .route(
+            "/saved-searches",
+            get(|State(a): State<App>| async move { ok(a.e.saved_searches()) }).post(save_search),
+        )
+        .route(
+            "/saved-searches/{index}",
+            axum::routing::delete(remove_saved_search),
+        )
         .route("/downloads", get(downloads).post(add_download))
         .route("/downloads/clear-completed", post(clear_completed))
         .route("/downloads/pause-all", post(|s| all(s, false)))
@@ -126,6 +134,7 @@ pub fn router(e: Engine, web_dir: PathBuf) -> Router {
             "/mcp",
             post(mcp).get(|| async { StatusCode::METHOD_NOT_ALLOWED }),
         )
+        .route("/metrics", get(metrics))
         .layer(middleware::from_fn_with_state(app.clone(), auth))
         .route("/healthz", get(|| async { "ok" }))
         .fallback_service(web)
@@ -540,6 +549,153 @@ async fn start_search(State(a): State<App>, Json(b): Json<SearchBody>) -> ApiRes
     };
     let id = a.e.start_search(q, b.network).map_err(bad)?;
     ok(json!({ "id": id }))
+}
+
+async fn save_search(
+    State(a): State<App>,
+    Json(b): Json<openmule_core::config::SavedSearch>,
+) -> ApiResult {
+    a.e.add_saved_search(b).map_err(bad)?;
+    ok(a.e.saved_searches())
+}
+
+async fn remove_saved_search(State(a): State<App>, Path(index): Path<usize>) -> ApiResult {
+    a.e.remove_saved_search(index).map_err(bad)?;
+    ok(a.e.saved_searches())
+}
+
+/// Prometheus text format, for dashboards (see `docker/grafana-dashboard.json`).
+async fn metrics(State(a): State<App>) -> Response {
+    use std::fmt::Write;
+    let s = a.e.status();
+    let up = a.e.uploads();
+    let mut by_status = std::collections::BTreeMap::<String, usize>::new();
+    for d in a.e.downloads() {
+        let k = serde_json::to_value(d.status)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .unwrap_or_default();
+        *by_status.entry(k).or_default() += 1;
+    }
+    let mut out = String::new();
+    let mut m = |name: &str, kind: &str, help: &str, samples: &[(&str, f64)]| {
+        let _ = writeln!(
+            out,
+            "# HELP openmule_{name} {help}\n# TYPE openmule_{name} {kind}"
+        );
+        for (labels, v) in samples {
+            let _ = writeln!(out, "openmule_{name}{labels} {v}");
+        }
+    };
+    let b = |x: bool| f64::from(u8::from(x));
+    let version = format!("{{version=\"{}\"}}", s.version);
+    m(
+        "info",
+        "gauge",
+        "Version of the running openmule.",
+        &[(&version, 1.0)],
+    );
+    m(
+        "download_rate_bytes",
+        "gauge",
+        "Current download speed in bytes per second.",
+        &[("", s.download_rate as f64)],
+    );
+    m(
+        "upload_rate_bytes",
+        "gauge",
+        "Current upload speed in bytes per second.",
+        &[("", s.upload_rate as f64)],
+    );
+    m(
+        "downloaded_bytes_total",
+        "counter",
+        "Bytes downloaded, all time.",
+        &[("", s.downloaded_total as f64)],
+    );
+    m(
+        "uploaded_bytes_total",
+        "counter",
+        "Bytes uploaded, all time.",
+        &[("", s.uploaded_total as f64)],
+    );
+    m(
+        "connections",
+        "gauge",
+        "Open peer connections.",
+        &[("", s.connections as f64)],
+    );
+    m(
+        "shared_files",
+        "gauge",
+        "Files shared.",
+        &[("", s.shared_files as f64)],
+    );
+    let labels: Vec<String> = by_status
+        .keys()
+        .map(|k| format!("{{status=\"{k}\"}}"))
+        .collect();
+    let samples: Vec<(&str, f64)> = labels
+        .iter()
+        .zip(by_status.values())
+        .map(|(l, n)| (l.as_str(), *n as f64))
+        .collect();
+    m("downloads", "gauge", "Downloads by status.", &samples);
+    m(
+        "uploads_active",
+        "gauge",
+        "Peers being uploaded to.",
+        &[("", up.active.len() as f64)],
+    );
+    m(
+        "uploads_waiting",
+        "gauge",
+        "Peers in the upload queue.",
+        &[("", up.waiting.len() as f64)],
+    );
+    m(
+        "server_connected",
+        "gauge",
+        "Connected to an eD2K server.",
+        &[("", b(s.server.is_some()))],
+    );
+    m(
+        "server_high_id",
+        "gauge",
+        "The server gave us a High ID (reachable).",
+        &[("", b(s.server.as_ref().is_some_and(|x| x.high_id)))],
+    );
+    m(
+        "server_users",
+        "gauge",
+        "Users on the connected server.",
+        &[("", s.server.as_ref().map_or(0.0, |x| f64::from(x.users)))],
+    );
+    m(
+        "kad_connected",
+        "gauge",
+        "Connected to Kad.",
+        &[("", b(s.kad.connected))],
+    );
+    m(
+        "kad_firewalled",
+        "gauge",
+        "Kad nodes cannot reach us directly.",
+        &[("", b(s.kad.firewalled))],
+    );
+    m(
+        "kad_contacts",
+        "gauge",
+        "Contacts in the Kad routing table.",
+        &[("", s.kad.contacts as f64)],
+    );
+    m(
+        "issues",
+        "gauge",
+        "Problems the status page reports.",
+        &[("", s.issues.len() as f64)],
+    );
+    ([(header::CONTENT_TYPE, "text/plain; version=0.0.4")], out).into_response()
 }
 
 async fn searches(State(a): State<App>) -> ApiResult {

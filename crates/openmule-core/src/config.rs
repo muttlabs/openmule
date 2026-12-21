@@ -29,6 +29,9 @@ pub struct Config {
     pub max_connections: usize,
     /// Prefer obfuscated connections when the peer supports them.
     pub obfuscation: bool,
+    /// Talk only to clients that obfuscate: refuse plain connections and skip
+    /// sources that cannot obfuscate (fewer sources, but nothing in the clear).
+    pub require_obfuscation: bool,
     /// Connect to a server automatically at start-up.
     pub auto_connect: bool,
     /// Join the Kad network.
@@ -54,6 +57,8 @@ pub struct Config {
     pub profiles: Vec<Profile>,
     /// Extra API tokens with limited rights, e.g. read-only for a dashboard.
     pub api_tokens: Vec<ApiToken>,
+    /// Searches repeated in the background; new results are announced.
+    pub saved_searches: Vec<SavedSearch>,
     /// Look for a new release once a day (reads GitHub's release list; nothing is installed).
     pub check_updates: bool,
     /// The first-run assistant was completed or skipped. Config files written
@@ -91,6 +96,54 @@ pub struct Category {
     pub name: String,
     #[serde(default)]
     pub incoming_dir: PathBuf,
+}
+
+/// A search openmule repeats every `every_hours` hours, announcing new results.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SavedSearch {
+    pub text: String,
+    #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
+    pub file_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_size: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_size: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extension: Option<String>,
+    #[serde(default)]
+    pub network: crate::Network,
+    #[serde(default = "six_hours")]
+    pub every_hours: u32,
+}
+
+fn six_hours() -> u32 {
+    6
+}
+
+impl SavedSearch {
+    /// Identifies the search regardless of how often it runs.
+    pub fn key(&self) -> String {
+        format!(
+            "{}|{}|{:?}|{:?}|{}|{:?}",
+            self.text.trim().to_lowercase(),
+            self.file_type.as_deref().unwrap_or(""),
+            self.min_size,
+            self.max_size,
+            self.extension.as_deref().unwrap_or(""),
+            self.network
+        )
+    }
+
+    pub fn query(&self) -> openmule_proto::msg::SearchQuery {
+        openmule_proto::msg::SearchQuery {
+            text: self.text.trim().to_owned(),
+            file_type: self.file_type.clone().filter(|s| !s.is_empty()),
+            min_size: self.min_size,
+            max_size: self.max_size,
+            extension: self.extension.clone().filter(|s| !s.is_empty()),
+            min_sources: None,
+        }
+    }
 }
 
 /// A connection profile: the limits it sets when chosen.
@@ -134,6 +187,7 @@ impl Default for Config {
             upload_slots: 4,
             max_connections: 200,
             obfuscation: true,
+            require_obfuscation: false,
             auto_connect: true,
             kad: true,
             upnp: true,
@@ -147,6 +201,7 @@ impl Default for Config {
             categories: Vec::new(),
             api_tokens: Vec::new(),
             profiles: Vec::new(),
+            saved_searches: Vec::new(),
             check_updates: true,
             setup_done: false,
         }
@@ -237,7 +292,17 @@ impl Config {
                     .or_insert_with(|| d.join(sub).to_string_lossy().into_owned().into());
             }
         }
-        table.try_into().map_err(|e: toml::de::Error| e.to_string())
+        let mut c: Config = table
+            .try_into()
+            .map_err(|e: toml::de::Error| e.to_string())?;
+        c.normalize();
+        Ok(c)
+    }
+
+    /// Settings implied by others.
+    pub fn normalize(&mut self) {
+        // Requiring obfuscation means using it.
+        self.obfuscation |= self.require_obfuscation;
     }
 
     pub fn to_toml(&self) -> String {

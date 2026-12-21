@@ -20,6 +20,7 @@ pub mod reask;
 pub mod server;
 pub mod server_udp;
 pub mod sui;
+pub mod trust;
 pub mod update;
 pub mod upload;
 pub mod util;
@@ -79,6 +80,12 @@ pub enum Event {
         results: usize,
         running: bool,
     },
+    /// A saved search found files it had not seen before.
+    SavedSearch {
+        id: u32,
+        text: String,
+        new: usize,
+    },
     DownloadAdded {
         #[serde(serialize_with = "ser_hash")]
         hash: Md4Hash,
@@ -132,6 +139,14 @@ pub struct SearchResult {
     pub codec: Option<String>,
     /// Already downloading or shared.
     pub known: bool,
+    /// Whether this looks like a fake, and why (see [`trust`]).
+    pub trust: trust::Verdict,
+    pub trust_reasons: Vec<trust::Reason>,
+    /// New since the last run of the saved search this search belongs to.
+    pub new: bool,
+    /// Other names the same file was published under.
+    #[serde(skip)]
+    pub names: Vec<String>,
 }
 
 impl SearchResult {
@@ -158,6 +173,10 @@ impl SearchResult {
             bitrate: e.tag_u64(ft::MEDIA_BITRATE),
             codec: e.tag_str(ft::MEDIA_CODEC).map(str::to_owned),
             known: false,
+            trust: trust::Verdict::Ok,
+            trust_reasons: Vec::new(),
+            new: false,
+            names: Vec::new(),
         })
     }
 }
@@ -171,6 +190,8 @@ pub struct Search {
     pub pending: u8,
     pub more: bool,
     pub started: Instant,
+    /// Results a saved search had not seen before.
+    pub new: std::collections::HashSet<Md4Hash>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -407,6 +428,35 @@ pub struct State {
     pub banned: HashMap<Ipv4Addr, Instant>,
     /// A newer release, if the last update check found one.
     pub update: Option<update::UpdateInfo>,
+    /// Saved searches by [`config::SavedSearch::key`]: their runs, and the results
+    /// each has seen (loaded on first use).
+    pub watch_runs: HashMap<String, WatchRun>,
+    pub watch_seen: Option<HashMap<String, std::collections::HashSet<Md4Hash>>>,
+    /// The configured `bind_address` (a VPN's, say) is gone: all traffic is stopped.
+    pub vpn_down: bool,
+}
+
+#[derive(Debug, Default)]
+pub struct WatchRun {
+    pub last_run: Option<Instant>,
+    /// The search of the run in progress.
+    pub running: Option<u32>,
+    /// The search the latest finished run left for people to look at.
+    pub shown: Option<u32>,
+    /// New results the latest run found.
+    pub new: usize,
+}
+
+/// A saved search and how its runs went.
+#[derive(Debug, Clone, Serialize)]
+pub struct SavedSearchView {
+    #[serde(flatten)]
+    pub search: config::SavedSearch,
+    /// Its latest results, if still open.
+    pub search_id: Option<u32>,
+    pub running: bool,
+    pub new: usize,
+    pub last_run_secs: Option<u64>,
 }
 
 impl State {
@@ -670,6 +720,9 @@ impl Engine {
                 banned: HashMap::new(),
                 update: None,
                 port_mapped: None,
+                watch_runs: HashMap::new(),
+                watch_seen: None,
+                vpn_down: false,
             }),
             events,
             server_tx,
@@ -707,6 +760,7 @@ impl Engine {
 
     /// Opens an outgoing TCP connection, through the configured proxy if any.
     pub async fn dial(&self, addr: SocketAddrV4) -> std::io::Result<tokio::net::TcpStream> {
+        self.traffic_allowed()?;
         let (via, bind) = {
             let c = self.cfg();
             (c.proxy.clone(), c.bind_ip())
@@ -714,8 +768,18 @@ impl Engine {
         proxy::connect(&via, bind, &addr.ip().to_string(), addr.port()).await
     }
 
+    fn traffic_allowed(&self) -> std::io::Result<()> {
+        if self.state().vpn_down {
+            return Err(std::io::Error::other(
+                "the configured network address is gone (VPN down?)",
+            ));
+        }
+        Ok(())
+    }
+
     /// Downloads `url`, through the configured proxy if any.
     pub async fn fetch(&self, url: &str) -> std::io::Result<Vec<u8>> {
+        self.traffic_allowed()?;
         let (via, bind) = {
             let c = self.cfg();
             (c.proxy.clone(), c.bind_ip())
@@ -796,6 +860,7 @@ impl Engine {
             server,
             version: VERSION,
             secure_ident: self.sui.is_some(),
+            crypt_required: self.cfg().require_obfuscation,
         }
     }
 
@@ -825,6 +890,13 @@ impl Engine {
                 } else {
                     "Press Connect, or check your Internet connection and firewall.".into()
                 },
+            });
+        }
+        if st.vpn_down {
+            issues.push(Issue {
+                code: "vpn_down",
+                message: "The network address openmule is bound to is gone (VPN down?), so all traffic is stopped.".into(),
+                fix: "Reconnect your VPN: openmule resumes by itself. Or clear the address under Settings → Network and ports.".into(),
             });
         }
         if cfg.kad && st.kad.connected && st.kad.firewalled {
@@ -991,6 +1063,7 @@ impl Engine {
                     pending: u8::from(server_ok) + u8::from(kad_ok) + u8::from(global_ok),
                     more: false,
                     started: Instant::now(),
+                    new: Default::default(),
                 },
             );
             (id, server_ok, kad_ok, global_ok)
@@ -1015,8 +1088,18 @@ impl Engine {
         let mut results = s.results.clone();
         for r in &mut results {
             r.known = st.downloads.contains_key(&r.hash) || st.shared.contains_key(&r.hash);
+            r.new = s.new.contains(&r.hash);
+            let notes = st.notes.get(&r.hash).map_or(&[][..], Vec::as_slice);
+            (r.trust, r.trust_reasons) =
+                trust::judge(&r.name, r.size, &r.file_type, &r.names, notes);
         }
-        results.sort_by_key(|r| std::cmp::Reverse(r.sources));
+        // Likely fakes last.
+        results.sort_by_key(|r| {
+            (
+                r.trust == trust::Verdict::Fake,
+                std::cmp::Reverse(r.sources),
+            )
+        });
         Some(SearchView {
             id,
             text: s.query.text.clone(),
@@ -1066,6 +1149,12 @@ impl Engine {
                     Some(x) => {
                         x.sources = x.sources.max(r.sources);
                         x.complete_sources = x.complete_sources.max(r.complete_sources);
+                        if !x.name.eq_ignore_ascii_case(&r.name)
+                            && !x.names.iter().any(|n| n.eq_ignore_ascii_case(&r.name))
+                            && x.names.len() < 16
+                        {
+                            x.names.push(r.name);
+                        }
                     }
                     None => s.results.push(r),
                 }
@@ -1081,6 +1170,169 @@ impl Engine {
             results: n,
             running: !done,
         });
+    }
+
+    // ------------------------------------------------------------ saved searches
+
+    pub fn saved_searches(&self) -> Vec<SavedSearchView> {
+        let saved = self.cfg().saved_searches.clone();
+        let st = self.state();
+        saved
+            .into_iter()
+            .map(|s| {
+                let run = st.watch_runs.get(&s.key());
+                SavedSearchView {
+                    search_id: run
+                        .and_then(|r| r.running.or(r.shown))
+                        .filter(|id| st.searches.contains_key(id)),
+                    running: run.is_some_and(|r| r.running.is_some()),
+                    new: run.map_or(0, |r| r.new),
+                    last_run_secs: run.and_then(|r| r.last_run).map(|t| t.elapsed().as_secs()),
+                    search: s,
+                }
+            })
+            .collect()
+    }
+
+    pub fn add_saved_search(&self, mut s: config::SavedSearch) -> Result<(), String> {
+        s.text = s.text.trim().to_owned();
+        if s.text.is_empty() {
+            return Err("type something to search for".into());
+        }
+        s.every_hours = s.every_hours.clamp(1, 24 * 7);
+        let mut c = self.cfg();
+        if c.saved_searches.iter().any(|x| x.key() == s.key()) {
+            return Err("this search is already saved".into());
+        }
+        if c.saved_searches.len() >= 50 {
+            return Err("at most 50 saved searches".into());
+        }
+        c.saved_searches.push(s);
+        c.save().map_err(|e| e.to_string())
+    }
+
+    pub fn remove_saved_search(&self, index: usize) -> Result<(), String> {
+        let key = {
+            let mut c = self.cfg();
+            if index >= c.saved_searches.len() {
+                return Err("no such saved search".into());
+            }
+            let key = c.saved_searches.remove(index).key();
+            c.save().map_err(|e| e.to_string())?;
+            key
+        };
+        let mut st = self.state();
+        st.watch_runs.remove(&key);
+        if let Some(seen) = st.watch_seen.as_mut()
+            && seen.remove(&key).is_some()
+        {
+            drop(st);
+            self.save_watch_seen();
+        }
+        Ok(())
+    }
+
+    fn watch_seen_path(&self) -> PathBuf {
+        self.cfg().data_dir.join("saved_searches.json")
+    }
+
+    fn save_watch_seen(&self) {
+        let path = self.watch_seen_path();
+        let data: HashMap<String, Vec<String>> = self
+            .state()
+            .watch_seen
+            .iter()
+            .flatten()
+            .map(|(k, v)| (k.clone(), v.iter().map(ToString::to_string).collect()))
+            .collect();
+        if let Ok(json) = serde_json::to_vec(&data) {
+            let _ = util::write_atomic(&path, &json);
+        }
+    }
+
+    /// Starts saved searches that are due and announces what finished runs found.
+    fn run_saved_searches(&self) {
+        const MAX_RUN: Duration = Duration::from_secs(180);
+        let saved = self.cfg().saved_searches.clone();
+        if saved.is_empty() {
+            return;
+        }
+        if self.state().watch_seen.is_none() {
+            let seen: HashMap<String, Vec<String>> = std::fs::read(self.watch_seen_path())
+                .ok()
+                .and_then(|d| serde_json::from_slice(&d).ok())
+                .unwrap_or_default();
+            let seen = seen
+                .into_iter()
+                .map(|(k, v)| (k, v.iter().filter_map(|h| h.parse().ok()).collect()))
+                .collect();
+            self.state().watch_seen = Some(seen);
+        }
+        let now = Instant::now();
+        let mut announce = Vec::new();
+        let mut to_start = Vec::new();
+        {
+            let mut st = self.state();
+            let st = &mut *st;
+            for s in &saved {
+                let key = s.key();
+                let run = st.watch_runs.entry(key.clone()).or_default();
+                if let Some(id) = run.running {
+                    let Some(search) = st.searches.get_mut(&id) else {
+                        run.running = None; // closed by the user
+                        continue;
+                    };
+                    if search.running && now.duration_since(search.started) < MAX_RUN {
+                        continue;
+                    }
+                    search.running = false;
+                    run.running = None;
+                    let seen_all = st.watch_seen.get_or_insert_default();
+                    // The first run only learns what exists already.
+                    let first = !seen_all.contains_key(&key);
+                    let seen = seen_all.entry(key).or_default();
+                    let new: std::collections::HashSet<Md4Hash> = search
+                        .results
+                        .iter()
+                        .map(|r| r.hash)
+                        .filter(|h| !seen.contains(h))
+                        .collect();
+                    // shortcut: the seen set grows without bound for searches with
+                    // endless results; prune by age if it ever matters.
+                    seen.extend(new.iter().copied());
+                    run.new = if first { 0 } else { new.len() };
+                    if !first {
+                        search.new = new;
+                    }
+                    if let Some(old) = run.shown.replace(id).filter(|old| *old != id) {
+                        st.searches.remove(&old);
+                    }
+                    announce.push((id, s.text.clone(), run.new));
+                } else if run.last_run.is_none_or(|t| {
+                    now.duration_since(t) >= Duration::from_secs(u64::from(s.every_hours) * 3600)
+                }) {
+                    to_start.push((s.key(), s.query(), s.network));
+                }
+            }
+        }
+        if !announce.is_empty() {
+            self.save_watch_seen();
+        }
+        for (id, text, new) in announce {
+            if new > 0 {
+                self.log("info", format!("Saved search “{text}”: {new} new results"));
+                self.emit(Event::SavedSearch { id, text, new });
+            }
+        }
+        for (key, query, network) in to_start {
+            // Not connected yet: try again on the next round.
+            if let Ok(id) = self.start_search(query, network)
+                && let Some(run) = self.state().watch_runs.get_mut(&key)
+            {
+                run.running = Some(id);
+                run.last_run = Some(now);
+            }
+        }
     }
 
     // ------------------------------------------------------------ downloads
@@ -1711,6 +1963,7 @@ impl Engine {
 
     /// Applies new settings; most take effect immediately, ports after a restart.
     pub fn update_config(&self, mut new: Config) -> std::io::Result<bool> {
+        new.normalize();
         if !new.bind_address.trim().is_empty() && new.bind_ip().is_none() {
             return Err(std::io::Error::other(
                 "bind address must be an IPv4 address",
@@ -1807,6 +2060,9 @@ impl Engine {
                 _ = shutdown.changed() => return,
             }
             n += 1;
+            if n.is_multiple_of(3) {
+                self.watch_bind_address();
+            }
             self.update_rates();
             self.connect_sources();
             self.grant_slots();
@@ -1816,6 +2072,41 @@ impl Engine {
             if n.is_multiple_of(60) {
                 self.ask_sources();
             }
+            // Give the networks a minute and a half to connect first.
+            if n >= 90 && n.is_multiple_of(30) {
+                self.run_saved_searches();
+            }
+        }
+    }
+
+    /// The kill switch: when the configured `bind_address` (a VPN's, say) disappears, stop
+    /// all eD2K and Kad traffic until it is back, so nothing leaks through another route.
+    fn watch_bind_address(&self) {
+        let Some(ip) = self.cfg().bind_ip() else {
+            self.state().vpn_down = false;
+            return;
+        };
+        // Binding only works to an address this machine has right now.
+        let present = std::net::UdpSocket::bind((ip, 0)).is_ok();
+        let was_down = std::mem::replace(&mut self.state().vpn_down, !present);
+        if was_down == !present {
+            return;
+        }
+        if present {
+            self.log(
+                "info",
+                format!("Network address {ip} is back: traffic resumes"),
+            );
+            if self.cfg().auto_connect {
+                self.connect_server(None);
+            }
+        } else {
+            self.log(
+                "error",
+                format!("Network address {ip} is gone (did the VPN drop?): all traffic is stopped until it is back"),
+            );
+            self.disconnect_server();
+            self.state().sessions.clear();
         }
     }
 
@@ -1884,7 +2175,13 @@ impl Engine {
 
     fn connect_sources(&self) {
         let max = self.cfg().max_connections;
-        let obfuscation = self.cfg().obfuscation;
+        let (obfuscation, required) = {
+            let c = self.cfg();
+            (
+                c.obfuscation || c.require_obfuscation,
+                c.require_obfuscation,
+            )
+        };
         let mut st = self.state();
         let now = Instant::now();
         let our_id = st.our_id();
@@ -1931,6 +2228,10 @@ impl Engine {
             for s in d.sources.values_mut() {
                 if budget == 0 {
                     break;
+                }
+                // Sources that cannot obfuscate stay unused when it is required.
+                if required && !(s.obfuscation && s.user_hash.is_some()) {
+                    continue;
                 }
                 // Queued with a UDP-capable source: ask again over UDP, not TCP.
                 if s.state == SourceState::Queued
@@ -2297,6 +2598,10 @@ mod tests {
             bitrate: None,
             codec: None,
             known: false,
+            trust: trust::Verdict::Ok,
+            trust_reasons: Vec::new(),
+            new: false,
+            names: Vec::new(),
         }
     }
 
@@ -2327,5 +2632,100 @@ mod tests {
         let v = version_string();
         assert_eq!(v.split('.').count(), 3, "{v}");
         assert!(v.split('.').all(|p| p.parse::<u32>().is_ok()), "{v}");
+    }
+
+    #[tokio::test]
+    async fn saved_searches_announce_only_new_results() {
+        let root = std::env::temp_dir().join(format!("openmule-saved-{}", util::random_u32()));
+        let saved = config::SavedSearch {
+            text: "abc".into(),
+            file_type: None,
+            min_size: None,
+            max_size: None,
+            extension: None,
+            network: Network::All,
+            every_hours: 1,
+        };
+        let c = Config {
+            tcp_port: 0,
+            udp_port: 0,
+            data_dir: root.join("config"),
+            temp_dir: root.join("temp"),
+            incoming_dir: root.join("incoming"),
+            auto_connect: false,
+            kad: false,
+            upnp: false,
+            saved_searches: vec![saved.clone()],
+            ..Config::default()
+        };
+        let e = Engine::start(c).await.unwrap();
+        let hit = |n: u8| SearchResult {
+            hash: Md4Hash([n; 16]),
+            ..result(1000, "Doc")
+        };
+        // Pretends a run of the saved search finished with `results`.
+        let finish = |id: u32, results: Vec<SearchResult>| {
+            let mut st = e.state();
+            st.searches.insert(
+                id,
+                Search {
+                    query: saved.query(),
+                    network: Network::All,
+                    results,
+                    running: false,
+                    pending: 0,
+                    more: false,
+                    started: Instant::now(),
+                    new: Default::default(),
+                },
+            );
+            st.watch_runs.entry(saved.key()).or_default().running = Some(id);
+            drop(st);
+            e.run_saved_searches();
+        };
+        let mut events = e.subscribe();
+        finish(100, vec![hit(1)]);
+        let v = e.saved_searches();
+        assert_eq!(
+            (v[0].new, v[0].search_id),
+            (0, Some(100)),
+            "the first run is the baseline"
+        );
+        finish(101, vec![hit(1), hit(2)]);
+        let v = e.saved_searches();
+        assert_eq!((v[0].new, v[0].search_id), (1, Some(101)));
+        assert!(
+            e.search(100).is_none(),
+            "the previous run's search is closed"
+        );
+        let r = e.search(101).unwrap().results;
+        assert_eq!(
+            r.iter()
+                .filter(|r| r.new)
+                .map(|r| r.hash)
+                .collect::<Vec<_>>(),
+            [Md4Hash([2; 16])]
+        );
+        let mut announced = false;
+        while let Ok(ev) = events.try_recv() {
+            announced |= matches!(
+                ev,
+                Event::SavedSearch {
+                    id: 101,
+                    new: 1,
+                    ..
+                }
+            );
+        }
+        assert!(announced);
+        // What was seen survives a restart.
+        assert!(
+            std::fs::read_to_string(root.join("config/saved_searches.json"))
+                .unwrap()
+                .contains(&Md4Hash([2; 16]).to_string())
+        );
+        e.remove_saved_search(0).unwrap();
+        assert!(e.saved_searches().is_empty());
+        let _ = std::fs::remove_dir_all(root);
     }
 }
