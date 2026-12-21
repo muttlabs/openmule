@@ -16,6 +16,7 @@ pub mod migrate;
 pub mod nat;
 pub mod pcp;
 pub mod peer;
+pub mod persist;
 pub mod priority;
 pub mod proxy;
 pub mod reask;
@@ -751,6 +752,12 @@ impl Engine {
                 }
             }
         }
+        let mut uploads = UploadQueue::default();
+        persist::load_queue(&cfg.data_dir, &mut uploads);
+        let restored = persist::load_sources(&cfg.data_dir, &mut downloads);
+        if restored > 0 {
+            tracing::info!("restored {restored} saved sources");
+        }
 
         let (events, _) = broadcast::channel(1024);
         let (server_tx, server_rx) = mpsc::unbounded_channel();
@@ -781,7 +788,7 @@ impl Engine {
                 downloads,
                 searches: HashMap::new(),
                 next_search: 1,
-                uploads: UploadQueue::default(),
+                uploads,
                 credits,
                 my_notes,
                 notes: HashMap::new(),
@@ -2213,6 +2220,7 @@ impl Engine {
     // ------------------------------------------------------------ lifecycle
 
     pub fn save_all(&self) {
+        let dir = self.cfg().data_dir.clone();
         let mut st = self.state();
         for d in st.downloads.values_mut() {
             if d.dirty
@@ -2222,6 +2230,8 @@ impl Engine {
             }
         }
         let credits: Vec<Credit> = st.credits.values().cloned().collect();
+        persist::save_sources(&dir, &st.downloads);
+        persist::save_queue(&dir, &st.uploads);
         drop(st);
         if let Ok(data) = openmule_storage::credits::serialize(&credits) {
             let _ = util::write_atomic(&self.cfg().data_dir.join("clients.met"), &data);
