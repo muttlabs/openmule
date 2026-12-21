@@ -234,3 +234,43 @@ async fn persistent_corruption_bans_the_source() {
     bob.shutdown().await;
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn upload_survives_a_file_changed_on_disk() {
+    let root: PathBuf =
+        std::env::temp_dir().join(format!("openmule-changed-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let (ca, mut cb) = (config(&root, "alice"), config(&root, "bob"));
+    cb.max_download_kbps = 512;
+    std::fs::create_dir_all(&ca.shared_dirs[0]).unwrap();
+    let path = ca.shared_dirs[0].join("sample.bin");
+    std::fs::write(&path, pseudo_random(2 * PARTSIZE as usize)).unwrap();
+
+    let alice = Engine::start(ca).await.unwrap();
+    let bob = Engine::start(cb).await.unwrap();
+    wait_for("alice to hash", 60, || alice.library().len() == 1).await;
+    let link = alice.library()[0].link.clone();
+    let file = alice.library()[0].file.hash;
+    bob.add_link(&format!("{link}|sources,127.0.0.1:{}|/", alice.tcp_port))
+        .await
+        .unwrap();
+    wait_for("bob to receive data", 60, || {
+        bob.downloads().first().is_some_and(|d| d.completed > 0)
+    })
+    .await;
+    // The file shrinks under the upload: reads past its new end fail.
+    std::fs::write(&path, b"rewritten").unwrap();
+    let logged = |e: &Engine, text: &str| e.logs().iter().any(|l| format!("{l:?}").contains(text));
+    wait_for("the read error", 30, || logged(&alice, "Cannot upload")).await;
+    // Bob drops Alice as a source of that file instead of waiting on a dead session.
+    wait_for("bob to drop the source", 10, || {
+        bob.state().downloads.get(&file).is_some_and(|d| d.sources.is_empty())
+    })
+    .await;
+    // Alice shares the file again under its new content.
+    wait_for("alice to rehash", 60, || {
+        alice.library().iter().any(|f| f.file.size == 9)
+    })
+    .await;
+    assert!(alice.library().iter().all(|f| f.file.hash != file));
+}

@@ -6,7 +6,7 @@ use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::net::{IpAddr, SocketAddr, SocketAddrV4};
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::sui;
@@ -1599,13 +1599,10 @@ impl Session {
             self.up_pending.clear();
             return Ok(());
         };
-        if self.up_handle.as_ref().is_none_or(|(p, _)| *p != info.path) {
-            self.up_handle = Some((info.path.clone(), File::open(&info.path)?));
-        }
-        let (_, file) = self.up_handle.as_mut().expect("opened above");
         let mut data = vec![0; len];
-        file.seek(SeekFrom::Start(start))?;
-        file.read_exact(&mut data)?;
+        if let Err(err) = self.read_block(&info.path, start, &mut data) {
+            return self.upload_failed(wr, hash, &info.path, info.parts.is_none(), err).await;
+        }
         wr.send(&SendingPart { hash, start, data }.packet()).await?;
         let n = len as u64;
         let over = {
@@ -1626,6 +1623,48 @@ impl Session {
                 .await?;
         }
         Ok(())
+    }
+
+    fn read_block(&mut self, path: &Path, start: u64, data: &mut [u8]) -> io::Result<()> {
+        if self.up_handle.as_ref().is_none_or(|(p, _)| p != path) {
+            self.up_handle = Some((path.to_path_buf(), File::open(path)?));
+        }
+        let (_, file) = self.up_handle.as_mut().expect("opened above");
+        file.seek(SeekFrom::Start(start))?;
+        file.read_exact(data)
+    }
+
+    /// The file can't be read (changed, moved or gone): end its upload but keep the
+    /// session, tell the peer we no longer have it, and share it again once rehashed.
+    async fn upload_failed(
+        &mut self,
+        wr: &mut ConnWriter,
+        hash: Md4Hash,
+        path: &Path,
+        shared: bool,
+        err: io::Error,
+    ) -> io::Result<()> {
+        self.e.log("warn", format!("Cannot upload {}: {err}", path.display()));
+        self.up_handle = None;
+        self.up_pending.clear();
+        self.up_seen.clear();
+        self.up_file = None;
+        let unshared = {
+            let mut st = self.e.state();
+            st.uploads.release(self.sid);
+            shared && st.shared.remove(&hash).is_some()
+        };
+        if unshared {
+            // shortcut: a fixed 10 s for a rewrite in progress to finish; a file still being
+            // written then is hashed half-done and fixed only by the next rescan.
+            let e = self.e.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(10)).await;
+                e.rescan().await;
+            });
+        }
+        wr.send(&msg::hash_packet(proto::EDONKEY, op::FILEREQANSNOFIL, &hash, &[]))
+            .await
     }
 
     fn cleanup(&mut self) {
