@@ -60,6 +60,7 @@ const CAPS_LEN: usize = 54;
 const VOUCHED: Duration = Duration::from_secs(30);
 const ADMITTED: Duration = Duration::from_secs(180);
 const MAX_CONNECTIONS: usize = 256;
+const HOLD: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
 struct Table {
@@ -89,12 +90,18 @@ struct Table {
     sweep_log: VecDeque<Instant>,
     /// Failure frames sent, by address (one every 3 s).
     failed_sent: HashMap<IpAddr, Instant>,
+    /// Ports earlier Kad records of a source named at its address: first sweep steps.
+    known: HashMap<IpAddr, Vec<u16>>,
+    /// The last dial datagram to a schedule's endpoint: no punch to another port of that
+    /// address for 1 s, so the port it went to stays the open one for the answer.
+    holds: HashMap<IpAddr, (SocketAddr, Instant)>,
 }
 
 /// A rendezvous waiting for the peer: its IP, and for a Kad buddy rendezvous the buddy we
 /// asked, the buddy ID and the file, which a hint or a failure frame from it must name.
 struct Waiting {
-    ip: IpAddr,
+    /// The target's address, and those of its former endpoints.
+    ips: Vec<IpAddr>,
     buddy: Option<(SocketAddrV4, [u8; 16], Md4Hash)>,
     tx: mpsc::UnboundedSender<Heard>,
 }
@@ -111,6 +118,26 @@ impl Table {
         self.heard
             .retain(|_, at| now.duration_since(*at) < Duration::from_secs(60));
         self.heard.insert(ip, now);
+    }
+
+    /// A dial datagram goes to `to`: hold the schedules at its address on that port.
+    fn hold(&mut self, to: SocketAddr) {
+        let named = self.schedules.contains_key(&to)
+            || self
+                .known
+                .get(&to.ip())
+                .is_some_and(|p| p.contains(&to.port()));
+        if named {
+            self.holds.retain(|_, (_, at)| at.elapsed() < HOLD);
+            self.holds.insert(to.ip(), (to, Instant::now()));
+        }
+    }
+
+    /// A punch to `a` would close the port a dial holds open.
+    fn held_elsewhere(&self, a: SocketAddr) -> bool {
+        self.holds
+            .get(&a.ip())
+            .is_some_and(|(p, at)| *p != a && at.elapsed() < HOLD)
     }
 
     /// Spends the sweep budget for `ip`, if it has any left.
@@ -360,10 +387,11 @@ impl Natt {
             let mut frame = Vec::with_capacity(p.len() + 2);
             frame.extend_from_slice(&[PROTO, UTP]);
             frame.extend_from_slice(&p);
-            let bytes = table
-                .lock()
-                .expect("natt table")
-                .wrap(frame, to.into(), None);
+            let bytes = {
+                let mut t = table.lock().expect("natt table");
+                t.hold(to.into());
+                t.wrap(frame, to.into(), None)
+            };
             // A full socket buffer drops the packet; uTP sends it again.
             let _ = sock.try_send_to(&bytes, to.into());
         })
@@ -403,7 +431,11 @@ impl Natt {
         frame.extend_from_slice(&caps.encode());
         let send = async {
             for _ in 0..3 {
-                let bytes = self.table().wrap(frame.clone(), to, Some(&peer));
+                let bytes = {
+                    let mut t = self.table();
+                    t.hold(to);
+                    t.wrap(frame.clone(), to, Some(&peer))
+                };
                 let _ = sock.send_to(&bytes, to).await;
                 tokio::time::sleep(Duration::from_millis(500)).await;
             }
@@ -436,7 +468,7 @@ impl Natt {
         }
         let mut t = self.table();
         t.heard(from.ip());
-        for w in t.waiting.values().filter(|w| w.ip == from.ip()) {
+        for w in t.waiting.values().filter(|w| w.ips.contains(&from.ip())) {
             let _ = w.tx.send(Heard::Punch(from));
         }
     }
@@ -468,7 +500,7 @@ impl Natt {
         let t = self.table();
         for (peer, w) in &t.waiting {
             let by_buddy = w.buddy.is_some_and(|(b, bid, _)| b == from && bid == id);
-            let by_peer = w.ip == IpAddr::V4(*from.ip()) && peer.0 == id;
+            let by_peer = w.ips.contains(&IpAddr::V4(*from.ip())) && peer.0 == id;
             if by_buddy || by_peer {
                 tracing::debug!("NAT-T: {from} says the rendezvous with {peer} fails");
                 let _ = w.tx.send(Heard::Failed);
@@ -557,8 +589,13 @@ impl Natt {
                 t.schedules.get(&to) != Some(&generation)
                     || t.heard.get(&to.ip()).is_some_and(|at| *at > started)
             };
+            // False when a dial holds another port of the address open.
             let send = |a: SocketAddr| {
+                if table.lock().expect("natt table").held_elsewhere(a) {
+                    return false;
+                }
                 let _ = sock.try_send_to(&bytes, a);
+                true
             };
             let mut ended = false;
             for _ in 0..5 {
@@ -569,20 +606,31 @@ impl Natt {
                 send(to);
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
+            // Ports earlier records named come first and cost no sweep budget.
+            let mut steps: Vec<u16> = match (ended, to) {
+                (false, SocketAddr::V4(_)) => {
+                    let t = table.lock().expect("natt table");
+                    t.known.get(&to.ip()).cloned().unwrap_or_default()
+                }
+                _ => Vec::new(),
+            };
             let swept = !ended && sweep && table.lock().expect("natt table").take_sweep(to.ip());
             if swept {
                 tracing::debug!("NAT-T: sweeping the ports around {to}");
-                for port in swept_ports(to.port()) {
-                    if stop() {
-                        break;
-                    }
-                    if skip_own && port == own.port() {
-                        continue;
-                    }
-                    send(to);
-                    send(SocketAddr::new(to.ip(), port));
-                    tokio::time::sleep(Duration::from_millis(175)).await;
+                steps.extend(swept_ports(to.port()));
+            }
+            let mut seen = std::collections::HashSet::from([to.port()]);
+            steps.retain(|p| seen.insert(*p) && !(skip_own && *p == own.port()));
+            let mut i = 0;
+            // A dial that keeps holding the address ends the schedule after 30 s.
+            while i < steps.len() && !stop() && started.elapsed() < Duration::from_secs(30) {
+                send(to);
+                if send(SocketAddr::new(to.ip(), steps[i])) {
+                    i += 1;
                 }
+                tokio::time::sleep(Duration::from_millis(175)).await;
+            }
+            if !steps.is_empty() {
                 send(to);
             }
             let mut t = table.lock().expect("natt table");
@@ -590,6 +638,17 @@ impl Natt {
                 t.schedules.remove(&to);
             }
         });
+    }
+
+    /// One punch to `to`, holding its address on that port as a dial datagram does.
+    fn nudge(&self, to: SocketAddrV4, peer: Md4Hash, crypt: bool) {
+        let plain = Packet::new(proto::EMULE, emule_udp::HOLEPUNCH, Vec::new()).encode_udp();
+        let bytes = {
+            let mut t = self.table();
+            t.hold(to.into());
+            t.wrap(plain, to.into(), crypt.then_some(&peer))
+        };
+        let _ = self.sock.try_send_to(&bytes, to.into());
     }
 
     /// Takes a hole-punch info unless it repeats one from the last 10 s, or it is one
@@ -918,9 +977,9 @@ pub(crate) struct Ask {
 /// hint and the record say it is, after 3 s).
 pub(crate) fn kad_rendezvous(
     e: &Engine,
-    buddy: SocketAddrV4,
-    buddy_id: [u8; 16],
+    (buddy, buddy_id): (SocketAddrV4, [u8; 16]),
     target: SocketAddrV4,
+    former: &[SocketAddrV4],
     peer: Md4Hash,
     file: Md4Hash,
     crypt: bool,
@@ -935,13 +994,27 @@ pub(crate) fn kad_rendezvous(
         every: Duration::from_secs(5),
         buddy: Some((buddy, buddy_id, file)),
     };
-    meet(e, target, peer, crypt, Some(ask), Duration::from_secs(3));
+    meet(
+        e,
+        target,
+        former,
+        peer,
+        crypt,
+        Some(ask),
+        Duration::from_secs(3),
+    );
 }
 
 /// Asks a firewalled type 6 source at its Kad endpoint `target` for a NAT-T callback
 /// (`OP_DIRECTCALLBACKREQ` with our transports), punches it, and dials where its punch
 /// came from, or `target` after 1 s.
-pub(crate) fn direct_rendezvous(e: &Engine, target: SocketAddrV4, peer: Md4Hash, crypt: bool) {
+pub(crate) fn direct_rendezvous(
+    e: &Engine,
+    target: SocketAddrV4,
+    former: &[SocketAddrV4],
+    peer: Md4Hash,
+    crypt: bool,
+) {
     let p = crate::reask::direct_callback(e, true);
     let bytes = crate::reask::wrap(e, &p, crypt.then_some(&peer), (*target.ip()).into());
     tracing::debug!("NAT-T: asking {target} for a direct NAT-T callback");
@@ -952,7 +1025,15 @@ pub(crate) fn direct_rendezvous(e: &Engine, target: SocketAddrV4, peer: Md4Hash,
         every: Duration::from_secs(2),
         buddy: None,
     };
-    meet(e, target, peer, crypt, Some(ask), Duration::from_secs(1));
+    meet(
+        e,
+        target,
+        former,
+        peer,
+        crypt,
+        Some(ask),
+        Duration::from_secs(1),
+    );
 }
 
 /// Our Kad buddy forwards a rendezvous (`OP_REASKCALLBACKTCP`): `<requester ip 4><udp
@@ -979,6 +1060,8 @@ pub fn on_forwarded(e: &Engine, p: &[u8]) -> bool {
     let crypt = options & 1 != 0;
     if n.admit_info(&hash, false) {
         rendezvous(e, to, hash, crypt, false);
+        // Our buddy relayed a rendezvous we act on: tell it our NAT's port again.
+        let _ = e.kad_tx.send(crate::kad::Cmd::BuddyRefresh);
         if let Some(v6) = body.get(57..).and_then(ext_udp6) {
             hand_off(e, v6, hash, crypt);
         }
@@ -1045,7 +1128,7 @@ pub(crate) fn callback_dial(e: &Engine, to: SocketAddrV4, peer: Option<Md4Hash>,
         });
         return;
     };
-    meet(e, to, peer, crypt, None, Duration::from_millis(300));
+    meet(e, to, &[], peer, crypt, None, Duration::from_millis(300));
 }
 
 /// Meets the peer at `to`: expect it, punch, and dial it when we asked for the punch.
@@ -1057,7 +1140,7 @@ pub(crate) fn rendezvous(e: &Engine, to: SocketAddrV4, peer: Md4Hash, crypt: boo
     );
     if asked {
         // Let our punches open our NAT before the first Initial leaves.
-        meet(e, to, peer, crypt, None, Duration::from_millis(300));
+        meet(e, to, &[], peer, crypt, None, Duration::from_millis(300));
     } else {
         n.expect(*to.ip(), peer);
         n.punch(to, peer, crypt, true);
@@ -1066,11 +1149,13 @@ pub(crate) fn rendezvous(e: &Engine, to: SocketAddrV4, peer: Md4Hash, crypt: boo
 
 /// The dialling side of a rendezvous: expects and punches `target`, sends the request in
 /// `ask`, and dials the peer's first punch at once, wherever it comes from. Without one
-/// after `wait`, it dials the hinted endpoint, then `target`, 5 s apart. It ends on a
-/// session with the peer, a failure frame, a punch, or after 45 s.
+/// after `wait`, it dials the hinted endpoint, then `target`, then the endpoints earlier
+/// records named (`former`), 5 s apart. It ends on a session with the peer, a failure
+/// frame, a punch, or after 45 s.
 fn meet(
     e: &Engine,
     target: SocketAddrV4,
+    former: &[SocketAddrV4],
     peer: Md4Hash,
     crypt: bool,
     ask: Option<Ask>,
@@ -1078,16 +1163,37 @@ fn meet(
 ) {
     let Some(n) = e.natt.get() else { return };
     let (tx, mut rx) = mpsc::unbounded_channel();
+    let former: Vec<SocketAddrV4> = former.iter().filter(|f| **f != target).copied().collect();
+    let mut ips = vec![IpAddr::V4(*target.ip())];
+    for f in &former {
+        n.expect(*f.ip(), peer);
+        ips.push((*f.ip()).into());
+    }
     n.expect(*target.ip(), peer);
-    n.table().waiting.insert(
-        peer,
-        Waiting {
-            ip: (*target.ip()).into(),
-            buddy: ask.as_ref().and_then(|a| a.buddy),
-            tx: tx.clone(),
-        },
-    );
+    let known: Vec<u16> = former
+        .iter()
+        .filter(|f| f.ip() == target.ip())
+        .map(|f| f.port())
+        .collect();
+    {
+        let mut t = n.table();
+        t.waiting.insert(
+            peer,
+            Waiting {
+                ips,
+                buddy: ask.as_ref().and_then(|a| a.buddy),
+                tx: tx.clone(),
+            },
+        );
+        if !known.is_empty() {
+            t.known.insert((*target.ip()).into(), known);
+        }
+    }
     n.punch(target, peer, crypt, true);
+    // Former endpoints at another address get schedules of their own.
+    for f in former.iter().filter(|f| f.ip() != target.ip()) {
+        n.punch(*f, peer, crypt, false);
+    }
     let e = e.clone();
     tokio::spawn(async move {
         use tokio::time::{Instant as At, sleep_until};
@@ -1103,7 +1209,10 @@ fn meet(
             sent = 1;
         }
         let mut next_ask = start + ask.as_ref().map_or(Duration::ZERO, |a| a.every);
-        let mut fallback = vec![SocketAddr::V4(target)];
+        let mut fallback: Vec<SocketAddr> = std::iter::once(target)
+            .chain(former.iter().copied())
+            .map(SocketAddr::V4)
+            .collect();
         let mut dialled: Vec<SocketAddr> = Vec::new();
         let mut next_dial = start + wait;
         let mut fell_back = false;
@@ -1141,6 +1250,11 @@ fn meet(
                 _ = sleep_until(next_ask), if asking.is_some() => {
                     if let Some(a) = asking {
                         send(a);
+                        // The peer punches again when the buddy forwards this: keep
+                        // the record's port open for it.
+                        if let Some(n) = e.natt.get() {
+                            n.nudge(target, peer, crypt);
+                        }
                     }
                     sent += 1;
                     next_ask += ask.as_ref().map_or(Duration::ZERO, |a| a.every);
@@ -1164,6 +1278,7 @@ fn meet(
             let mut t = n.table();
             if t.waiting.get(&peer).is_some_and(|w| w.tx.same_channel(&tx)) {
                 t.waiting.remove(&peer);
+                t.known.remove(&IpAddr::V4(*target.ip()));
             }
         }
     });
@@ -1439,7 +1554,11 @@ impl quinn::AsyncUdpSocket for Socket {
         let mut frame = Vec::with_capacity(t.contents.len() + 2);
         frame.extend_from_slice(&[PROTO, QUIC]);
         frame.extend_from_slice(t.contents);
-        let bytes = self.table.lock().expect("natt table").wrap(frame, to, None);
+        let bytes = {
+            let mut t = self.table.lock().expect("natt table");
+            t.hold(to);
+            t.wrap(frame, to, None)
+        };
         // Only "try again" reaches quinn, which ends the connection on any other error:
         // Windows reports an earlier port-unreachable (a swept port) on the next send.
         match sock.try_send_to(&bytes, to) {
@@ -1757,6 +1876,33 @@ mod tests {
         assert!(n.table().schedules.is_empty());
         // One sweep per address in five minutes.
         assert!(!n.table().take_sweep(lo.into()));
+    }
+
+    #[tokio::test]
+    async fn former_ports_go_first_and_a_dial_holds_the_sweep() {
+        let _serial = SERIAL.lock().await;
+        let lo = Ipv4Addr::LOCALHOST;
+        let s = Arc::new(UdpSocket::bind((lo, 0)).await.unwrap());
+        let n = Natt::new(s, None, Md4Hash::digest(b"a"), false).unwrap();
+        // A port far from the named one, which only an earlier record knew.
+        let old = UdpSocket::bind((lo, 0)).await.unwrap();
+        let old_port = old.local_addr().unwrap().port();
+        let named = SocketAddrV4::new(lo, if old_port > 30000 { 2000 } else { 60000 });
+        n.table().known.insert(lo.into(), vec![old_port]);
+        // No sweep budget asked: the known port is no scan.
+        n.punch(named, Md4Hash::digest(b"b"), false, false);
+        let mut buf = [0u8; 64];
+        let got = timeout(Duration::from_secs(2), old.recv_from(&mut buf)).await;
+        assert!(got.is_ok(), "the former port was punched");
+        // A dial datagram to the schedule's endpoint holds its address there for 1 s.
+        let mut t = n.table();
+        t.schedules.insert(named.into(), 0);
+        t.hold(named.into());
+        assert!(!t.held_elsewhere(named.into()));
+        assert!(t.held_elsewhere(SocketAddr::new(lo.into(), old_port)));
+        // A port no schedule names holds nothing.
+        t.hold(SocketAddr::new(lo.into(), 3));
+        assert!(t.held_elsewhere(SocketAddr::new(lo.into(), old_port)));
     }
 
     #[test]

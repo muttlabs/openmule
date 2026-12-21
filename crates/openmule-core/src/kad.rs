@@ -65,6 +65,8 @@ pub enum Cmd {
         udp: SocketAddrV4,
         ok: bool,
     },
+    /// Repeat our `FINDBUDDY_REQ` to our buddy: it learns the port our NAT uses now.
+    BuddyRefresh,
     /// Our buddy link is up / went down.
     BuddyUp,
     BuddyDown,
@@ -180,6 +182,10 @@ struct Node {
     fw_serving: usize,
     buddy: OwnBuddy,
     next_buddy_search: Instant,
+    /// Our buddy as a contact keyed with the key its `FINDBUDDY_RES` carried, and when
+    /// we last sent it a `FINDBUDDY_REQ`: refreshes go to it, 45 s apart at least.
+    buddy_contact: Option<Contact>,
+    last_find_buddy: Option<Instant>,
 }
 
 pub(crate) fn load_identity(dir: &std::path::Path) -> (KadId, u32) {
@@ -247,6 +253,8 @@ pub async fn run(
         buddy: OwnBuddy::None,
         // Give the firewall check time to settle first, as eMule does.
         next_buddy_search: Instant::now() + Duration::from_secs(5 * 60),
+        buddy_contact: None,
+        last_find_buddy: None,
     };
     let nodes = std::fs::read(dir.join("nodes.dat")).ok();
     let nodes = match nodes {
@@ -362,6 +370,47 @@ impl Node {
             );
         }
         let _ = self.sock.send_to(&bytes, to).await;
+    }
+
+    /// A `FINDBUDDY_REQ` from the node we serve, by hash and IP: take its new port, and
+    /// tell a requester we hinted in the last 3 s where it moved. True when it was one.
+    async fn buddy_refresh(&self, from: SocketAddrV4, user: Md4Hash, options: u8) -> bool {
+        let rehint = {
+            let mut st = self.e.state();
+            let ours = st
+                .buddy_serving
+                .and_then(|sid| st.sessions.get(&sid))
+                .is_some_and(|s| {
+                    s.user_hash == Some(user) && s.addr.ip() == std::net::IpAddr::V4(*from.ip())
+                });
+            if !ours {
+                return false;
+            }
+            let moved = st.buddy_node.is_some_and(|(at, _)| at != from);
+            st.buddy_node = Some((from, options));
+            match st.buddy_hint.take() {
+                Some((at, to, mut h, key)) if moved && at.elapsed() < Duration::from_secs(3) => {
+                    h[49..53].copy_from_slice(&from.ip().octets());
+                    h[53..55].copy_from_slice(&from.port().to_le_bytes());
+                    Some((to, h, key))
+                }
+                hint => {
+                    st.buddy_hint = hint;
+                    None
+                }
+            }
+        };
+        if let Some((to, h, key)) = rehint {
+            tracing::debug!("Kad: the node we serve moved to {from}; hinting {to} again");
+            let p = Packet::new(
+                openmule_proto::opcodes::proto::EMULE,
+                openmule_proto::opcodes::emule_udp::NATT_ENDPOINT_HINT,
+                h,
+            );
+            let bytes = crate::reask::wrap(&self.e, &p, key.as_ref(), (*to.ip()).into());
+            let _ = self.sock.send_to(&bytes, to).await;
+        }
+        true
     }
 
     fn contact_at(&self, addr: SocketAddrV4) -> Option<Contact> {
@@ -779,6 +828,10 @@ impl Node {
                 tcp_port,
                 options,
             } => {
+                // The node we serve repeats its request: its NAT port may have moved.
+                if valid_receiver && self.buddy_refresh(from, user.to_md4(), options).await {
+                    return;
+                }
                 // Offer to relay for a firewalled node, if we are reachable and free.
                 let free = {
                     let st = self.e.state();
@@ -810,6 +863,12 @@ impl Node {
             } => {
                 if target.0 == !self.me.0 && self.buddy == OwnBuddy::None && self.firewalled() {
                     self.buddy = OwnBuddy::Connecting(Instant::now(), from);
+                    self.last_find_buddy = Some(Instant::now());
+                    // Refreshes need the key this answer carried; none go without it.
+                    self.buddy_contact = known.clone().zip(sender_key).map(|(mut c, k)| {
+                        c.udp_key = Some(k);
+                        c
+                    });
                     let addr = SocketAddrV4::new(*from.ip(), tcp_port);
                     let crypt = (options & 1 != 0).then(|| user.to_md4());
                     tracing::debug!("Kad: {addr} offers to be our buddy");
@@ -1091,7 +1150,7 @@ impl Node {
                                 s.direct = Some(ip);
                                 s.udp_port = uport as u16;
                                 // NAT-T capable: a firewalled requester meets it there.
-                                s.kad_addr = natt.then(|| SocketAddrV4::new(ip, uport as u16));
+                                s.set_kad_addr(natt.then(|| SocketAddrV4::new(ip, uport as u16)));
                             });
                         continue;
                     }
@@ -1258,8 +1317,26 @@ impl Node {
                     tracing::debug!("Kad: buddy link closed");
                 }
                 self.buddy = OwnBuddy::None;
+                self.buddy_contact = None;
                 self.e.state().buddy = None;
                 self.next_buddy_search = Instant::now() + Duration::from_secs(60);
+            }
+            Cmd::BuddyRefresh => {
+                let due = self
+                    .last_find_buddy
+                    .is_none_or(|t| t.elapsed() >= Duration::from_secs(45));
+                if let (OwnBuddy::Up(udp), Some(c), true) =
+                    (self.buddy, self.buddy_contact.clone(), due)
+                {
+                    self.last_find_buddy = Some(Instant::now());
+                    let req = KadMsg::FindBuddyReq {
+                        target: KadId(!self.me.0),
+                        user: KadId::from_md4(&self.e.user_hash),
+                        tcp_port: self.e.tcp_port,
+                        options: 0b011 | self.e.natt.get().map_or(0, |_| crate::natt::TRANSPORTS),
+                    };
+                    self.send(udp, Some(&c), &req).await;
+                }
             }
             Cmd::FirewallUdp { to, error, key } => {
                 let p = KadMsg::FirewallUdp {

@@ -466,6 +466,8 @@ pub struct State {
     pub buddy_relays: HashMap<Ipv4Addr, Instant>,
     /// NAT callbacks through servers.
     pub natcb: natcb::Book,
+    /// The last endpoint hint we sent as a buddy: when, to whom, its bytes and key.
+    pub buddy_hint: Option<(Instant, SocketAddrV4, Vec<u8>, Option<Md4Hash>)>,
     /// LowIDs we asked our server to hole-punch to (NAT-T), and when.
     pub punches: HashMap<u32, Instant>,
     /// Our public IPv4 as a hole-punching server saw our UDP.
@@ -894,6 +896,7 @@ impl Engine {
                 direct_callbacks: HashMap::new(),
                 buddy_relays: HashMap::new(),
                 natcb: natcb::Book::default(),
+                buddy_hint: None,
                 punches: HashMap::new(),
                 natt_ip: None,
                 banned: HashMap::new(),
@@ -1986,7 +1989,7 @@ impl Engine {
             .and_then(|d| d.sources.get_mut(&key))
         {
             s.buddy = Some(buddy);
-            s.kad_addr = kad;
+            s.set_kad_addr(kad);
         }
     }
 
@@ -2836,7 +2839,8 @@ impl Engine {
                         } else if let (true, true, Some(k)) = (kad_up, natt_on, s.kad_addr)
                             && rv_room > 0
                         {
-                            kad_rv.push((None, k, u, d.hash, s.client_id, s.obfuscation));
+                            let f = s.kad_former.clone();
+                            kad_rv.push((None, k, f, u, d.hash, s.client_id, s.obfuscation));
                             rv_room -= 1;
                             s.state = SourceState::Connecting;
                             s.next_try = now + Duration::from_secs(60);
@@ -2853,7 +2857,8 @@ impl Engine {
                         } else if let (true, true, Some(k)) = (kad_up, natt_on, s.kad_addr)
                             && rv_room > 0
                         {
-                            kad_rv.push((Some(b), k, u, d.hash, s.client_id, s.obfuscation));
+                            let f = s.kad_former.clone();
+                            kad_rv.push((Some(b), k, f, u, d.hash, s.client_id, s.obfuscation));
                             rv_room -= 1;
                             s.state = SourceState::Connecting;
                             s.next_try = now + Duration::from_secs(60);
@@ -2911,14 +2916,14 @@ impl Engine {
         for (_, user, _, file, id) in &direct {
             st.kad_callbacks.insert(*user, (*file, *id, now));
         }
-        for (_, _, user, file, id, _) in &kad_rv {
+        for (_, _, _, user, file, id, _) in &kad_rv {
             st.kad_callbacks.insert(*user, (*file, *id, now));
         }
         drop(st);
-        for (buddy, target, user, file, _, crypt) in kad_rv {
+        for (buddy, target, former, user, file, _, crypt) in kad_rv {
             match buddy {
-                Some((b, id)) => natt::kad_rendezvous(self, b, id, target, user, file, crypt),
-                None => natt::direct_rendezvous(self, target, user, crypt),
+                Some(b) => natt::kad_rendezvous(self, b, target, &former, user, file, crypt),
+                None => natt::direct_rendezvous(self, target, &former, user, crypt),
             }
         }
         for (to, p, user) in reasks {
@@ -3637,9 +3642,9 @@ mod tests {
         let file = bob.downloads()[0].hash;
         natt::kad_rendezvous(
             bob,
-            buddy_addr,
-            [9u8; 16],
+            (buddy_addr, [9u8; 16]),
             SocketAddrV4::new(lo, target_port),
+            &[],
             alice.user_hash,
             file,
             true,
@@ -3715,6 +3720,7 @@ mod tests {
         natt::direct_rendezvous(
             &bob,
             SocketAddrV4::new(lo, alice.udp_port),
+            &[],
             alice.user_hash,
             true,
         );

@@ -243,6 +243,7 @@ pub(crate) fn relay_callback(e: &Engine, from: SocketAddrV4, payload: &[u8]) {
         h.extend_from_slice(&at.port().to_le_bytes());
         h.push(node_opts);
         let key = (opts & 1 != 0).then_some(&rhash);
+        e.state().buddy_hint = Some((now, from, h.clone(), key.copied()));
         for p in [
             Packet::new(proto::EMULE, op::NATT_ENDPOINT_HINT, h),
             Packet::new(proto::EMULE, op::HOLEPUNCH, Vec::new()),

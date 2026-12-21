@@ -457,6 +457,7 @@ impl Session {
                 }
                 _ = ping.tick(), if self.buddy == Some(Buddy::Ours) => {
                     wr.send(&Packet::new(proto::EMULE, emule::BUDDYPING, Vec::new())).await?;
+                    let _ = self.e.kad_tx.send(crate::kad::Cmd::BuddyRefresh);
                 }
                 _ = sleep_until(self.deadline) => return Err(io::Error::new(io::ErrorKind::TimedOut, "idle")),
                 _ = shutdown.changed() => return Ok(()),

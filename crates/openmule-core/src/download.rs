@@ -74,6 +74,9 @@ pub struct Source {
     pub buddy: Option<(SocketAddrV4, [u8; 16])>,
     /// Firewalled Kad source that speaks NAT-T: its Kad UDP endpoint, met through its buddy.
     pub kad_addr: Option<SocketAddrV4>,
+    /// Endpoints earlier Kad records of the source named, newest first (at most 3):
+    /// nodes hand out stale records for hours after a restart.
+    pub kad_former: Vec<SocketAddrV4>,
     /// Firewalled Kad source with an open UDP port (type 6): its IP; we ask it over UDP
     /// (`udp_port`) to connect to us.
     pub direct: Option<std::net::Ipv4Addr>,
@@ -103,12 +106,25 @@ impl Source {
             failures: 0,
             buddy: None,
             kad_addr: None,
+            kad_former: Vec::new(),
             direct: None,
             udp_port: 0,
             udp_version: 0,
             reask_sent: None,
             udp_failed: false,
         }
+    }
+}
+
+impl Source {
+    /// Takes the Kad endpoint the latest record names, keeping the one it replaces.
+    pub fn set_kad_addr(&mut self, a: Option<SocketAddrV4>) {
+        if let Some(old) = self.kad_addr.filter(|o| Some(*o) != a) {
+            self.kad_former.retain(|f| *f != old && Some(*f) != a);
+            self.kad_former.insert(0, old);
+            self.kad_former.truncate(3);
+        }
+        self.kad_addr = a;
     }
 }
 
@@ -699,6 +715,19 @@ pub fn check_part(path: &Path, range: Range<u64>, expected: Md4Hash) -> std::io:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keeps_three_former_kad_endpoints() {
+        let mut s = Source::new(7, 4662);
+        let at = |p| SocketAddrV4::new([1, 2, 3, 4].into(), p);
+        for p in [1, 2, 2, 3, 4, 5] {
+            s.set_kad_addr(Some(at(p)));
+        }
+        assert_eq!(s.kad_addr, Some(at(5)));
+        assert_eq!(s.kad_former, [at(4), at(3), at(2)]);
+        s.set_kad_addr(Some(at(3)));
+        assert_eq!(s.kad_former, [at(5), at(4), at(2)]);
+    }
 
     #[test]
     fn blocks_are_reserved_and_bounded_by_parts() {
