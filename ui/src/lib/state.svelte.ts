@@ -44,6 +44,11 @@ export const app = $state({
   category: null as string | null,
   /** Bumped by SSE events so views can refresh without waiting for their poll. */
   tick: 0,
+  /** Bumped when a search opens or closes, or a saved search finds files: the Search
+   * view then reads the list again. */
+  searches: 0,
+  /** The latest result count a running search reported. */
+  searchProgress: null as { id: number; results: number } | null,
 });
 
 /** `#/search?q=words` deep-links a search. */
@@ -142,11 +147,22 @@ function onEvent(e: EngineEvent) {
       const msg = t(e.new === 1 ? "Saved search “{text}”: 1 new result" : "Saved search “{text}”: {n} new results", { text: e.text, n: e.new });
       toast(msg);
       notify(t("New search results"), msg);
+      app.searches++;
       break;
     }
     case "message":
       toast(`${e.from}: ${e.text}`);
       break;
+    // Searches report every batch of results: only the Search view cares, and it needs
+    // no request for them. Other views would reload their lists on each one, in every
+    // open window.
+    case "search":
+      app.searchProgress = { id: e.id, results: e.results };
+      return;
+    case "search_opened":
+    case "search_closed":
+      app.searches++;
+      return;
     case "log":
       if (e.level === "warn" || e.level === "error") toast(t(e.message), e.level === "error");
       break;
@@ -169,7 +185,9 @@ export async function start() {
   if (app.authorized === false) return;
   refreshLists();
   let n = 0;
-  timer = setInterval(() => { refreshStatus(); if (++n % 2 === 0) refreshLists(); }, 1000);
+  // A hidden window (another tab, minimised) skips the polls; events still arrive, and
+  // it catches up as soon as it is shown.
+  timer = setInterval(() => { if (document.hidden) return; refreshStatus(); if (++n % 2 === 0) refreshLists(); }, 1000);
   stopEvents = events(onEvent);
   if ("Notification" in window && Notification.permission === "default") {
     // Asked once, on the first user gesture, as browsers require.
@@ -180,6 +198,13 @@ export async function start() {
 /** Polls `fn` every `ms` while mounted, and again whenever an event bumps `app.tick`. */
 export function poll(fn: () => Promise<void>, ms = 1500): () => void {
   fn();
-  const t = setInterval(fn, ms);
+  const t = setInterval(() => { if (!document.hidden) fn(); }, ms);
   return () => clearInterval(t);
 }
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden || !app.authorized) return;
+  refreshStatus();
+  refreshLists();
+  app.tick++; // views reload what they show
+});

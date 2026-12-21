@@ -72,9 +72,11 @@
   sessionStorage.removeItem("openmule.pick");
   let cfg = $state<Config | null>(null);
   let checked = false;
+  // Once, not on every status poll.
+  const ready = $derived(!!app.authorized && !!app.status);
   $effect(() => {
     void app.view; // reload after Settings may have changed the profiles
-    if (app.authorized && app.status) get<Config>("/config").then((c) => {
+    if (ready) get<Config>("/config").then((c) => {
       cfg = c;
       if (!checked) { checked = true; setup = !c.setup_done; }
     }, () => {});

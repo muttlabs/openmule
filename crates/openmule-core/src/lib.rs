@@ -88,6 +88,10 @@ pub enum Event {
         results: usize,
         running: bool,
     },
+    /// A search was started; other windows open a tab for it.
+    SearchOpened {
+        id: u32,
+    },
     /// A search was closed; other windows drop its tab.
     SearchClosed {
         id: u32,
@@ -1477,12 +1481,7 @@ impl Engine {
         if kad_ok {
             let _ = self.kad_tx.send(kad::Cmd::Search(id, query));
         }
-        // Other windows open a tab for it.
-        self.emit(Event::Search {
-            id,
-            results: 0,
-            running: true,
-        });
+        self.emit(Event::SearchOpened { id });
         Ok(id)
     }
 

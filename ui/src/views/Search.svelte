@@ -72,7 +72,11 @@
       if (!text) text = s.text;
       const tab = tabs.find((x) => x.id === id);
       if (tab) tab.results = s.results.length;
-      if (s.running) timer = setTimeout(() => refresh(id), 1000);
+      if (s.running) timer = setTimeout(function again() {
+        // A hidden window waits; the count on the tab still follows the events.
+        if (document.hidden) timer = setTimeout(again, 1000);
+        else refresh(id);
+      }, 1000);
     } catch (e) { if (showing === id) fail(e); }
   }
 
@@ -163,7 +167,12 @@
     syncing = false;
     if (again) { again = false; sync(); }
   }
-  $effect(() => { void app.tick; untrack(sync); });
+  $effect(() => { void app.searches; untrack(sync); });
+  // Counts come with the events; no request needed.
+  $effect(() => {
+    const p = app.searchProgress;
+    untrack(() => { const tab = p && tabs.find((x) => x.id === p.id); if (tab) tab.results = p.results; });
+  });
 
   onDestroy(() => clearTimeout(timer));
 
