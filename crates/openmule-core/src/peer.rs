@@ -1601,7 +1601,9 @@ impl Session {
         };
         let mut data = vec![0; len];
         if let Err(err) = self.read_block(&info.path, start, &mut data) {
-            return self.upload_failed(wr, hash, &info.path, info.parts.is_none(), err).await;
+            return self
+                .upload_failed(wr, hash, &info.path, info.parts.is_none(), err)
+                .await;
         }
         wr.send(&SendingPart { hash, start, data }.packet()).await?;
         let n = len as u64;
@@ -1644,7 +1646,8 @@ impl Session {
         shared: bool,
         err: io::Error,
     ) -> io::Result<()> {
-        self.e.log("warn", format!("Cannot upload {}: {err}", path.display()));
+        self.e
+            .log("warn", format!("Cannot upload {}: {err}", path.display()));
         self.up_handle = None;
         self.up_pending.clear();
         self.up_seen.clear();
@@ -1663,8 +1666,13 @@ impl Session {
                 e.rescan().await;
             });
         }
-        wr.send(&msg::hash_packet(proto::EDONKEY, op::FILEREQANSNOFIL, &hash, &[]))
-            .await
+        wr.send(&msg::hash_packet(
+            proto::EDONKEY,
+            op::FILEREQANSNOFIL,
+            &hash,
+            &[],
+        ))
+        .await
     }
 
     fn cleanup(&mut self) {

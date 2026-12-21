@@ -264,7 +264,10 @@ async fn upload_survives_a_file_changed_on_disk() {
     wait_for("the read error", 30, || logged(&alice, "Cannot upload")).await;
     // Bob drops Alice as a source of that file instead of waiting on a dead session.
     wait_for("bob to drop the source", 10, || {
-        bob.state().downloads.get(&file).is_some_and(|d| d.sources.is_empty())
+        bob.state()
+            .downloads
+            .get(&file)
+            .is_some_and(|d| d.sources.is_empty())
     })
     .await;
     // Alice shares the file again under its new content.
