@@ -1122,8 +1122,11 @@ impl Engine {
         if st.is_lan_addr(&SocketAddr::new(ip, 0)) {
             return false;
         }
-        if let Some(p) = st.guard.punishment(&user) {
-            return p != protect::Punishment::LowScore;
+        // A client at the back of the queue for asking too often is still counted.
+        if let Some(p) = st.guard.punishment(&user)
+            && p != protect::Punishment::LowScore
+        {
+            return true;
         }
         let Some(v) = st.guard.ask(user) else {
             return false;

@@ -45,7 +45,9 @@ pub struct Verdict {
 
 /// More user hashes than this from one IP within an hour: a hash changer.
 const HASHES_PER_IP: usize = 3;
-/// Asking for a slot this many times within ten minutes: an aggressive client.
+/// Asking for a slot this many times within ten minutes: an aggressive client. It goes to
+/// the back of the queue first, since a flaky connection reconnects and asks again; twice
+/// as many is no accident and gets a ban.
 const ASKS: usize = 4;
 
 #[derive(Default)]
@@ -106,11 +108,13 @@ impl Guard {
         let asks = self.asks.entry(user).or_default();
         asks.retain(|t| now.duration_since(*t) < Duration::from_secs(600));
         asks.push(now);
-        if asks.len() < ASKS {
-            return None;
-        }
+        let action = match asks.len() {
+            n if n >= 2 * ASKS => Punishment::Ban,
+            n if n >= ASKS && !self.punished.contains_key(&user) => Punishment::LowScore,
+            _ => return None,
+        };
         let v = Verdict {
-            action: Punishment::Ban,
+            action,
             reason: "asks for a slot too often".into(),
         };
         self.punished.insert(user, v.clone());
@@ -162,7 +166,9 @@ mod tests {
         );
         let u = h(9);
         assert!((0..3).all(|_| g.ask(u).is_none()));
-        assert!(g.ask(u).is_some());
+        assert_eq!(g.ask(u).unwrap().action, Punishment::LowScore);
+        assert!((0..3).all(|_| g.ask(u).is_none()));
+        assert_eq!(g.ask(u).unwrap().action, Punishment::Ban);
         assert!(g.is_spam(h(5), "visit www.example.com"));
         assert!(!g.is_spam(h(6), "thanks for the file"));
     }
