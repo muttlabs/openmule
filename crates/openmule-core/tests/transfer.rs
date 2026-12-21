@@ -120,7 +120,10 @@ async fn aich_repairs_a_corrupt_part() {
     use openmule_proto::EMBLOCKSIZE;
     let root: PathBuf = std::env::temp_dir().join(format!("openmule-aich-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
-    let (ca, cb) = (config(&root, "alice"), config(&root, "bob"));
+    let (ca, mut cb) = (config(&root, "alice"), config(&root, "bob"));
+    // Slow enough that the rest of part 0 takes seconds after the damaged block: the
+    // test heals Alice's copy in that window (see below).
+    cb.max_download_kbps = 2048;
     std::fs::create_dir_all(&ca.shared_dirs[0]).unwrap();
     let data = pseudo_random(PARTSIZE as usize + 50_000);
     let path = ca.shared_dirs[0].join("sample.bin");
@@ -131,6 +134,7 @@ async fn aich_repairs_a_corrupt_part() {
     let bob = Engine::start(cb.clone()).await.unwrap();
     wait_for("alice to hash", 60, || alice.library().len() == 1).await;
     let link = alice.library()[0].link.clone();
+    let file = alice.library()[0].file.hash;
     assert!(
         link.contains("|h="),
         "the link carries the AICH hash: {link}"
@@ -144,14 +148,41 @@ async fn aich_repairs_a_corrupt_part() {
         .await
         .unwrap();
     let logged = |e: &Engine, text: &str| e.logs().iter().any(|l| format!("{l:?}").contains(text));
+    // Heal Alice's copy once Bob holds the damaged block, before part 0 is complete. Bob
+    // asks for the block again only after he finds the part corrupt, so Alice serves it
+    // damaged once; twice would get her banned (rightly) and the download would stall. The
+    // recovery data comes from her hash tree, not the file, so AICH still sees the damage.
+    let block = 5 * EMBLOCKSIZE..6 * EMBLOCKSIZE;
+    let holds_block = || {
+        bob.state().downloads.get(&file).is_some_and(|d| {
+            !d.gaps
+                .0
+                .iter()
+                .any(|g| g.start < block.end && block.start < g.end)
+        })
+    };
+    for _ in 0..12_000 {
+        if holds_block() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(holds_block(), "timed out waiting for the damaged block");
+    assert!(
+        !logged(&bob, "Part 0 of a download was corrupt"),
+        "healed too late: part 0 was already complete"
+    );
+    // In place: a rewrite would truncate the file under Alice's open handle.
+    {
+        use std::io::{Seek, SeekFrom, Write};
+        let mut f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        f.seek(SeekFrom::Start(bad as u64)).unwrap();
+        f.write_all(&data[bad..=bad]).unwrap();
+    }
     wait_for("the bad part", 120, || {
         logged(&bob, "Part 0 of a download was corrupt")
     })
     .await;
-    // Bob holds the bad block now. Heal Alice's copy before he fetches the block again,
-    // or the part fails twice and Bob bans her (the recovery data comes from her hash
-    // tree, not the file, so this does not hide the damage from AICH).
-    std::fs::write(&path, &data).unwrap();
     wait_for("AICH repair", 120, || {
         logged(&bob, "AICH repaired part 0: 52 of 53")
     })
