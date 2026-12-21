@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
-  import { get, post } from "../lib/api";
+  import { del, get, post } from "../lib/api";
+  import { confirmIt } from "../lib/ask.svelte";
   import { bytes, ftype } from "../lib/format";
   import { act, app, fail, go } from "../lib/state.svelte";
   import Icon from "../lib/Icon.svelte";
@@ -9,7 +10,7 @@
   import { openMenu } from "../lib/menu.svelte";
   import { copy } from "../lib/format";
   import { toast } from "../lib/state.svelte";
-  import type { Search, SearchResult } from "../lib/types";
+  import type { SavedSearch, SavedSearchView, Search, SearchResult, TrustReason } from "../lib/types";
   import { lang, t } from "../lib/i18n";
 
   const TYPES: [string, string][] = [
@@ -29,6 +30,10 @@
   let showFilters = $state(false);
   let search = $state<Search | null>(null);
   let hideKnown = $state(false);
+  let hideFakes = $state(true);
+  let saved = $state<SavedSearchView[]>([]);
+  /** What the shown search asked for, to save it as is. */
+  let asked = $state<SavedSearch | null>(null);
   let onlyComplete = $state(false);
   let within = $state("");
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -44,6 +49,7 @@
   const results = $derived.by(() => {
     const words = within.toLowerCase().split(/\s+/).filter(Boolean);
     return cols.sorted((search?.results ?? []).filter((x) => (!hideKnown || !x.known) && (!onlyComplete || x.complete_sources > 0)
+      && (!hideFakes || x.trust !== "fake")
       && words.every((w) => x.name.toLowerCase().includes(w))));
   });
 
@@ -61,14 +67,15 @@
     if (!text.trim()) return;
     const size = (v: string) => { const n = parseFloat(v.replace(",", ".")); return n > 0 ? Math.round(n * 1024 ** (unit === "GB" ? 3 : 2)) : undefined; };
     const srcs = parseInt(minSources);
-    const r = await act(() => post<{ id: number }>("/searches", {
+    const q: SavedSearch = {
       text: text.trim(), type: type || undefined, network,
       min_size: size(minSize), max_size: size(maxSize),
       extension: extension.trim().replace(/^\./, "").toLowerCase() || undefined,
-      min_sources: srcs > 0 ? srcs : undefined,
-    }));
+      every_hours: 6,
+    };
+    const r = await act(() => post<{ id: number }>("/searches", { ...q, min_sources: srcs > 0 ? srcs : undefined }));
     within = "";
-    if (r) refresh(r.id);
+    if (r) { asked = q; refresh(r.id); }
   }
 
   $effect(() => {
@@ -86,6 +93,38 @@
 
   onDestroy(() => clearTimeout(timer));
 
+  const loadSaved = () => get<SavedSearchView[]>("/saved-searches").then((l) => (saved = l), () => {});
+  // Also when events arrive (a run finished, say).
+  $effect(() => { void app.tick; loadSaved(); });
+  const sameSearch = (a: SavedSearch, b: SavedSearch) => a.text.trim().toLowerCase() === b.text.trim().toLowerCase()
+    && (a.type ?? "") === (b.type ?? "") && a.network === b.network && (a.min_size ?? null) === (b.min_size ?? null)
+    && (a.max_size ?? null) === (b.max_size ?? null) && (a.extension ?? "") === (b.extension ?? "");
+  const isSaved = $derived(!!asked && saved.some((x) => sameSearch(x, asked!)));
+
+  async function saveSearch() {
+    if (!asked) return;
+    const r = await act(() => post<SavedSearchView[]>("/saved-searches", asked), t("Saved: openmule repeats this search every 6 hours and tells you about new files"));
+    if (r) saved = r;
+  }
+  async function forget(i: number) {
+    const r = await act(() => del<SavedSearchView[]>(`/saved-searches/${i}`));
+    if (r) saved = r;
+  }
+  function openSaved(x: SavedSearchView) {
+    asked = x;
+    if (x.search_id) { text = x.text; refresh(x.search_id); }
+    else { text = x.text; type = x.type ?? ""; network = x.network; run(); }
+  }
+
+  const REASONS: Record<TrustReason, string> = {
+    disguised_program: "A program disguised as another kind of file",
+    risky_type: "A kind of file that is rarely shared for good reasons",
+    too_small: "Too small for this kind of file",
+    many_names: "Shared under several unrelated names",
+    rated_fake: "People who have it rated it as fake",
+  };
+  const why = (r: SearchResult) => r.trust_reasons.map((x) => t(REASONS[x])).join(" · ");
+
   async function more() {
     if (!search) return;
     await act(() => post(`/searches/${search!.id}/more`));
@@ -93,6 +132,10 @@
   }
 
   async function download(r: SearchResult) {
+    if (r.trust !== "ok" && !(await confirmIt({
+      title: t(r.trust === "fake" ? "This looks like a fake" : "This file looks suspicious"),
+      body: why(r), ok: t("Download anyway"),
+    }))) return;
     await act(() => post<{ message?: string }>("/downloads", { search_id: search!.id, hash: r.hash }), t("Downloading {name}", { name: r.name }));
     r.known = true;
   }
@@ -153,6 +196,19 @@
       </div>
     {/if}
 
+    {#if saved.length}
+      <div class="toolbar saved" aria-label={t("Saved searches")}>
+        <span class="muted">{t("Saved searches")}</span>
+        <div class="chips">
+          {#each saved as x, i (x.text + i)}
+            <span class="chip" class:on={search?.id === x.search_id && !!x.search_id}>
+              <button class="link" onclick={() => openSaved(x)} title={t("Every {n} h", { n: x.every_hours })}>{x.text}{#if x.new}<span class="count">{x.new}</span>{/if}</button>
+              <button class="link" aria-label={t("Forget {name}", { name: x.text })} onclick={() => forget(i)}>×</button>
+            </span>
+          {/each}
+        </div>
+      </div>
+    {/if}
     {#if search}
       <div class="toolbar">
         <span class="muted">
@@ -165,6 +221,8 @@
         </label>
         <label class="row muted" style="font-size:13px;gap:6px"><input type="checkbox" bind:checked={onlyComplete} />{t("Only with complete sources")}</label>
         <label class="row muted" style="font-size:13px;gap:6px"><input type="checkbox" bind:checked={hideKnown} />{t("Hide files I have")}</label>
+        <label class="row muted" style="font-size:13px;gap:6px"><input type="checkbox" bind:checked={hideFakes} />{t("Hide likely fakes")}</label>
+        {#if asked && !isSaved}<button class="btn" onclick={saveSearch} title={t("Repeat this search every 6 hours and get told about new files")}>{t("Save search")}</button>{/if}
         {#if search.more}<button class="btn" onclick={more}>{t("More results")}</button>{/if}
       </div>
       {#if results.length === 0}
@@ -184,7 +242,8 @@
                     {#if c.id === "name"}
                       {@const [cls, label] = ftype(r.name)}
                       <div class="name"><span class="ftype {cls}">{label}</span><div>
-                        <div class="t" title={r.name}>{r.name}</div>
+                        <div class="t" title={r.name}>{#if r.new}<span class="new-tag">{t("New")}</span>{/if}{r.name}</div>
+                        {#if r.trust !== "ok"}<div class="trust {r.trust}" title={why(r)}><Icon name="alert" />{t(r.trust === "fake" ? "Likely fake" : "Suspicious")}: {why(r)}</div>{/if}
                         {#if meta(r)}<div class="sub">{meta(r)}</div>{/if}
                       </div></div>
                     {:else if c.id === "type"}{r.file_type ? t(TYPES.find(([v]) => v.toLowerCase() === r.file_type.toLowerCase())?.[1] ?? r.file_type) : "–"}

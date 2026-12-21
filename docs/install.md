@@ -171,10 +171,53 @@ Settings are stored in `openmule.toml` in the data folder and can be changed in
 | `api_bind` | `127.0.0.1:4680` | where the web UI and API listen |
 | `api_token` | | access token; required when `api_bind` is not loopback |
 | `proxy` | | `socks5://[user:pass@]host:port` or `http://…`, for TCP traffic |
-| `bind_address` | | a local IPv4 address (a VPN's, say) that all eD2K and Kad traffic uses |
+| `require_obfuscation` | `false` | only talk to clients that obfuscate their traffic; fewer sources |
+| `bind_address` | | a local IPv4 address (a VPN's, say) that all eD2K and Kad traffic uses; if it disappears, all traffic stops until it is back |
 | `check_updates` | `true` | look for a new release once a day |
 
 `openmuled print-config` prints the complete list with the current values.
+
+### Saved searches
+
+**Save search** in the Search view stores the search in `openmule.toml`. openmule repeats
+it every few hours and tells you when files turn up that it has not shown you before. You
+can also write them by hand:
+
+```toml
+[[saved_searches]]
+text = "debian netinst"
+type = "Iso"          # optional: Audio, Video, Image, Doc, Pro, Arc, Iso
+min_size = 100000000  # optional, in bytes
+every_hours = 12      # default 6
+```
+
+### Safety
+
+- Search results that look fake are marked and hidden by default: programs disguised as
+  other files, files too small for their kind, files shared under unrelated names and files
+  other users rated as fake. **Hide likely fakes** shows them again.
+- Opening a downloaded program asks first.
+- With `bind_address` set, openmule checks every few seconds that the address still exists.
+  When a VPN drops, it stops all eD2K and Kad traffic instead of falling back to your normal
+  connection, and resumes by itself when the address returns.
+
+## Monitoring
+
+`GET /metrics` serves transfer rates, totals, connections, download counts and network
+state in the Prometheus text format. It needs a token with read rights, like the rest of the
+API (none from the same computer). A Prometheus job:
+
+```yaml
+scrape_configs:
+  - job_name: openmule
+    authorization:
+      credentials: <token>
+    static_configs:
+      - targets: ["nas.local:4680"]
+```
+
+[`docker/grafana-dashboard.json`](../docker/grafana-dashboard.json) is a ready dashboard:
+import it in Grafana under **Dashboards → New → Import** and pick your Prometheus data source.
 
 ## Updates
 

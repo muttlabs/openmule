@@ -124,6 +124,12 @@ function onEvent(e: EngineEvent) {
       toast(t("Download complete: {name}", { name: e.name }));
       notify(t("Download complete"), e.name);
       break;
+    case "saved_search": {
+      const msg = t(e.new === 1 ? "Saved search “{text}”: 1 new result" : "Saved search “{text}”: {n} new results", { text: e.text, n: e.new });
+      toast(msg);
+      notify(t("New search results"), msg);
+      break;
+    }
     case "message":
       toast(`${e.from}: ${e.text}`);
       break;

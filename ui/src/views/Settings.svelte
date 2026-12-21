@@ -11,6 +11,8 @@
   import type { Config } from "../lib/types";
 
   let cfg = $state<Config | null>(null);
+  // Requiring obfuscation means using it (the engine does the same).
+  $effect(() => { if (cfg?.require_obfuscation && !cfg.obfuscation) cfg.obfuscation = true; });
   let saved = $state("");
   let shared = $state("");
   let importing = $state(false);
@@ -89,7 +91,7 @@
     { id: "connections", icon: "swap", label: "Connections", keys: ["This computer", "Another openmule…", "Remember this connection"] },
     { id: "folders", icon: "folder", label: "Sharing and folders", keys: ["Shared folders", "Finished downloads (Incoming)", "Downloads in progress (Temp)", "Categories"] },
     { id: "speed", icon: "gauge", label: "Bandwidth", keys: ["Download limit (KB/s, 0 = none)", "Upload limit (KB/s, 0 = none)", "Upload slots", "Max connections", "Profiles"] },
-    { id: "network", icon: "plug", label: "Network and ports", keys: ["Connection", "Open ports on the router automatically", "Hide my traffic from simple filters", "Use the Kad network", "TCP port", "UDP port", "Proxy", "Network address to use"] },
+    { id: "network", icon: "plug", label: "Network and ports", keys: ["Connection", "Open ports on the router automatically", "Hide my traffic from simple filters", "Only talk to clients that hide their traffic", "Use the Kad network", "TCP port", "UDP port", "Proxy", "Network address to use"] },
     { id: "remote", icon: "key", label: "Remote access", keys: ["Remote access address", "Access tokens"] },
     { id: "advanced", icon: "sliders", label: "Advanced", keys: ["Server list URL", "Kad bootstrap (nodes.dat) URL", "Data folder"] },
   ];
@@ -283,6 +285,7 @@
           <div class="group">
             <div class="srow"><Switch bind:checked={cfg.upnp} label={t("Open ports on the router automatically")} hint={t("UPnP, PCP or NAT-PMP. Gives you a High ID, so more people can send you files.")} /></div>
             <div class="srow"><Switch bind:checked={cfg.obfuscation} label={t("Hide my traffic from simple filters")} hint={t("Protocol obfuscation, as in eMule and aMule.")} /></div>
+            <div class="srow"><Switch bind:checked={cfg.require_obfuscation} label={t("Only talk to clients that hide their traffic")} hint={t("Refuses unobfuscated connections. Fewer sources, but nothing travels in the clear.")} /></div>
             <div class="srow"><Switch bind:checked={cfg.kad} label={t("Use the Kad network")} hint={t("Serverless search and sources.")} restart /></div>
           </div>
           <div class="group-title">{t("Ports")}</div>
@@ -293,7 +296,7 @@
           <div class="group-title">{t("Optional")}</div>
           <div class="group">
             <label class="srow"><span class="lab">Proxy<small>{t("socks5:// or http://, with user:pass@ if needed. Covers TCP; Kad and other UDP traffic stay direct.")}</small></span><input class="input" placeholder="socks5://host:1080" bind:value={cfg.proxy} /></label>
-            <label class="srow"><span class="lab">{t("Network address to use")} {@render restart()}<small>{t("Your IPv4 address on one interface (a VPN, say), so all eD2K and Kad traffic goes through it.")}</small></span><input class="input" placeholder={t("Any")} bind:value={cfg.bind_address} /></label>
+            <label class="srow"><span class="lab">{t("Network address to use")} {@render restart()}<small>{t("Your IPv4 address on one interface (a VPN, say), so all eD2K and Kad traffic goes through it. If that address disappears, openmule stops all traffic until it is back.")}</small></span><input class="input" placeholder={t("Any")} bind:value={cfg.bind_address} /></label>
           </div>
 
         {:else if section === "remote"}

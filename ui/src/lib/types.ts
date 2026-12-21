@@ -30,7 +30,18 @@ export interface SearchResult {
   hash: string; name: string; size: number; sources: number; complete_sources: number; file_type: string;
   artist?: string | null; album?: string | null; title?: string | null; length?: number | null;
   bitrate?: number | null; codec?: string | null; known: boolean;
+  /** Whether it looks like a fake, and why. */
+  trust: Trust; trust_reasons: TrustReason[];
+  /** New since the previous run of the saved search. */
+  new: boolean;
 }
+export type Trust = "ok" | "suspicious" | "fake";
+export type TrustReason = "disguised_program" | "risky_type" | "too_small" | "many_names" | "rated_fake";
+export interface SavedSearch {
+  text: string; type?: string | null; min_size?: number | null; max_size?: number | null; extension?: string | null;
+  network: string; every_hours: number;
+}
+export interface SavedSearchView extends SavedSearch { search_id: number | null; running: boolean; new: number; last_run_secs: number | null }
 export interface Search { id: number; text: string; running: boolean; more: boolean; results: SearchResult[] }
 export interface SearchSummary { id: number; text: string; results: number }
 export type Priority = "very_low" | "low" | "normal" | "high" | "very_high" | "auto";
@@ -49,9 +60,9 @@ export interface LogEntry { time: number; level: string; message: string }
 export interface Config {
   nick: string; tcp_port: number; udp_port: number; data_dir: string; temp_dir: string; incoming_dir: string;
   shared_dirs: string[]; max_upload_kbps: number; max_download_kbps: number; upload_slots: number;
-  max_connections: number; obfuscation: boolean; auto_connect: boolean; kad: boolean; upnp: boolean;
+  max_connections: number; obfuscation: boolean; require_obfuscation: boolean; auto_connect: boolean; kad: boolean; upnp: boolean;
   server_met_url: string; nodes_dat_url: string; api_bind: string; api_token: string; web_dir: string; proxy: string; bind_address: string;
-  categories: Category[]; setup_done: boolean; profiles: Profile[]; check_updates: boolean;
+  categories: Category[]; setup_done: boolean; profiles: Profile[]; check_updates: boolean; saved_searches: SavedSearch[];
 }
 export interface Profile { name: string; max_upload_kbps: number; max_download_kbps: number; upload_slots: number; max_connections: number }
 export interface Category { name: string; incoming_dir: string }
@@ -60,6 +71,7 @@ export type EngineEvent =
   | { type: "server"; connected: boolean; name: string; high_id: boolean }
   | { type: "kad"; connected: boolean; contacts: number; firewalled: boolean }
   | { type: "search"; id: number; results: number; running: boolean }
+  | { type: "saved_search"; id: number; text: string; new: number }
   | { type: "download_added"; hash: string; name: string }
   | { type: "download_completed"; hash: string; name: string }
   | { type: "download_removed"; hash: string }

@@ -19,8 +19,8 @@ S ≤ 1 week, M ≤ 1 month, L > 1 month (one developer).
 | # | Feature | Value | Effort |
 |---|---|---|---|
 | S1 | Unified search across servers + Kad + local library with live-merged, de-duplicated results | No more choosing networks | M |
-| S2 | Result quality scoring: fake/spam detection (name variance per hash, size outliers, source counts, AICH presence, Kad notes) | Fewer fakes | M |
-| S3 | Saved searches / watch lists with notifications ("auto-search every N hours") | Set and forget | S |
+| S2 | Result quality scoring: fake/spam detection (name variance per hash, size outliers, source counts, AICH presence, Kad notes) | Fewer fakes — **done** (name, size, extension and note checks) | M |
+| S3 | Saved searches / watch lists with notifications ("auto-search every N hours") | Set and forget — **done** | S |
 | S4 | Media-aware filters (resolution, codec, duration, bitrate) using metadata tags | Better finding | S |
 
 ## Transfers & bandwidth
@@ -38,7 +38,7 @@ S ≤ 1 week, M ≤ 1 month, L > 1 month (one developer).
 | R1 | Web/mobile remote (PWA) from the same UI — ADR 0004 | NAS/server users | (part of M4) |
 | R2 | Pairing via QR code + optional relay-free secure tunnel (e.g. WireGuard-style keys, or Tailscale guidance) | Remote access without port-forwarding headaches | M |
 | R3 | Documented REST API + SSE, webhooks, and a small CLI | Home-automation, scripts | S |
-| R4 | Compose/Helm examples (VPN sidecar, reverse proxy), Prometheus metrics, Grafana dashboard. The Docker image itself is core scope (ADR 0008) | Self-hosters | S |
+| R4 | Compose/Helm examples (VPN sidecar, reverse proxy), Prometheus metrics, Grafana dashboard. The Docker image itself is core scope (ADR 0008) | Self-hosters — metrics and dashboard **done** | S |
 | R6 | AI assistant recipes on top of the MCP server (e.g. "find and queue the 1080p version", "why is this download stuck?") | Natural-language control | S |
 | R5 | aMule EC protocol compatibility shim (use amulegui / existing mobile apps) | Ecosystem reuse | M |
 
@@ -46,7 +46,7 @@ S ≤ 1 week, M ≤ 1 month, L > 1 month (one developer).
 | # | Feature | Value | Effort |
 |---|---|---|---|
 | P1 | Obfuscation on by default, "require obfuscation" option, encrypted remote API (TLS) | Privacy baseline | S |
-| P2 | Bind-to-VPN-interface with kill switch (stop traffic if the VPN goes down) | Very popular request | S |
+| P2 | Bind-to-VPN-interface with kill switch (stop traffic if the VPN goes down) | Very popular request — **done** | S |
 | P3 | Auto-updating IP filter lists from user-chosen URLs with signature/HTTPS-only fetching | Safety | S |
 | P4 | Sandboxed preview / no automatic execution of downloaded files; executable-type warnings | Malware protection | S |
 | P5 | Content-hash blocklists (known fakes/malware by ed2k hash), shareable | Fewer fakes | S |
