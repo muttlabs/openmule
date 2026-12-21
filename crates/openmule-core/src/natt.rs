@@ -242,6 +242,22 @@ impl Natt {
         t.expected.insert(ip.into(), (hash, Instant::now()));
     }
 
+    /// `a` is our own client UDP socket: the same port at a loopback address or ours.
+    fn is_self(&self, a: SocketAddr) -> bool {
+        let Some(port) = self
+            .sock_for(&a)
+            .and_then(|s| s.local_addr().ok())
+            .map(|l| l.port())
+        else {
+            return false;
+        };
+        let t = self.table();
+        a.port() == port
+            && (a.ip().is_loopback()
+                || Some(a.ip()) == t.our_ip.map(IpAddr::V4)
+                || Some(a.ip()) == t.our_ip6.map(IpAddr::V6))
+    }
+
     /// The socket for `to`'s address family.
     fn sock_for(&self, to: &SocketAddr) -> Option<&UdpSocket> {
         match to {
@@ -407,6 +423,9 @@ impl Natt {
     /// A peer's `OP_HOLEPUNCH` reached us: our punches toward it stop, and a rendezvous
     /// waiting for it dials where it came from (a swept port, maybe).
     pub fn punched(&self, from: SocketAddr) {
+        if self.is_self(from) {
+            return; // our own sweep came back to us
+        }
         let mut t = self.table();
         t.heard(from.ip());
         for w in t.waiting.values().filter(|w| w.ip == from.ip()) {
@@ -521,6 +540,8 @@ impl Natt {
             (t.wrap(plain, to, obfuscated.then_some(&peer)), g)
         };
         let table = self.table.clone();
+        let own = SocketAddr::new(to.ip(), sock.local_addr().map_or(0, |l| l.port()));
+        let skip_own = self.is_self(own);
         let started = Instant::now();
         tokio::spawn(async move {
             let stop = || {
@@ -546,6 +567,9 @@ impl Natt {
                 for port in swept_ports(to.port()) {
                     if stop() {
                         break;
+                    }
+                    if skip_own && port == own.port() {
+                        continue;
                     }
                     send(to);
                     send(SocketAddr::new(to.ip(), port));
