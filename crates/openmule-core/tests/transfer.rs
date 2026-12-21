@@ -188,7 +188,14 @@ async fn aich_repairs_a_corrupt_part() {
         !logged(&bob, "Part 0 of a download was corrupt"),
         "healed too late: part 0 was already complete"
     );
-    damage(&path, bad);
+    {
+        // Alice checks the file's time before each read, and the heal moves it for an
+        // instant: she would stop serving it. Holding her state keeps her from starting a
+        // read meanwhile; the pause lets one already past that point finish.
+        let _hold = alice.state();
+        std::thread::sleep(Duration::from_millis(50));
+        damage(&path, bad);
+    }
     wait_for("the bad part", 120, || {
         logged(&bob, "Part 0 of a download was corrupt")
     })
