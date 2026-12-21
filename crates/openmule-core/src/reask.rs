@@ -53,21 +53,23 @@ pub fn wrap(e: &Engine, p: &Packet, peer: Option<&Md4Hash>, to: IpAddr) -> Vec<u
 }
 
 /// `OP_DIRECTCALLBACKREQ`: asks a firewalled source with an open UDP port (Kad source
-/// type 6) to connect to our TCP port.
-pub fn direct_callback(e: &Engine) -> Packet {
+/// type 6) to connect to our TCP port, or with `natt`, to punch toward us for a NAT-T
+/// stream (the NAT-T transports in the options byte).
+pub fn direct_callback(e: &Engine, natt: bool) -> Packet {
     let mut w = Writer::new();
     w.u16(e.tcp_port);
     w.bytes(&e.user_hash.0);
     // Crypt layer supported and requested.
     // Bit 2: required.
     let c = e.cfg();
-    w.u8(if c.require_obfuscation {
+    let crypt = if c.require_obfuscation {
         0b111
     } else if c.obfuscation {
         0b011
     } else {
         0
-    });
+    };
+    w.u8(crypt | if natt { crate::natt::TRANSPORTS } else { 0 });
     Packet::new(proto::EMULE, op::DIRECTCALLBACKREQ, w.into_inner())
 }
 
@@ -76,6 +78,8 @@ pub fn direct_callback(e: &Engine) -> Packet {
 fn on_direct_callback(e: &Engine, from: SocketAddrV4, payload: &[u8]) {
     let mut r = Reader::new(payload);
     let Ok(port) = r.u16() else { return };
+    let hash = r.array::<16>().ok().map(Md4Hash);
+    let options = r.u8().unwrap_or(0);
     let now = Instant::now();
     {
         let mut st = e.state();
@@ -87,6 +91,13 @@ fn on_direct_callback(e: &Engine, from: SocketAddrV4, payload: &[u8]) {
         if st.direct_callbacks.insert(*from.ip(), now).is_some() {
             return;
         }
+    }
+    // A firewalled requester asks for a NAT-T stream: our TCP dial would not reach it.
+    if let (Some(hash), true) = (hash, options & crate::natt::TRANSPORTS != 0)
+        && e.natt.get().is_some()
+    {
+        crate::natt::on_direct(e, from, hash, options);
+        return;
     }
     tracing::debug!(
         "direct callback request: connecting to {}:{port}",
@@ -110,10 +121,15 @@ pub fn on_packet(e: &Engine, from: SocketAddr, p: &Packet) -> Option<(Packet, Op
             on_answer(e, from, p);
             None
         }
-        // NAT-T, a Kad feature: IPv4 only.
         op::HOLEPUNCH => {
-            if let (SocketAddr::V4(from), Some(n)) = (from, e.natt.get()) {
+            if let Some(n) = e.natt.get() {
                 n.punched(from);
+            }
+            None
+        }
+        op::NATT_ENDPOINT_HINT => {
+            if let SocketAddr::V4(from) = from {
+                crate::natt::on_hint(e, from, &p.payload);
             }
             None
         }
@@ -129,32 +145,80 @@ pub fn on_packet(e: &Engine, from: SocketAddr, p: &Packet) -> Option<(Packet, Op
 
 /// Buddy side: a reask for the firewalled node we serve goes to it over TCP as
 /// `OP_REASKCALLBACKTCP`: `<requester ip 4><udp port 2>` and the request after the buddy id.
-/// At most one every 2 s per requester IP, and requests from 30 IPs a minute.
-fn relay_callback(e: &Engine, from: SocketAddrV4, payload: &[u8]) {
+/// At most one every 2 s per requester IP, and requests from 30 IPs a minute. A NAT-T
+/// rendezvous (`OP_RENDEZVOUS`) that cannot be served gets a failure frame; one that
+/// asks for it gets the node's endpoint as a hint, and a punch.
+pub(crate) fn relay_callback(e: &Engine, from: SocketAddrV4, payload: &[u8]) {
+    use crate::natt;
     if payload.len() < 32 {
         return;
     }
+    let buddy_id: [u8; 16] = payload[..16].try_into().expect("16 bytes");
+    // `<A0><hash 16><options 1><file 16>`, and the 7-byte tail ending in a transport hint.
+    let rv = (payload.len() >= 66 && payload[32] == 0xA0).then(|| {
+        let opts = payload[49];
+        let hint = match payload.get(72) {
+            Some(1) => 0x80,
+            Some(2) => 0x40,
+            _ => 0,
+        };
+        (
+            Md4Hash(payload[33..49].try_into().expect("16 bytes")),
+            opts,
+            (opts | hint) & natt::TRANSPORTS,
+        )
+    });
     let now = Instant::now();
-    let tx = {
+    let fail = |reason: u8, key: Option<Md4Hash>| {
+        let f = natt::failure_frame(&buddy_id, reason);
+        let p = Packet::new(f[0], f[1], f[2..].to_vec());
+        let bytes = wrap(e, &p, key.as_ref(), (*from.ip()).into());
+        let _ = e.kad_tx.send(crate::kad::Cmd::SendUdp(from.into(), bytes));
+    };
+    let key = rv.and_then(|(h, o, _)| (o & 1 != 0).then_some(h));
+    let (tx, node) = {
         let mut st = e.state();
-        if st.buddy_serving.is_none() {
-            return;
-        }
         st.buddy_relays
             .retain(|_, t| now.duration_since(*t) < Duration::from_secs(60));
         let recent = st
             .buddy_relays
             .get(from.ip())
             .is_some_and(|t| now.duration_since(*t) < Duration::from_secs(2));
-        if recent || (st.buddy_relays.len() >= 30 && !st.buddy_relays.contains_key(from.ip())) {
+        if recent {
             return;
         }
+        let full = st.buddy_relays.len() >= 30;
         st.buddy_relays.insert(*from.ip(), now);
-        st.buddy_serving
-            .and_then(|sid| st.sessions.get(&sid))
-            .map(|s| s.tx.clone())
+        let served = st.buddy_serving.and_then(|sid| st.sessions.get(&sid));
+        let tx = served.map(|s| s.tx.clone());
+        let node = served.and_then(|s| s.user_hash).zip(st.buddy_node);
+        match (tx, full) {
+            (None, _) => {
+                drop(st);
+                if rv.is_some() {
+                    fail(natt::FAIL_NO_NODE, key);
+                }
+                return;
+            }
+            (Some(_), true) => {
+                st.buddy_relays.remove(from.ip());
+                drop(st);
+                if rv.is_some() {
+                    fail(natt::FAIL_LATER, key);
+                }
+                return;
+            }
+            (Some(tx), false) => (tx, node),
+        }
     };
-    let Some(tx) = tx else { return };
+    // Both sides named their transports and share none: the meeting would fail anyway.
+    if let (Some((_, _, asked)), Some((_, (_, opts)))) = (rv, node) {
+        let served = opts & natt::TRANSPORTS;
+        if asked != 0 && served != 0 && asked & served == 0 {
+            fail(natt::FAIL_NO_TRANSPORT, key);
+            return;
+        }
+    }
     let mut w = Vec::with_capacity(6 + payload.len() - 16);
     w.extend_from_slice(&from.ip().octets());
     w.extend_from_slice(&from.port().to_le_bytes());
@@ -165,6 +229,28 @@ fn relay_callback(e: &Engine, from: SocketAddrV4, payload: &[u8]) {
         w,
     );
     let _ = tx.send(crate::peer::Cmd::Send(p));
+    // `OP_NATT_ENDPOINT_HINT`: where the node's UDP is seen from, which its NAT keeps.
+    if let (Some((rhash, opts, _)), Some((node_hash, (at, node_opts)))) = (rv, node)
+        && opts & natt::HINT_BIT != 0
+        && natt::usable(e, *at.ip())
+    {
+        let mut h = Vec::with_capacity(56);
+        h.push(1);
+        h.extend_from_slice(&node_hash.0);
+        h.extend_from_slice(&buddy_id);
+        h.extend_from_slice(&payload[50..66]);
+        h.extend_from_slice(&at.ip().octets());
+        h.extend_from_slice(&at.port().to_le_bytes());
+        h.push(node_opts);
+        let key = (opts & 1 != 0).then_some(&rhash);
+        for p in [
+            Packet::new(proto::EMULE, op::NATT_ENDPOINT_HINT, h),
+            Packet::new(proto::EMULE, op::HOLEPUNCH, Vec::new()),
+        ] {
+            let bytes = wrap(e, &p, key, (*from.ip()).into());
+            let _ = e.kad_tx.send(crate::kad::Cmd::SendUdp(from.into(), bytes));
+        }
+    }
 }
 
 /// Uploader side: a waiting client asks for its queue rank.

@@ -149,6 +149,8 @@ pub mod emule_udp {
     pub const DIRECTCALLBACKREQ: u8 = 0x95;
     /// NAT-T: an empty datagram that opens the sender's NAT toward us.
     pub const HOLEPUNCH: u8 = 0xA1;
+    /// NAT-T: a Kad buddy tells a rendezvous requester where the node it serves is seen.
+    pub const NATT_ENDPOINT_HINT: u8 = 0xAA;
     pub const PORTTEST: u8 = 0xFE;
 }
 

@@ -150,7 +150,7 @@ struct Node {
     e: Engine,
     sock: std::sync::Arc<UdpSocket>,
     /// eD2K client UDP over IPv6 (reasks); Kad itself is IPv4 only.
-    sock6: Option<UdpSocket>,
+    sock6: Option<std::sync::Arc<UdpSocket>>,
     /// Our public IP as peers report it: the /24s that said so.
     ip_votes: HashMap<Ipv4Addr, HashSet<u32>>,
     me: KadId,
@@ -204,7 +204,7 @@ pub(crate) fn load_identity(dir: &std::path::Path) -> (KadId, u32) {
 pub async fn run(
     e: Engine,
     sock: std::sync::Arc<UdpSocket>,
-    sock6: Option<UdpSocket>,
+    sock6: Option<std::sync::Arc<UdpSocket>>,
     mut rx: mpsc::UnboundedReceiver<Cmd>,
 ) {
     let enabled = e.cfg().kad;
@@ -504,7 +504,7 @@ impl Node {
     async fn send_raw(&self, bytes: &[u8], to: SocketAddr) {
         let sock = match to {
             SocketAddr::V4(_) => Some(&*self.sock),
-            SocketAddr::V6(_) => self.sock6.as_ref(),
+            SocketAddr::V6(_) => self.sock6.as_deref(),
         };
         if let Some(sock) = sock {
             let _ = sock.send_to(bytes, to).await;
@@ -773,7 +773,7 @@ impl Node {
                 target,
                 user,
                 tcp_port,
-                ..
+                options,
             } => {
                 // Offer to relay for a firewalled node, if we are reachable and free.
                 let free = {
@@ -784,8 +784,11 @@ impl Node {
                             .is_none_or(|(_, _, t)| t.elapsed() > Duration::from_secs(120))
                 };
                 if !self.firewalled() && free && tcp_port != 0 {
-                    self.e.state().buddy_pending =
-                        Some((*from.ip(), user.to_md4(), Instant::now()));
+                    {
+                        let mut st = self.e.state();
+                        st.buddy_pending = Some((*from.ip(), user.to_md4(), Instant::now()));
+                        st.buddy_node = Some((from, options));
+                    }
                     let res = KadMsg::FindBuddyRes {
                         target,
                         user: KadId::from_md4(&self.e.user_hash),
@@ -1074,11 +1077,15 @@ impl Node {
                             crypt: kp::tag_u64(&tags, kt::ENCRYPTION).unwrap_or(0) as u8 & 0x07,
                             ipv6: None,
                         };
+                        let natt = kp::tag_u64(&tags, kt::ENCRYPTION).unwrap_or(0) & 0xC0 != 0
+                            && uport != 0;
                         n += usize::from(self.e.add_source(&file, &src, None));
                         self.e
                             .set_source(&file, SocketAddrV4::new(ip, port).into(), key, |s| {
                                 s.direct = Some(ip);
                                 s.udp_port = uport as u16;
+                                // NAT-T capable: a firewalled requester meets it there.
+                                s.kad_addr = natt.then(|| SocketAddrV4::new(ip, uport as u16));
                             });
                         continue;
                     }

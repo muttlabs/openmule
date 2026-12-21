@@ -448,6 +448,9 @@ pub struct State {
     pub kad_ip: Option<Ipv4Addr>,
     /// A firewalled node we offered to be a buddy for: (IP, user hash, when).
     pub buddy_pending: Option<(Ipv4Addr, Md4Hash, Instant)>,
+    /// The node we offered to serve: the UDP endpoint its buddy request came from (its
+    /// NAT keeps that port), and the connect options it declared. Endpoint hints name it.
+    pub buddy_node: Option<(SocketAddrV4, u8)>,
     /// The session with the firewalled node we are the buddy of.
     pub buddy_serving: Option<u64>,
     /// Our own buddy's Kad UDP address, while we are firewalled and have one.
@@ -878,6 +881,7 @@ impl Engine {
                 kad_ip: None,
                 ident: HashMap::new(),
                 buddy_pending: None,
+                buddy_node: None,
                 buddy_serving: None,
                 buddy: None,
                 direct_callbacks: HashMap::new(),
@@ -921,13 +925,15 @@ impl Engine {
         tokio::spawn(server::run(e.clone(), server_rx));
         tokio::spawn(server_udp::run(e.clone(), server_udp_rx));
         let udp = Arc::new(udp);
+        let udp6 = udp6.map(Arc::new);
         let (natt_on, obfuscation) = {
             let c = e.cfg();
             (c.nat_traversal && c.kad, c.obfuscation)
         };
         if natt_on {
-            match natt::Natt::new(udp.clone(), e.user_hash, obfuscation) {
+            match natt::Natt::new(udp.clone(), udp6.clone(), e.user_hash, obfuscation) {
                 Ok(n) => {
+                    n.set_our_ip6(e.state().ipv6.local);
                     let _ = e.natt.set(n);
                     tokio::spawn(natt::serve(e.clone()));
                 }
@@ -1208,6 +1214,9 @@ impl Engine {
                 tracing::info!("our IPv6 address: {ip}");
             }
             st.ipv6.local = local;
+            if let Some(n) = self.natt.get() {
+                n.set_our_ip6(local);
+            }
             // A new address has to be proved again.
             st.ipv6.verdict = ipv6::Verdict::None;
             st.ipv6.inbound_proof = None;
@@ -2803,6 +2812,14 @@ impl Engine {
                             s.state = SourceState::Connecting;
                             s.next_try = now + Duration::from_secs(60);
                             budget -= 1;
+                        } else if let (true, true, Some(k)) = (kad_up, natt_on, s.kad_addr)
+                            && rv_room > 0
+                        {
+                            kad_rv.push((None, k, u, d.hash, s.client_id, s.obfuscation));
+                            rv_room -= 1;
+                            s.state = SourceState::Connecting;
+                            s.next_try = now + Duration::from_secs(60);
+                            budget -= 1;
                         }
                         continue;
                     }
@@ -2815,7 +2832,7 @@ impl Engine {
                         } else if let (true, true, Some(k)) = (kad_up, natt_on, s.kad_addr)
                             && rv_room > 0
                         {
-                            kad_rv.push((b, k, u, d.hash, s.client_id, s.obfuscation));
+                            kad_rv.push((Some(b), k, u, d.hash, s.client_id, s.obfuscation));
                             rv_room -= 1;
                             s.state = SourceState::Connecting;
                             s.next_try = now + Duration::from_secs(60);
@@ -2866,8 +2883,11 @@ impl Engine {
             st.kad_callbacks.insert(*user, (*file, *id, now));
         }
         drop(st);
-        for ((buddy, buddy_id), target, user, file, _, crypt) in kad_rv {
-            natt::kad_rendezvous(self, buddy, buddy_id, target, user, file, crypt);
+        for (buddy, target, user, file, _, crypt) in kad_rv {
+            match buddy {
+                Some((b, id)) => natt::kad_rendezvous(self, b, id, target, user, file, crypt),
+                None => natt::direct_rendezvous(self, target, user, crypt),
+            }
         }
         for (to, p, user) in reasks {
             let bytes = reask::wrap(self, &p, user.as_ref(), to.ip());
@@ -2875,7 +2895,7 @@ impl Engine {
         }
         for (to, user, crypt, ..) in direct {
             tracing::debug!("asking firewalled source {to} for a direct callback");
-            let p = reask::direct_callback(self);
+            let p = reask::direct_callback(self, false);
             let bytes = reask::wrap(self, &p, crypt.then_some(&user), (*to.ip()).into());
             let _ = self.kad_tx.send(kad::Cmd::SendUdp(to.into(), bytes));
         }
@@ -3334,11 +3354,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    #[tokio::test]
-    async fn downloads_after_a_kad_buddy_rendezvous() {
-        let root = std::env::temp_dir().join(format!("openmule-kadrv-{}", util::random_u32()));
-        let config = |name: &str| {
-            let d = root.join(name);
+    /// Two engines on loopback, NAT-T on: alice shares a file, bob wants it from alice
+    /// as a firewalled Kad source (stand-in ID 7, expected by user hash).
+    async fn natt_pair(name: &str) -> (std::path::PathBuf, Engine, Engine, Vec<u8>) {
+        let root = std::env::temp_dir().join(format!("openmule-{name}-{}", util::random_u32()));
+        let config = |who: &str| {
+            let d = root.join(who);
             Config {
                 tcp_port: 0,
                 udp_port: 0,
@@ -3356,7 +3377,7 @@ mod tests {
         let (ca, cb) = (config("alice"), config("bob"));
         std::fs::create_dir_all(&ca.shared_dirs[0]).unwrap();
         let data: Vec<u8> = (0..1_000_000u32).map(|i| (i * 13 + i / 5) as u8).collect();
-        std::fs::write(ca.shared_dirs[0].join("kadrv.bin"), &data).unwrap();
+        std::fs::write(ca.shared_dirs[0].join("natt.bin"), &data).unwrap();
         let alice = Engine::start(ca).await.unwrap();
         let bob = Engine::start(cb).await.unwrap();
         for _ in 0..600 {
@@ -3367,11 +3388,10 @@ mod tests {
         }
         let f = alice.library()[0].file.clone();
         bob.add_download(f.hash, &f.name, f.size).unwrap();
-        let key = 7;
         assert!(bob.add_source(
             &f.hash,
             &msg::SourceAddr {
-                client_id: key,
+                client_id: 7,
                 port: alice.tcp_port,
                 user_hash: Some(alice.user_hash),
                 crypt: 0b011,
@@ -3381,37 +3401,12 @@ mod tests {
         ));
         bob.state()
             .kad_callbacks
-            .insert(alice.user_hash, (f.hash, key, Instant::now()));
-        let lo = Ipv4Addr::LOCALHOST;
-        // The buddy sees bob's request on its UDP socket and relays it to alice over TCP.
-        let buddy = tokio::net::UdpSocket::bind((lo, 0)).await.unwrap();
-        let SocketAddr::V4(buddy_addr) = buddy.local_addr().unwrap() else {
-            panic!()
-        };
-        let buddy_id = [9u8; 16];
-        natt::kad_rendezvous(
-            &bob,
-            buddy_addr,
-            buddy_id,
-            SocketAddrV4::new(lo, alice.udp_port),
-            alice.user_hash,
-            f.hash,
-            true,
-        );
-        let mut buf = [0u8; 512];
-        let (len, from) = buddy.recv_from(&mut buf).await.unwrap();
-        let p = openmule_proto::packet::Packet::decode_udp(&buf[..len]).unwrap();
-        assert_eq!(
-            p.opcode,
-            openmule_proto::opcodes::emule_udp::REASKCALLBACKUDP
-        );
-        assert_eq!(p.payload[..16], buddy_id);
-        let SocketAddr::V4(from) = from else { panic!() };
-        let mut fwd = from.ip().octets().to_vec();
-        fwd.extend_from_slice(&from.port().to_le_bytes());
-        fwd.extend_from_slice(&p.payload[16..]);
-        assert!(natt::on_forwarded(&alice, &fwd));
-        for _ in 0..600 {
+            .insert(alice.user_hash, (f.hash, 7, Instant::now()));
+        (root, alice, bob, data)
+    }
+
+    async fn natt_done(root: std::path::PathBuf, alice: Engine, bob: Engine, data: Vec<u8>) {
+        for _ in 0..300 {
             if bob
                 .downloads()
                 .first()
@@ -3421,10 +3416,162 @@ mod tests {
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        let got = std::fs::read(bob.cfg().incoming_dir.join("kadrv.bin")).unwrap();
+        let got = std::fs::read(bob.cfg().incoming_dir.join("natt.bin")).unwrap();
         assert!(got == data);
         alice.shutdown().await;
         bob.shutdown().await;
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Bob asks a stand-in buddy for alice; returns the buddy's socket and bob's request.
+    async fn ask_buddy(
+        bob: &Engine,
+        alice: &Engine,
+        target_port: u16,
+    ) -> (
+        tokio::net::UdpSocket,
+        SocketAddrV4,
+        openmule_proto::packet::Packet,
+    ) {
+        let lo = Ipv4Addr::LOCALHOST;
+        let buddy = tokio::net::UdpSocket::bind((lo, 0)).await.unwrap();
+        let SocketAddr::V4(buddy_addr) = buddy.local_addr().unwrap() else {
+            panic!()
+        };
+        let file = bob.downloads()[0].hash;
+        natt::kad_rendezvous(
+            bob,
+            buddy_addr,
+            [9u8; 16],
+            SocketAddrV4::new(lo, target_port),
+            alice.user_hash,
+            file,
+            true,
+        );
+        let mut buf = [0u8; 512];
+        let (len, from) = buddy.recv_from(&mut buf).await.unwrap();
+        let p = openmule_proto::packet::Packet::decode_udp(&buf[..len]).unwrap();
+        assert_eq!(
+            p.opcode,
+            openmule_proto::opcodes::emule_udp::REASKCALLBACKUDP
+        );
+        assert_eq!(p.payload[..16], [9u8; 16]);
+        assert_ne!(p.payload[49] & natt::HINT_BIT, 0);
+        let SocketAddr::V4(from) = from else { panic!() };
+        (buddy, from, p)
+    }
+
+    #[tokio::test]
+    async fn downloads_after_a_kad_buddy_rendezvous() {
+        let (root, alice, bob, data) = natt_pair("kadrv").await;
+        let (_buddy, from, p) = ask_buddy(&bob, &alice, alice.udp_port).await;
+        // The buddy relays bob's request to alice over TCP; she punches, bob dials.
+        let mut fwd = from.ip().octets().to_vec();
+        fwd.extend_from_slice(&from.port().to_le_bytes());
+        fwd.extend_from_slice(&p.payload[16..]);
+        assert!(natt::on_forwarded(&alice, &fwd));
+        natt_done(root, alice, bob, data).await;
+    }
+
+    #[tokio::test]
+    async fn dials_where_the_buddy_hints() {
+        let (root, alice, bob, data) = natt_pair("hint").await;
+        // The Kad record names a dead port; the buddy's hint names alice's real one.
+        let (buddy, from, p) = ask_buddy(&bob, &alice, 1).await;
+        alice
+            .natt
+            .get()
+            .unwrap()
+            .expect(Ipv4Addr::LOCALHOST, bob.user_hash);
+        let mut h = vec![1];
+        h.extend_from_slice(&alice.user_hash.0);
+        h.extend_from_slice(&[9u8; 16]);
+        h.extend_from_slice(&p.payload[50..66]);
+        h.extend_from_slice(&Ipv4Addr::LOCALHOST.octets());
+        h.extend_from_slice(&alice.udp_port.to_le_bytes());
+        h.push(0b011 | natt::TRANSPORTS);
+        let hint = openmule_proto::packet::Packet::new(
+            openmule_proto::opcodes::proto::EMULE,
+            openmule_proto::opcodes::emule_udp::NATT_ENDPOINT_HINT,
+            h,
+        );
+        buddy.send_to(&hint.encode_udp(), from).await.unwrap();
+        natt_done(root, alice, bob, data).await;
+    }
+
+    #[tokio::test]
+    async fn downloads_after_a_direct_natt_callback() {
+        let (root, alice, bob, data) = natt_pair("direct").await;
+        // Alice is a firewalled type 6 source; bob asks her straight at her Kad port.
+        alice.state().kad.firewalled = true;
+        let lo = Ipv4Addr::LOCALHOST;
+        natt::direct_rendezvous(
+            &bob,
+            SocketAddrV4::new(lo, alice.udp_port),
+            alice.user_hash,
+            true,
+        );
+        natt_done(root, alice, bob, data).await;
+    }
+
+    #[tokio::test]
+    async fn buddy_relays_a_rendezvous_with_a_hint() {
+        let (root, alice, bob, _) = natt_pair("relay").await;
+        bob.shutdown().await;
+        let lo = Ipv4Addr::LOCALHOST;
+        let node = SocketAddrV4::new(lo, 4999);
+        let node_hash = Md4Hash::digest(b"node");
+        let req = tokio::net::UdpSocket::bind((lo, 0)).await.unwrap();
+        let SocketAddr::V4(from) = req.local_addr().unwrap() else {
+            panic!()
+        };
+        let p = natt::rendezvous_request(&bob, &[9u8; 16], &Md4Hash::digest(b"file"));
+        // Nobody served yet: a failure frame naming the buddy ID.
+        reask::relay_callback(&alice, from, &p.payload);
+        let mut buf = [0u8; 256];
+        let (len, _) = req.recv_from(&mut buf).await.unwrap();
+        let f = natt::frame(&buf[..len], &bob.user_hash, lo.into()).unwrap();
+        assert_eq!(f, natt::failure_frame(&[9u8; 16], natt::FAIL_NO_NODE));
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        {
+            let mut st = alice.state();
+            st.sessions.insert(
+                77,
+                SessionInfo {
+                    addr: node.into(),
+                    user_hash: Some(node_hash),
+                    nick: String::new(),
+                    software: String::new(),
+                    tx,
+                    outgoing: false,
+                },
+            );
+            st.buddy_serving = Some(77);
+            st.buddy_node = Some((node, 0b011 | natt::TRANSPORTS));
+            st.buddy_relays.clear();
+        }
+        reask::relay_callback(&alice, from, &p.payload);
+        let Some(peer::Cmd::Send(fwd)) = rx.recv().await else {
+            panic!()
+        };
+        assert_eq!(fwd.opcode, openmule_proto::opcodes::emule::REASKCALLBACKTCP);
+        assert_eq!(fwd.payload[..4], from.ip().octets());
+        assert_eq!(fwd.payload[6..], p.payload[16..]);
+        // The hint names the node's endpoint, then a punch follows.
+        let (len, _) = req.recv_from(&mut buf).await.unwrap();
+        let plain = openmule_proto::crypt::decrypt_ed2k_udp(&buf[..len], &bob.user_hash, lo.into())
+            .unwrap_or_else(|| buf[..len].to_vec());
+        let hint = openmule_proto::packet::Packet::decode_udp(&plain).unwrap();
+        assert_eq!(
+            hint.opcode,
+            openmule_proto::opcodes::emule_udp::NATT_ENDPOINT_HINT
+        );
+        assert_eq!(hint.payload[1..17], node_hash.0);
+        assert_eq!(hint.payload[49..55], [127, 0, 0, 1, 0x87, 0x13]);
+        // A repeat within 2 s is dropped.
+        reask::relay_callback(&alice, from, &p.payload);
+        assert!(rx.try_recv().is_err());
+        alice.shutdown().await;
         let _ = std::fs::remove_dir_all(&root);
     }
 

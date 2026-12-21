@@ -8,7 +8,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
@@ -33,6 +33,17 @@ const UTP: u8 = 0x00;
 const QUIC: u8 = 0x01;
 const CAPS: u8 = 0x02;
 const CAPS_ACK: u8 = 0x03;
+/// `OP_NATT_FRAME_FAILED`: `<id 16><reason 1>`, a NAT-T request that will not be served.
+const FAILED: u8 = 0x04;
+pub const FAIL_NO_TRANSPORT: u8 = 1;
+pub const FAIL_LATER: u8 = 2;
+pub const FAIL_NO_NODE: u8 = 3;
+/// `OP_NATT_FRAME_IPV6HANDOFF`: a served node names its IPv6 for a QUIC dial there.
+const HANDOFF: u8 = 0x11;
+/// Rendezvous extension element: the requester's IPv6 UDP endpoint, `<ipv6 16><port 2>`.
+const EXT_UDP6: u8 = 0x01;
+/// Connect-option bit of a rendezvous request: send me an endpoint hint.
+pub const HINT_BIT: u8 = 0x20;
 /// The transports we serve, as connect-option bits: uTP and QUIC.
 pub const TRANSPORTS: u8 = 0x80 | 0x40;
 const OPT_QUIC: u8 = 0x40;
@@ -53,25 +64,76 @@ const MAX_CONNECTIONS: usize = 256;
 #[derive(Default)]
 struct Table {
     our_ip: Option<Ipv4Addr>,
+    our_ip6: Option<Ipv6Addr>,
     obfuscate: bool,
     /// IPs a rendezvous named, with the peer hash it vouched for.
-    expected: HashMap<Ipv4Addr, (Md4Hash, Instant)>,
+    expected: HashMap<IpAddr, (Md4Hash, Instant)>,
     /// Endpoints we obfuscate our datagrams to, with the peer's hash.
     keys: HashMap<SocketAddr, (Md4Hash, Instant)>,
     /// CAPS answered, by IP (one every 3 s).
-    acked: HashMap<Ipv4Addr, Instant>,
+    acked: HashMap<IpAddr, Instant>,
     /// Hole-punch infos seen, by peer hash (repeats within 10 s are dropped).
     seen: HashMap<Md4Hash, Instant>,
     /// Infos we did not ask for in the last minute.
     unsolicited: VecDeque<Instant>,
     /// Our CAPS waiting for an answer, by IP.
-    caps_wait: HashMap<Ipv4Addr, oneshot::Sender<u8>>,
-    /// Kad rendezvous waiting for the source's punch, by IP.
-    punch_wait: HashMap<Ipv4Addr, oneshot::Sender<SocketAddrV4>>,
+    caps_wait: HashMap<IpAddr, oneshot::Sender<u8>>,
+    /// Rendezvous waiting for the peer's punch, by peer hash.
+    waiting: HashMap<Md4Hash, Waiting>,
+    /// When something last came from an IP: it ends the punch schedules toward it.
+    heard: HashMap<IpAddr, Instant>,
+    /// Punch schedules running, by endpoint, with their generation.
+    schedules: HashMap<SocketAddr, u64>,
+    /// Port sweeps: one per address every 5 minutes, ten a minute in all.
+    sweeps: HashMap<IpAddr, Instant>,
+    sweep_log: VecDeque<Instant>,
+    /// Failure frames sent, by address (one every 3 s).
+    failed_sent: HashMap<IpAddr, Instant>,
+}
+
+/// A rendezvous waiting for the peer: its IP, and for a Kad buddy rendezvous the buddy we
+/// asked, the buddy ID and the file, which a hint or a failure frame from it must name.
+struct Waiting {
+    ip: IpAddr,
+    buddy: Option<(SocketAddrV4, [u8; 16], Md4Hash)>,
+    tx: mpsc::UnboundedSender<Heard>,
+}
+
+enum Heard {
+    Punch(SocketAddr),
+    Hint(SocketAddrV4),
+    Failed,
 }
 
 impl Table {
-    fn admitted(&self, ip: Ipv4Addr, within: Duration) -> Option<Md4Hash> {
+    fn heard(&mut self, ip: IpAddr) {
+        let now = Instant::now();
+        self.heard
+            .retain(|_, at| now.duration_since(*at) < Duration::from_secs(60));
+        self.heard.insert(ip, now);
+    }
+
+    /// Spends the sweep budget for `ip`, if it has any left.
+    fn take_sweep(&mut self, ip: IpAddr) -> bool {
+        let now = Instant::now();
+        self.sweeps
+            .retain(|_, at| now.duration_since(*at) < Duration::from_secs(300));
+        while self
+            .sweep_log
+            .front()
+            .is_some_and(|at| now.duration_since(*at) >= Duration::from_secs(60))
+        {
+            self.sweep_log.pop_front();
+        }
+        if self.sweeps.contains_key(&ip) || self.sweep_log.len() >= 10 {
+            return false;
+        }
+        self.sweeps.insert(ip, now);
+        self.sweep_log.push_back(now);
+        true
+    }
+
+    fn admitted(&self, ip: IpAddr, within: Duration) -> Option<Md4Hash> {
         self.expected
             .get(&ip)
             .filter(|(_, t)| t.elapsed() < within)
@@ -81,10 +143,14 @@ impl Table {
     /// Wraps a frame for `to`: obfuscated with the peer's hash when we can.
     fn wrap(&self, frame: Vec<u8>, to: SocketAddr, peer: Option<&Md4Hash>) -> Vec<u8> {
         let peer = peer.or(self.keys.get(&to).map(|(h, _)| h));
-        match (self.obfuscate, self.our_ip, peer) {
+        let ours = match to {
+            SocketAddr::V4(_) => self.our_ip.map(IpAddr::V4),
+            SocketAddr::V6(_) => self.our_ip6.map(IpAddr::V6),
+        };
+        match (self.obfuscate, ours, peer) {
             (true, Some(ip), Some(h)) => {
                 let [m, r1, r2] = util::random_bytes();
-                crypt::encrypt_ed2k_udp(&frame, h, ip.into(), m, u16::from_le_bytes([r1, r2]))
+                crypt::encrypt_ed2k_udp(&frame, h, ip, m, u16::from_le_bytes([r1, r2]))
             }
             _ => frame,
         }
@@ -106,6 +172,8 @@ pub struct Natt {
     table: Arc<Mutex<Table>>,
     inbox: mpsc::Sender<(SocketAddr, Vec<u8>)>,
     sock: Arc<UdpSocket>,
+    /// The client UDP socket on IPv6, when there is one: QUIC NAT-T rides it too.
+    sock6: Option<Arc<UdpSocket>>,
     own: Md4Hash,
     /// uTP streams by peer endpoint and the id their packets carry to us.
     utp: Mutex<HashMap<(SocketAddr, u16), UtpLink>>,
@@ -114,7 +182,12 @@ pub struct Natt {
 }
 
 impl Natt {
-    pub fn new(sock: Arc<UdpSocket>, own: Md4Hash, obfuscate: bool) -> io::Result<Self> {
+    pub fn new(
+        sock: Arc<UdpSocket>,
+        sock6: Option<Arc<UdpSocket>>,
+        own: Md4Hash,
+        obfuscate: bool,
+    ) -> io::Result<Self> {
         let table = Arc::new(Mutex::new(Table {
             obfuscate,
             ..Table::default()
@@ -123,6 +196,7 @@ impl Natt {
         let (utp_in, utp_accept) = mpsc::channel(16);
         let socket = Arc::new(Socket {
             sock: sock.clone(),
+            sock6: sock6.clone(),
             table: table.clone(),
             rx: Mutex::new(rx),
         });
@@ -141,6 +215,7 @@ impl Natt {
             table,
             inbox,
             sock,
+            sock6,
             own,
             utp: Mutex::new(HashMap::new()),
             utp_in,
@@ -156,38 +231,57 @@ impl Natt {
         self.table().our_ip = Some(ip);
     }
 
+    pub fn set_our_ip6(&self, ip: Option<Ipv6Addr>) {
+        self.table().our_ip6 = ip;
+    }
+
     /// A rendezvous named `ip` as the peer with `hash`: take its dial, and obfuscate to it.
-    pub fn expect(&self, ip: Ipv4Addr, hash: Md4Hash) {
+    pub fn expect(&self, ip: impl Into<IpAddr>, hash: Md4Hash) {
         let mut t = self.table();
         t.expected.retain(|_, (_, at)| at.elapsed() < ADMITTED);
-        t.expected.insert(ip, (hash, Instant::now()));
+        t.expected.insert(ip.into(), (hash, Instant::now()));
+    }
+
+    /// The socket for `to`'s address family.
+    fn sock_for(&self, to: &SocketAddr) -> Option<&UdpSocket> {
+        match to {
+            SocketAddr::V4(_) => Some(&self.sock),
+            SocketAddr::V6(_) => self.sock6.as_deref(),
+        }
     }
 
     /// Handles a NAT-T frame (`raw` starts with [`PROTO`], already de-obfuscated).
+    /// uTP and failure frames come over IPv4 only; QUIC and CAPS over either.
     pub fn receive(&self, from: SocketAddr, raw: &[u8]) {
-        let SocketAddr::V4(v4) = from else { return };
-        match raw.get(1) {
-            Some(&QUIC) if raw.len() > 2 => {
-                self.learn_key(v4);
+        let v4 = match from {
+            SocketAddr::V4(a) => Some(a),
+            SocketAddr::V6(_) => None,
+        };
+        match (raw.get(1), v4) {
+            (Some(&QUIC), _) if raw.len() > 2 => {
+                self.learn_key(from);
                 let _ = self.inbox.try_send((from, raw[2..].to_vec()));
             }
-            Some(&UTP) if raw.len() > 2 => {
-                self.learn_key(v4);
+            (Some(&UTP), Some(v4)) if raw.len() > 2 => {
+                self.learn_key(from);
                 self.utp_receive(v4, &raw[2..]);
             }
-            Some(&CAPS) => self.answer_caps(v4, &raw[2..]),
-            Some(&CAPS_ACK) => self.on_caps_ack(v4, &raw[2..]),
+            (Some(&CAPS), _) => self.answer_caps(from, &raw[2..]),
+            (Some(&CAPS_ACK), _) => self.on_caps_ack(from, &raw[2..]),
+            (Some(&FAILED), Some(v4)) => self.on_failed(v4, &raw[2..]),
+            (Some(&HANDOFF), None) => self.on_handoff(from, &raw[2..]),
             _ => {}
         }
     }
 
     /// Obfuscates to an expected peer at whatever port its NAT shows (the server may
     /// have seen another).
-    fn learn_key(&self, from: SocketAddrV4) {
+    fn learn_key(&self, from: SocketAddr) {
         let mut t = self.table();
-        if let Some(h) = t.admitted(*from.ip(), ADMITTED) {
+        if let Some(h) = t.admitted(from.ip(), ADMITTED) {
+            t.heard(from.ip());
             t.keys.retain(|_, (_, at)| at.elapsed() < ADMITTED);
-            t.keys.entry(from.into()).or_insert((h, Instant::now()));
+            t.keys.entry(from).or_insert((h, Instant::now()));
         }
     }
 
@@ -200,7 +294,10 @@ impl Natt {
         let id = utp::local_id(&h);
         let key = (SocketAddr::V4(from), id);
         let mut conns = self.utp.lock().expect("utp streams");
-        let admitted = self.table().admitted(*from.ip(), ADMITTED).is_some();
+        let admitted = self
+            .table()
+            .admitted((*from.ip()).into(), ADMITTED)
+            .is_some();
         // The peer's NAT showed another port than the one we met it at: follow it.
         if !conns.contains_key(&key) && h.ty != utp::ST_SYN && admitted {
             let moved = conns
@@ -268,9 +365,10 @@ impl Natt {
 
     /// Asks `to` which transports it serves: up to three CAPS, 500 ms apart, and 1.5 s
     /// for the answer's options.
-    async fn probe(&self, to: SocketAddrV4, peer: Md4Hash) -> Option<u8> {
+    async fn probe(&self, to: SocketAddr, peer: Md4Hash) -> Option<u8> {
+        let sock = self.sock_for(&to)?;
         let (tx, rx) = oneshot::channel();
-        self.table().caps_wait.insert(*to.ip(), tx);
+        self.table().caps_wait.insert(to.ip(), tx);
         let caps = Caps {
             options: TRANSPORTS,
             sender: self.own,
@@ -281,8 +379,8 @@ impl Natt {
         frame.extend_from_slice(&caps.encode());
         let send = async {
             for _ in 0..3 {
-                let bytes = self.table().wrap(frame.clone(), to.into(), Some(&peer));
-                let _ = self.sock.send_to(&bytes, SocketAddr::V4(to)).await;
+                let bytes = self.table().wrap(frame.clone(), to, Some(&peer));
+                let _ = sock.send_to(&bytes, to).await;
                 tokio::time::sleep(Duration::from_millis(500)).await;
             }
             std::future::pending::<()>().await;
@@ -292,41 +390,94 @@ impl Natt {
             _ = send => None,
             _ = tokio::time::sleep(Duration::from_millis(1500)) => None,
         };
-        self.table().caps_wait.remove(to.ip());
+        self.table().caps_wait.remove(&to.ip());
         answer
     }
 
-    fn on_caps_ack(&self, from: SocketAddrV4, p: &[u8]) {
+    fn on_caps_ack(&self, from: SocketAddr, p: &[u8]) {
         let Some(caps) = Caps::decode(p) else { return };
         if caps.sender == Md4Hash::default() || caps.options == 0 || caps.peer != self.own {
             return;
         }
-        if let Some(tx) = self.table().caps_wait.remove(from.ip()) {
+        if let Some(tx) = self.table().caps_wait.remove(&from.ip()) {
             let _ = tx.send(caps.options);
         }
     }
 
-    /// A peer's `OP_HOLEPUNCH` reached us: a Kad rendezvous waiting for it dials there.
-    pub fn punched(&self, from: SocketAddrV4) {
-        if let Some(tx) = self.table().punch_wait.remove(from.ip()) {
-            let _ = tx.send(from);
+    /// A peer's `OP_HOLEPUNCH` reached us: our punches toward it stop, and a rendezvous
+    /// waiting for it dials where it came from (a swept port, maybe).
+    pub fn punched(&self, from: SocketAddr) {
+        let mut t = self.table();
+        t.heard(from.ip());
+        for w in t.waiting.values().filter(|w| w.ip == from.ip()) {
+            let _ = w.tx.send(Heard::Punch(from));
         }
     }
 
+    /// A source we asked through its buddy hands us its IPv6: dial QUIC where the frame
+    /// came from (its firewall is open toward us now).
+    fn on_handoff(&self, from: SocketAddr, p: &[u8]) {
+        if p.len() < 25 || p[0] != 1 || p[1] & 0x01 == 0 || p[22] & OPT_QUIC == 0 {
+            return;
+        }
+        let peer = Md4Hash(p[6..22].try_into().expect("16 bytes"));
+        let mut t = self.table();
+        if let Some(w) = t.waiting.get(&peer) {
+            let _ = w.tx.send(Heard::Punch(from));
+            t.expected.insert(from.ip(), (peer, Instant::now()));
+            t.heard(from.ip());
+        }
+    }
+
+    /// A failure frame from the buddy we asked, or from the peer itself: stop waiting,
+    /// unless it only says "later".
+    fn on_failed(&self, from: SocketAddrV4, p: &[u8]) {
+        let Some(id) = p.get(..16).filter(|id| **id != [0; 16]) else {
+            return;
+        };
+        if p[16..].first().is_none_or(|r| *r == FAIL_LATER) {
+            return;
+        }
+        let t = self.table();
+        for (peer, w) in &t.waiting {
+            let by_buddy = w.buddy.is_some_and(|(b, bid, _)| b == from && bid == id);
+            let by_peer = w.ip == IpAddr::V4(*from.ip()) && peer.0 == id;
+            if by_buddy || by_peer {
+                tracing::debug!("NAT-T: {from} says the rendezvous with {peer} fails");
+                let _ = w.tx.send(Heard::Failed);
+            }
+        }
+    }
+
+    /// Tells `to` that its NAT-T request will not be served, at most once every 3 s.
+    fn send_failure(&self, to: SocketAddrV4, id: &[u8; 16], reason: u8, key: Option<&Md4Hash>) {
+        let bytes = {
+            let mut t = self.table();
+            let now = Instant::now();
+            t.failed_sent
+                .retain(|_, at| now.duration_since(*at) < Duration::from_secs(3));
+            if t.failed_sent.insert((*to.ip()).into(), now).is_some() {
+                return;
+            }
+            t.wrap(failure_frame(id, reason), to.into(), key)
+        };
+        let _ = self.sock.try_send_to(&bytes, to.into());
+    }
+
     /// Answers a capability request from a peer a rendezvous announced: we serve QUIC.
-    fn answer_caps(&self, from: SocketAddrV4, p: &[u8]) {
+    fn answer_caps(&self, from: SocketAddr, p: &[u8]) {
         let Some(caps) = Caps::decode(p) else { return };
         if caps.peer != Md4Hash::default() && caps.peer != self.own {
             return;
         }
         let bytes = {
             let mut t = self.table();
-            if t.admitted(*from.ip(), VOUCHED).is_none() {
+            if t.admitted(from.ip(), VOUCHED).is_none() {
                 return;
             }
             t.acked
                 .retain(|_, at| at.elapsed() < Duration::from_secs(3));
-            if t.acked.len() >= 256 || t.acked.insert(*from.ip(), Instant::now()).is_some() {
+            if t.acked.len() >= 256 || t.acked.insert(from.ip(), Instant::now()).is_some() {
                 return;
             }
             let ack = Caps {
@@ -337,24 +488,74 @@ impl Natt {
             };
             let mut frame = vec![PROTO, CAPS_ACK];
             frame.extend_from_slice(&ack.encode());
-            t.wrap(frame, from.into(), Some(&caps.sender))
+            t.wrap(frame, from, Some(&caps.sender))
         };
-        let _ = self.sock.try_send_to(&bytes, from.into());
+        if let Some(sock) = self.sock_for(&from) {
+            let _ = sock.try_send_to(&bytes, from);
+        }
     }
 
     /// Punches our NAT toward `to`: every 100 ms for half a second, so the peer's first
-    /// punch finds the mapping open.
-    // shortcut: no port sweep (±16 ports) for NATs that remap; add it if punches miss.
-    pub fn punch(&self, to: SocketAddrV4, peer: Md4Hash, obfuscated: bool) {
+    /// punch finds the mapping open. With `sweep`, and nothing heard from the peer by
+    /// then, one port of `to ± 16` per 175 ms step after it (nearest first, the given
+    /// endpoint punched before each), for NATs that map the peer a few ports away. The
+    /// last punch goes to the given endpoint again. A new schedule for the same endpoint
+    /// replaces this one; anything from the peer's address ends it.
+    // shortcut: no 1 s hold of the sweep while a dial packet goes out; add it if a NAT
+    // that keeps only the last port sent to drops our dials.
+    pub fn punch(&self, to: impl Into<SocketAddr>, peer: Md4Hash, obfuscated: bool, sweep: bool) {
+        let to: SocketAddr = to.into();
+        let Some(sock) = self.sock_for(&to).map(|_| match to {
+            SocketAddr::V4(_) => self.sock.clone(),
+            SocketAddr::V6(_) => self.sock6.clone().expect("checked"),
+        }) else {
+            return;
+        };
+        // IPv6 has no NAT to remap ports: only its firewall to open.
+        let sweep = sweep && to.is_ipv4();
         let plain = Packet::new(proto::EMULE, emule_udp::HOLEPUNCH, Vec::new()).encode_udp();
-        let bytes = self
-            .table()
-            .wrap(plain, to.into(), obfuscated.then_some(&peer));
-        let sock = self.sock.clone();
+        let (bytes, generation) = {
+            let mut t = self.table();
+            let g = t.schedules.get(&to).map_or(0, |g| g + 1);
+            t.schedules.insert(to, g);
+            (t.wrap(plain, to, obfuscated.then_some(&peer)), g)
+        };
+        let table = self.table.clone();
+        let started = Instant::now();
         tokio::spawn(async move {
+            let stop = || {
+                let t = table.lock().expect("natt table");
+                t.schedules.get(&to) != Some(&generation)
+                    || t.heard.get(&to.ip()).is_some_and(|at| *at > started)
+            };
+            let send = |a: SocketAddr| {
+                let _ = sock.try_send_to(&bytes, a);
+            };
+            let mut ended = false;
             for _ in 0..5 {
-                let _ = sock.send_to(&bytes, SocketAddr::V4(to)).await;
+                if stop() {
+                    ended = true;
+                    break;
+                }
+                send(to);
                 tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            let swept = !ended && sweep && table.lock().expect("natt table").take_sweep(to.ip());
+            if swept {
+                tracing::debug!("NAT-T: sweeping the ports around {to}");
+                for port in swept_ports(to.port()) {
+                    if stop() {
+                        break;
+                    }
+                    send(to);
+                    send(SocketAddr::new(to.ip(), port));
+                    tokio::time::sleep(Duration::from_millis(175)).await;
+                }
+                send(to);
+            }
+            let mut t = table.lock().expect("natt table");
+            if t.schedules.get(&to) == Some(&generation) {
+                t.schedules.remove(&to);
             }
         });
     }
@@ -386,11 +587,11 @@ impl Natt {
     }
 
     /// Dials `to` and opens the eD2K stream to the peer with hash `peer`.
-    pub async fn connect(&self, to: SocketAddrV4, peer: Md4Hash) -> io::Result<Link> {
-        self.table().keys.insert(to.into(), (peer, Instant::now()));
+    pub async fn connect(&self, to: SocketAddr, peer: Md4Hash) -> io::Result<Link> {
+        self.table().keys.insert(to, (peer, Instant::now()));
         let c = self
             .endpoint
-            .connect_with(self.client.clone(), to.into(), "amule")
+            .connect_with(self.client.clone(), to, "amule")
             .map_err(io::Error::other)?;
         let conn = timeout(Duration::from_secs(10), c)
             .await
@@ -544,7 +745,7 @@ pub fn on_info(e: &Engine, h: HolePunch) {
 }
 
 /// A peer address a rendezvous may name: public, and neither banned nor filtered.
-fn usable(e: &Engine, ip: Ipv4Addr) -> bool {
+pub(crate) fn usable(e: &Engine, ip: Ipv4Addr) -> bool {
     let odd = ip.is_unspecified()
         || (ip.is_loopback() && !cfg!(test))
         || ip.is_private()
@@ -556,6 +757,7 @@ fn usable(e: &Engine, ip: Ipv4Addr) -> bool {
 
 /// `OP_REASKCALLBACKUDP` with `OP_RENDEZVOUS`, to a firewalled source's Kad buddy:
 /// `<buddy id 16><zero 16><A0><our hash 16><options 1><file 16><our ip 4><udp port 2><hint 1>`.
+/// The options name our transports and ask the buddy for an endpoint hint.
 pub fn rendezvous_request(e: &Engine, buddy_id: &[u8; 16], file: &Md4Hash) -> Packet {
     let (crypt, ip) = {
         let c = e.cfg().obfuscation;
@@ -566,16 +768,122 @@ pub fn rendezvous_request(e: &Engine, buddy_id: &[u8; 16], file: &Md4Hash) -> Pa
     p.extend_from_slice(&[0; 16]);
     p.push(RENDEZVOUS);
     p.extend_from_slice(&e.user_hash.0);
-    p.push(crypt | TRANSPORTS);
+    p.push(crypt | TRANSPORTS | HINT_BIT);
     p.extend_from_slice(&file.0);
     p.extend_from_slice(&ip.unwrap_or(Ipv4Addr::UNSPECIFIED).octets());
     p.extend_from_slice(&e.udp_port.to_le_bytes());
     p.push(2); // we prefer QUIC
+    // Our IPv6 endpoint: the source may hand us its own there, for a QUIC dial.
+    if let Some((ip6, port)) = our_udp6(e) {
+        p.extend_from_slice(&[EXT_UDP6, 18]);
+        p.extend_from_slice(&ip6.octets());
+        p.extend_from_slice(&port.to_le_bytes());
+    }
     Packet::new(proto::EMULE, emule_udp::REASKCALLBACKUDP, p)
 }
 
+/// Our global IPv6 and the port of the IPv6 client UDP socket, when NAT-T can use them.
+fn our_udp6(e: &Engine) -> Option<(Ipv6Addr, u16)> {
+    let port = e.natt.get()?.sock6.as_ref()?.local_addr().ok()?.port();
+    Some((e.state().ipv6.local?, port))
+}
+
+/// The first `EXT_UDP6` element of a rendezvous extension block, if it is usable.
+fn ext_udp6(mut b: &[u8]) -> Option<SocketAddrV6> {
+    let mut found = None;
+    while !b.is_empty() {
+        let (&[ty, len], rest) = b.split_first_chunk::<2>()?;
+        let value = rest.get(..len as usize)?;
+        if ty == EXT_UDP6 && value.len() >= 18 && found.is_none() {
+            let ip = Ipv6Addr::from(<[u8; 16]>::try_from(&value[..16]).expect("16 bytes"));
+            let port = u16::from_le_bytes([value[16], value[17]]);
+            if port != 0 && openmule_proto::msg::is_global_v6(&ip) {
+                found = Some(SocketAddrV6::new(ip, port, 0, 0));
+            }
+        }
+        b = &rest[len as usize..];
+    }
+    found
+}
+
+/// The `0xB2 11` frame: `<version 1><flags 1><client id 4><our hash 16><options 1>
+/// <tcp port 2><our ipv6 16>`; the flags say caps, answer, and that the IPv6 is there.
+fn handoff_frame(e: &Engine, ip6: Ipv6Addr) -> Vec<u8> {
+    let id = e.state().our_id();
+    let mut f = vec![PROTO, HANDOFF, 1, 0x04 | 0x02 | 0x01];
+    f.extend_from_slice(&id.to_le_bytes());
+    f.extend_from_slice(&e.user_hash.0);
+    f.push(OPT_QUIC);
+    f.extend_from_slice(&e.tcp_port.to_le_bytes());
+    f.extend_from_slice(&ip6.octets());
+    f
+}
+
+/// Served side of an IPv6 handoff: expect and punch the requester's IPv6 endpoint, and
+/// send it our handoff frame every 2 s until it answers or 30 s pass. It dials QUIC.
+fn hand_off(e: &Engine, to: SocketAddrV6, peer: Md4Hash, crypt: bool) {
+    let (Some(n), Some((ip6, _))) = (e.natt.get(), our_udp6(e)) else {
+        return;
+    };
+    let to = SocketAddr::V6(to);
+    if e.state().blocked_addr(&to) {
+        return;
+    }
+    tracing::debug!("NAT-T: handing {to} our IPv6");
+    n.expect(to.ip(), peer);
+    n.punch(to, peer, crypt, false);
+    let frame = handoff_frame(e, ip6);
+    let e = e.clone();
+    tokio::spawn(async move {
+        let started = Instant::now();
+        while started.elapsed() < VOUCHED {
+            let Some(n) = e.natt.get() else { return };
+            let bytes = {
+                let t = n.table();
+                if t.heard.get(&to.ip()).is_some_and(|at| *at > started) {
+                    return;
+                }
+                t.wrap(frame.clone(), to, crypt.then_some(&peer))
+            };
+            if let Some(sock) = n.sock_for(&to) {
+                let _ = sock.try_send_to(&bytes, to);
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+    });
+}
+
+/// The `0xB2 04` frame: `<id 16><reason 1>`.
+pub fn failure_frame(id: &[u8; 16], reason: u8) -> Vec<u8> {
+    let mut f = vec![PROTO, FAILED];
+    f.extend_from_slice(id);
+    f.push(reason);
+    f
+}
+
+/// The ports a sweep tries around `given`, nearest first, within 1024–65535.
+fn swept_ports(given: u16) -> Vec<u16> {
+    (1..=16i32)
+        .flat_map(|d| [i32::from(given) + d, i32::from(given) - d])
+        .filter(|p| (1024..=65535).contains(p))
+        .map(|p| p as u16)
+        .collect()
+}
+
+/// How a rendezvous we started asks the peer to punch back.
+pub(crate) struct Ask {
+    /// Where the request goes and its bytes (sent up to `tries` times, `every` apart).
+    pub to: SocketAddr,
+    pub bytes: Vec<u8>,
+    pub tries: u32,
+    pub every: Duration,
+    /// For a Kad buddy rendezvous: the buddy, its ID and the file.
+    pub buddy: Option<(SocketAddrV4, [u8; 16], Md4Hash)>,
+}
+
 /// Asks firewalled source `peer` (Kad endpoint `target`) through its buddy to punch
-/// toward us, punches back, and dials where its punch came from (or `target` after 3 s).
+/// toward us, punches back, and dials where its punch came from (or where the buddy's
+/// hint and the record say it is, after 3 s).
 pub(crate) fn kad_rendezvous(
     e: &Engine,
     buddy: SocketAddrV4,
@@ -585,31 +893,34 @@ pub(crate) fn kad_rendezvous(
     file: Md4Hash,
     crypt: bool,
 ) {
-    let Some(n) = e.natt.get() else { return };
-    let (tx, rx) = oneshot::channel();
-    n.expect(*target.ip(), peer);
-    n.table().punch_wait.insert(*target.ip(), tx);
-    n.punch(target, peer, crypt);
     // Plain, as any reask through a buddy: the buddy's key is not known.
-    let req = rendezvous_request(e, &buddy_id, &file).encode_udp();
+    let bytes = rendezvous_request(e, &buddy_id, &file).encode_udp();
     tracing::debug!("NAT-T: asking {target} through its Kad buddy {buddy}");
-    let _ = e
-        .kad_tx
-        .send(crate::kad::Cmd::SendUdp(buddy.into(), req.clone()));
-    let e = e.clone();
-    tokio::spawn(async move {
-        let to = match timeout(Duration::from_secs(3), rx).await {
-            Ok(Ok(from)) => from,
-            _ => {
-                let _ = e.kad_tx.send(crate::kad::Cmd::SendUdp(buddy.into(), req));
-                target
-            }
-        };
-        if let Some(n) = e.natt.get() {
-            n.table().punch_wait.remove(target.ip());
-        }
-        dial(e, to, peer).await;
-    });
+    let ask = Ask {
+        to: buddy.into(),
+        bytes,
+        tries: 3,
+        every: Duration::from_secs(5),
+        buddy: Some((buddy, buddy_id, file)),
+    };
+    meet(e, target, peer, crypt, Some(ask), Duration::from_secs(3));
+}
+
+/// Asks a firewalled type 6 source at its Kad endpoint `target` for a NAT-T callback
+/// (`OP_DIRECTCALLBACKREQ` with our transports), punches it, and dials where its punch
+/// came from, or `target` after 1 s.
+pub(crate) fn direct_rendezvous(e: &Engine, target: SocketAddrV4, peer: Md4Hash, crypt: bool) {
+    let p = crate::reask::direct_callback(e, true);
+    let bytes = crate::reask::wrap(e, &p, crypt.then_some(&peer), (*target.ip()).into());
+    tracing::debug!("NAT-T: asking {target} for a direct NAT-T callback");
+    let ask = Ask {
+        to: target.into(),
+        bytes,
+        tries: 3,
+        every: Duration::from_secs(2),
+        buddy: None,
+    };
+    meet(e, target, peer, crypt, Some(ask), Duration::from_secs(1));
 }
 
 /// Our Kad buddy forwards a rendezvous (`OP_REASKCALLBACKTCP`): `<requester ip 4><udp
@@ -632,16 +943,59 @@ pub fn on_forwarded(e: &Engine, p: &[u8]) -> bool {
     if !declared || hash == Md4Hash::default() || port == 0 || !usable(e, ip) {
         return true;
     }
+    let to = SocketAddrV4::new(ip, port);
+    let crypt = options & 1 != 0;
     if n.admit_info(&hash, false) {
-        rendezvous(
-            e,
-            SocketAddrV4::new(ip, port),
-            hash,
-            options & 1 != 0,
-            false,
-        );
+        rendezvous(e, to, hash, crypt, false);
+        if let Some(v6) = body.get(57..).and_then(ext_udp6) {
+            hand_off(e, v6, hash, crypt);
+        }
+    } else {
+        n.send_failure(to, &e.user_hash.0, FAIL_LATER, crypt.then_some(&hash));
     }
     true
+}
+
+/// A firewalled source of ours (type 6) is asked for a NAT-T callback straight from
+/// the requester's endpoint: punch it (no sweep: a forged request should cost little).
+pub(crate) fn on_direct(e: &Engine, from: SocketAddrV4, hash: Md4Hash, options: u8) {
+    let Some(n) = e.natt.get() else { return };
+    if hash == Md4Hash::default() || !usable(e, *from.ip()) {
+        return;
+    }
+    let crypt = options & 1 != 0;
+    if !n.admit_info(&hash, false) {
+        n.send_failure(from, &e.user_hash.0, FAIL_LATER, crypt.then_some(&hash));
+        return;
+    }
+    tracing::debug!("NAT-T: direct callback request from {from}");
+    n.expect(*from.ip(), hash);
+    n.punch(from, hash, crypt, false);
+}
+
+/// A buddy's `OP_NATT_ENDPOINT_HINT`: `<version 1><target 16><buddy id 16><file 16>
+/// <ip 4><udp port 2><options 1>`, where the source it serves is seen from.
+pub fn on_hint(e: &Engine, from: SocketAddrV4, p: &[u8]) {
+    let Some(n) = e.natt.get() else { return };
+    if p.len() != 56 || p[0] != 1 {
+        return;
+    }
+    let target = Md4Hash(p[1..17].try_into().expect("16 bytes"));
+    let ip = Ipv4Addr::new(p[49], p[50], p[51], p[52]);
+    let port = u16::from_le_bytes([p[53], p[54]]);
+    if port == 0 || !usable(e, ip) {
+        return;
+    }
+    let t = n.table();
+    let Some(w) = t.waiting.get(&target) else {
+        return;
+    };
+    let named = w
+        .buddy
+        .is_some_and(|(b, id, file)| b == from && id[..] == p[17..33] && file.0[..] == p[33..49]);
+    if named {
+        let _ = w.tx.send(Heard::Hint(SocketAddrV4::new(ip, port)));
+    }
 }
 
 /// Meets the peer at `to`: expect it, punch, and dial it when we asked for the punch.
@@ -651,40 +1005,144 @@ pub(crate) fn rendezvous(e: &Engine, to: SocketAddrV4, peer: Md4Hash, crypt: boo
         "NAT-T: punching {to} ({})",
         if asked { "we dial" } else { "it dials" }
     );
-    n.expect(*to.ip(), peer);
-    n.punch(to, peer, crypt);
     if asked {
-        let e = e.clone();
-        tokio::spawn(async move {
-            // Let our punches open our NAT before the first Initial leaves.
-            tokio::time::sleep(Duration::from_millis(300)).await;
-            dial(e, to, peer).await;
-        });
+        // Let our punches open our NAT before the first Initial leaves.
+        meet(e, to, peer, crypt, None, Duration::from_millis(300));
+    } else {
+        n.expect(*to.ip(), peer);
+        n.punch(to, peer, crypt, true);
     }
+}
+
+/// The dialling side of a rendezvous: expects and punches `target`, sends the request in
+/// `ask`, and dials the peer's first punch at once, wherever it comes from. Without one
+/// after `wait`, it dials the hinted endpoint, then `target`, 5 s apart. It ends on a
+/// session with the peer, a failure frame, a punch, or after 45 s.
+fn meet(
+    e: &Engine,
+    target: SocketAddrV4,
+    peer: Md4Hash,
+    crypt: bool,
+    ask: Option<Ask>,
+    wait: Duration,
+) {
+    let Some(n) = e.natt.get() else { return };
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    n.expect(*target.ip(), peer);
+    n.table().waiting.insert(
+        peer,
+        Waiting {
+            ip: (*target.ip()).into(),
+            buddy: ask.as_ref().and_then(|a| a.buddy),
+            tx: tx.clone(),
+        },
+    );
+    n.punch(target, peer, crypt, true);
+    let e = e.clone();
+    tokio::spawn(async move {
+        use tokio::time::{Instant as At, sleep_until};
+        let start = At::now();
+        let send = |a: &Ask| {
+            let _ = e
+                .kad_tx
+                .send(crate::kad::Cmd::SendUdp(a.to, a.bytes.clone()));
+        };
+        let mut sent = 0;
+        if let Some(a) = &ask {
+            send(a);
+            sent = 1;
+        }
+        let mut next_ask = start + ask.as_ref().map_or(Duration::ZERO, |a| a.every);
+        let mut fallback = vec![SocketAddr::V4(target)];
+        let mut dialled: Vec<SocketAddr> = Vec::new();
+        let mut next_dial = start + wait;
+        let mut fell_back = false;
+        let end = start + Duration::from_secs(45);
+        let dial_at = |to: SocketAddr, dialled: &mut Vec<SocketAddr>| {
+            if !dialled.contains(&to) {
+                dialled.push(to);
+                tokio::spawn(dial(e.clone(), to, peer));
+            }
+        };
+        loop {
+            let asking = ask.as_ref().filter(|a| sent < a.tries);
+            let undialled = fallback.iter().find(|a| !dialled.contains(a)).copied();
+            tokio::select! {
+                h = rx.recv() => match h {
+                    Some(Heard::Punch(from)) => {
+                        tracing::debug!("NAT-T: {from} punched back");
+                        dial_at(from, &mut dialled);
+                        break;
+                    }
+                    Some(Heard::Hint(at)) if !fallback.contains(&at.into()) => {
+                        tracing::debug!("NAT-T: the buddy says {peer} is at {at}");
+                        if let Some(n) = e.natt.get() {
+                            n.expect(*at.ip(), peer);
+                            n.punch(at, peer, crypt, true);
+                        }
+                        fallback.insert(0, at.into());
+                        if fell_back {
+                            dial_at(at.into(), &mut dialled);
+                        }
+                    }
+                    Some(Heard::Hint(_)) => {}
+                    Some(Heard::Failed) | None => break,
+                },
+                _ = sleep_until(next_ask), if asking.is_some() => {
+                    if let Some(a) = asking {
+                        send(a);
+                    }
+                    sent += 1;
+                    next_ask += ask.as_ref().map_or(Duration::ZERO, |a| a.every);
+                }
+                _ = sleep_until(next_dial), if undialled.is_some() => {
+                    if let Some(to) = undialled {
+                        dial_at(to, &mut dialled);
+                    }
+                    fell_back = true;
+                    next_dial += Duration::from_secs(5);
+                }
+                _ = sleep_until(end) => break,
+                _ = tokio::time::sleep(Duration::from_millis(500)) => {
+                    if e.state().sessions.values().any(|s| s.user_hash == Some(peer)) {
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some(n) = e.natt.get() {
+            let mut t = n.table();
+            if t.waiting.get(&peer).is_some_and(|w| w.tx.same_channel(&tx)) {
+                t.waiting.remove(&peer);
+            }
+        }
+    });
 }
 
 /// Dials over the transport the peer's CAPS answer names, the other one if that fails.
 /// A peer that does not answer gets uTP first, which every client with NAT-T but
 /// emule-qt serves, and QUIC next.
-async fn dial(e: Engine, to: SocketAddrV4, peer: Md4Hash) {
+/// IPv6 takes QUIC only.
+async fn dial(e: Engine, to: SocketAddr, peer: Md4Hash) {
     let Some(n) = e.natt.get() else { return };
-    let order: &[u8] = match n.probe(to, peer).await {
-        Some(o) if o & OPT_QUIC != 0 && o & OPT_UTP != 0 => &[QUIC, UTP],
-        Some(o) if o & OPT_QUIC != 0 => &[QUIC],
-        Some(_) => &[UTP],
-        None => &[UTP, QUIC],
+    let order: &[u8] = match (to, n.probe(to, peer).await) {
+        (SocketAddr::V6(_), _) => &[QUIC],
+        (_, Some(o)) if o & OPT_QUIC != 0 && o & OPT_UTP != 0 => &[QUIC, UTP],
+        (_, Some(o)) if o & OPT_QUIC != 0 => &[QUIC],
+        (_, Some(_)) => &[UTP],
+        (_, None) => &[UTP, QUIC],
     };
     for t in order {
-        let res = if *t == QUIC {
-            match n.connect(to, peer).await {
+        let res = match (*t, to) {
+            (QUIC, _) => match n.connect(to, peer).await {
                 Ok(link) => return run(e.clone(), link, true).await,
                 Err(err) => err,
-            }
-        } else {
-            match n.connect_utp(to, peer).await {
-                Ok(s) => return run_utp(e.clone(), s, to.into(), true).await,
+            },
+            (_, SocketAddr::V4(v4)) => match n.connect_utp(v4, peer).await {
+                Ok(s) => return run_utp(e.clone(), s, to, true).await,
                 Err(err) => err,
-            }
+            },
+            _ => continue,
         };
         tracing::debug!("NAT-T dial to {to} ({}): {res}", name(*t));
     }
@@ -717,20 +1175,17 @@ pub async fn serve(e: Engine) {
                 return;
             }
         };
-        let SocketAddr::V4(from) = inc.remote_address() else {
-            inc.ignore();
-            continue;
-        };
+        let from = unmapped(inc.remote_address());
         let (admitted, peer) = {
             let t = n.table();
             (
-                t.admitted(*from.ip(), ADMITTED).is_some(),
-                t.admitted(*from.ip(), VOUCHED),
+                t.admitted(from.ip(), ADMITTED).is_some(),
+                t.admitted(from.ip(), VOUCHED),
             )
         };
         if !admitted
             || n.endpoint.open_connections() >= MAX_CONNECTIONS
-            || e.state().blocked(*from.ip())
+            || e.state().blocked_addr(&from)
         {
             inc.ignore();
             continue;
@@ -775,7 +1230,7 @@ async fn run_utp(e: Engine, s: DuplexStream, addr: SocketAddr, outgoing: bool) {
 
 async fn run(e: Engine, link: Link, outgoing: bool) {
     let Link { conn, send, recv } = link;
-    let addr = conn.remote_address();
+    let addr = unmapped(conn.remote_address());
     tracing::info!("NAT-T: QUIC stream with {addr}");
     let (rd, wr) = crate::conn::plain(recv, send);
     crate::peer::natt_session(e, addr, rd, wr, outgoing).await;
@@ -891,6 +1346,7 @@ impl rustls::client::danger::ServerCertVerifier for AnyCert {
 /// and come in through `rx` from the UDP loop that owns the socket's receive side.
 struct Socket {
     sock: Arc<UdpSocket>,
+    sock6: Option<Arc<UdpSocket>>,
     table: Arc<Mutex<Table>>,
     rx: Mutex<mpsc::Receiver<(SocketAddr, Vec<u8>)>>,
 }
@@ -916,19 +1372,20 @@ impl quinn::AsyncUdpSocket for Socket {
     }
 
     fn try_send(&self, t: &Transmit) -> io::Result<()> {
-        // Kad's socket is IPv4; so is NAT-T here.
-        if !t.destination.is_ipv4() {
-            return Ok(());
-        }
+        // With an IPv6 socket quinn speaks IPv6, IPv4 peers mapped.
+        let to = unmapped(t.destination);
+        let sock = match to {
+            SocketAddr::V4(_) => &self.sock,
+            SocketAddr::V6(_) => match &self.sock6 {
+                Some(s) => s,
+                None => return Ok(()),
+            },
+        };
         let mut frame = Vec::with_capacity(t.contents.len() + 2);
         frame.extend_from_slice(&[PROTO, QUIC]);
         frame.extend_from_slice(t.contents);
-        let bytes = self
-            .table
-            .lock()
-            .expect("natt table")
-            .wrap(frame, t.destination, None);
-        self.sock.try_send_to(&bytes, t.destination).map(drop)
+        let bytes = self.table.lock().expect("natt table").wrap(frame, to, None);
+        sock.try_send_to(&bytes, to).map(drop)
     }
 
     fn poll_recv(
@@ -942,8 +1399,14 @@ impl quinn::AsyncUdpSocket for Socket {
             Poll::Ready(Some((from, d))) => {
                 let n = d.len().min(bufs[0].len());
                 bufs[0][..n].copy_from_slice(&d[..n]);
+                let addr = match (from, self.sock6.is_some()) {
+                    (SocketAddr::V4(a), true) => {
+                        SocketAddr::V6(SocketAddrV6::new(a.ip().to_ipv6_mapped(), a.port(), 0, 0))
+                    }
+                    _ => from,
+                };
                 meta[0] = RecvMeta {
-                    addr: from,
+                    addr,
                     len: n,
                     stride: n,
                     ..RecvMeta::default()
@@ -956,11 +1419,25 @@ impl quinn::AsyncUdpSocket for Socket {
     }
 
     fn local_addr(&self) -> io::Result<SocketAddr> {
-        self.sock.local_addr()
+        match &self.sock6 {
+            Some(s) => s.local_addr(),
+            None => self.sock.local_addr(),
+        }
     }
 
     fn may_fragment(&self) -> bool {
         false
+    }
+}
+
+/// An IPv4 peer as itself, not as the IPv4-mapped IPv6 address quinn may name it by.
+fn unmapped(a: SocketAddr) -> SocketAddr {
+    match a {
+        SocketAddr::V6(v6) => match v6.ip().to_ipv4_mapped() {
+            Some(ip) => SocketAddr::new(ip.into(), v6.port()),
+            None => a,
+        },
+        v4 => v4,
     }
 }
 
@@ -994,8 +1471,8 @@ mod tests {
         let (ha, hb) = (Md4Hash::digest(b"a"), Md4Hash::digest(b"b"));
         let sa = Arc::new(UdpSocket::bind((lo, 0)).await.unwrap());
         let sb = Arc::new(UdpSocket::bind((lo, 0)).await.unwrap());
-        let a = Arc::new(Natt::new(sa.clone(), ha, true).unwrap());
-        let b = Arc::new(Natt::new(sb.clone(), hb, true).unwrap());
+        let a = Arc::new(Natt::new(sa.clone(), None, ha, true).unwrap());
+        let b = Arc::new(Natt::new(sb.clone(), None, hb, true).unwrap());
         for n in [&a, &b] {
             n.set_our_ip(lo);
         }
@@ -1036,7 +1513,7 @@ mod tests {
                 }
             })
         };
-        let mut link = a.connect(to, hb).await.unwrap();
+        let mut link = a.connect(to.into(), hb).await.unwrap();
         link.send.write_all(b"hello").await.unwrap();
         let mut echo = [0u8; 5];
         link.recv.read_exact(&mut echo).await.unwrap();
@@ -1053,8 +1530,8 @@ mod tests {
         let (ha, hb) = (Md4Hash::digest(b"a"), Md4Hash::digest(b"b"));
         let sa = Arc::new(UdpSocket::bind((lo, 0)).await.unwrap());
         let sb = Arc::new(UdpSocket::bind((lo, 0)).await.unwrap());
-        let a = Arc::new(Natt::new(sa.clone(), ha, true).unwrap());
-        let b = Arc::new(Natt::new(sb.clone(), hb, true).unwrap());
+        let a = Arc::new(Natt::new(sa.clone(), None, ha, true).unwrap());
+        let b = Arc::new(Natt::new(sb.clone(), None, hb, true).unwrap());
         for n in [&a, &b] {
             n.set_our_ip(lo);
         }
@@ -1064,9 +1541,9 @@ mod tests {
             panic!()
         };
         // Unannounced, B neither answers the probe nor takes the SYN.
-        assert_eq!(a.probe(to, hb).await, None);
+        assert_eq!(a.probe(to.into(), hb).await, None);
         b.expect(lo, ha);
-        assert_eq!(a.probe(to, hb).await, Some(TRANSPORTS));
+        assert_eq!(a.probe(to.into(), hb).await, Some(TRANSPORTS));
         let mut accept = b.utp_accept.lock().unwrap().take().unwrap();
         let server = tokio::spawn(async move {
             let (_, mut s) = accept.recv().await.unwrap();
@@ -1094,11 +1571,126 @@ mod tests {
             wnd: 0,
             seq: 0,
             ack: 0,
+            sack: None,
         };
         a.utp_receive(moved, &state.encode(&[]));
         let conns = a.utp.lock().unwrap();
         assert!(!conns.contains_key(&(old, id)));
         assert_eq!(*conns[&(moved.into(), id)].to.lock().unwrap(), moved);
+    }
+
+    #[tokio::test]
+    async fn quic_stream_over_ipv6() {
+        use std::net::Ipv6Addr;
+        let (ha, hb) = (Md4Hash::digest(b"a"), Md4Hash::digest(b"b"));
+        let lo = Ipv4Addr::LOCALHOST;
+        let lo6 = Ipv6Addr::LOCALHOST;
+        let (Ok(a6), Ok(b6)) = (
+            UdpSocket::bind((lo6, 0)).await,
+            UdpSocket::bind((lo6, 0)).await,
+        ) else {
+            return; // no IPv6 here
+        };
+        let (a6, b6) = (Arc::new(a6), Arc::new(b6));
+        let sa = Arc::new(UdpSocket::bind((lo, 0)).await.unwrap());
+        let sb = Arc::new(UdpSocket::bind((lo, 0)).await.unwrap());
+        let a = Arc::new(Natt::new(sa.clone(), Some(a6.clone()), ha, true).unwrap());
+        let b = Arc::new(Natt::new(sb.clone(), Some(b6.clone()), hb, true).unwrap());
+        for n in [&a, &b] {
+            n.set_our_ip(lo);
+            n.set_our_ip6(Some(lo6));
+        }
+        for (n, s) in [(&a, &sa), (&a, &a6), (&b, &sb), (&b, &b6)] {
+            pump(n.clone(), s.clone());
+        }
+        b.expect(lo6, ha);
+        b.expect(lo, ha);
+        let server = {
+            let b = b.clone();
+            tokio::spawn(async move {
+                let mut from = Vec::new();
+                while from.len() < 2 {
+                    let inc = b.endpoint.accept().await.unwrap();
+                    if !inc.remote_address_validated() {
+                        inc.retry().unwrap();
+                        continue;
+                    }
+                    from.push(unmapped(inc.remote_address()).ip());
+                    let mut link = b.accept(inc, Some(ha)).await.unwrap();
+                    let mut buf = [0u8; 2];
+                    link.recv.read_exact(&mut buf).await.unwrap();
+                    link.send.write_all(&buf).await.unwrap();
+                    link.send.finish().unwrap();
+                    let _ = link.conn.closed().await;
+                }
+                from
+            })
+        };
+        // Over IPv6, then over IPv4 through the same (now IPv6) endpoint.
+        for to in [b6.local_addr().unwrap(), sb.local_addr().unwrap()] {
+            let mut link = a.connect(to, hb).await.unwrap();
+            link.send.write_all(b"hi").await.unwrap();
+            let mut echo = [0u8; 2];
+            link.recv.read_exact(&mut echo).await.unwrap();
+            assert_eq!(&echo, b"hi");
+            link.conn.close(0u32.into(), b"");
+        }
+        assert_eq!(server.await.unwrap(), [IpAddr::V6(lo6), IpAddr::V4(lo)]);
+    }
+
+    #[test]
+    fn reads_the_requester_ipv6_extension() {
+        let ip: Ipv6Addr = "2a01:4f8::1".parse().unwrap();
+        let mut b = vec![9, 1, 0xAA]; // an unknown element first
+        b.extend_from_slice(&[EXT_UDP6, 18]);
+        b.extend_from_slice(&ip.octets());
+        b.extend_from_slice(&4672u16.to_le_bytes());
+        assert_eq!(ext_udp6(&b), Some(SocketAddrV6::new(ip, 4672, 0, 0)));
+        // An element running past the end voids the block; a local address is no use.
+        assert_eq!(ext_udp6(&b[..b.len() - 1]), None);
+        let mut local = vec![EXT_UDP6, 18];
+        local.extend_from_slice(&Ipv6Addr::LOCALHOST.octets());
+        local.extend_from_slice(&[1, 0]);
+        assert_eq!(ext_udp6(&local), None);
+        assert_eq!(
+            unmapped("[::ffff:1.2.3.4]:5".parse().unwrap()),
+            "1.2.3.4:5".parse().unwrap()
+        );
+    }
+
+    #[test]
+    fn sweeps_nearest_ports_first() {
+        assert_eq!(swept_ports(5000)[..4], [5001, 4999, 5002, 4998]);
+        assert_eq!(swept_ports(5000).len(), 32);
+        assert_eq!(swept_ports(1030), {
+            let mut v: Vec<u16> = (1..=16).flat_map(|d| [1030 + d, 1030 - d]).collect();
+            v.retain(|p| *p >= 1024);
+            v
+        });
+        assert!(swept_ports(65530).iter().all(|p| *p > 1024));
+    }
+
+    #[tokio::test]
+    async fn punches_sweep_to_a_nearby_port_and_stop_when_heard() {
+        let lo = Ipv4Addr::LOCALHOST;
+        let s = Arc::new(UdpSocket::bind((lo, 0)).await.unwrap());
+        let n = Natt::new(s, None, Md4Hash::digest(b"a"), false).unwrap();
+        // The peer's NAT mapped it one port above the endpoint the rendezvous named.
+        let real = UdpSocket::bind((lo, 0)).await.unwrap();
+        let SocketAddr::V4(at) = real.local_addr().unwrap() else {
+            panic!()
+        };
+        let named = SocketAddrV4::new(lo, at.port() - 1);
+        n.punch(named, Md4Hash::digest(b"b"), false, true);
+        let mut buf = [0u8; 64];
+        let got = timeout(Duration::from_secs(2), real.recv_from(&mut buf)).await;
+        assert!(got.is_ok(), "the sweep reached the nearby port");
+        // Its punch back ends the schedule.
+        n.punched(at.into());
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(n.table().schedules.is_empty());
+        // One sweep per address in five minutes.
+        assert!(!n.table().take_sweep(lo.into()));
     }
 
     #[test]

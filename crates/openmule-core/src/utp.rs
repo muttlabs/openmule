@@ -2,8 +2,8 @@
 //! frames (`B2 00`) on the client UDP socket; [`crate::natt`] demultiplexes them here.
 //!
 //! One task per stream owns its state and talks to the session through a duplex pipe.
-//! Congestion control is plain AIMD on loss, not LEDBAT: these streams carry one eD2K
-//! transfer between two peers that could not reach each other any other way.
+//! Congestion control is LEDBAT (BEP 29's: a 100 ms queuing delay target, halved on
+//! loss), with selective acks (extension 1) for what arrives past a hole.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io;
@@ -28,6 +28,8 @@ const PIPE: usize = 256 * 1024;
 const KEEPALIVE: Duration = Duration::from_secs(29);
 const DEAD: Duration = Duration::from_secs(90);
 const MAX_RESENDS: u32 = 7;
+/// LEDBAT's queuing delay target, in microseconds.
+const TARGET: f64 = 100_000.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Header {
@@ -38,6 +40,8 @@ pub struct Header {
     pub wnd: u32,
     pub seq: u16,
     pub ack: u16,
+    /// Selective ack: bit `i` acks packet `ack + 2 + i` (the first 32 bits of it).
+    pub sack: Option<u32>,
 }
 
 impl Header {
@@ -56,25 +60,35 @@ impl Header {
             wnd: be32(12),
             seq: be16(16),
             ack: be16(18),
+            sack: None,
         };
-        let (mut ext, mut at) = (d[1], HEADER);
+        let (mut h, mut ext, mut at) = (h, d[1], HEADER);
         while ext != 0 {
+            let next = *d.get(at)?;
             let len = *d.get(at + 1)? as usize;
-            ext = d[at];
+            if ext == 1 && len >= 4 {
+                let b = d.get(at + 2..at + 6)?;
+                h.sack = Some(u32::from_le_bytes(b.try_into().expect("4 bytes")));
+            }
+            ext = next;
             at += 2 + len;
         }
         (at <= d.len()).then_some((h, at))
     }
 
     pub fn encode(&self, payload: &[u8]) -> Vec<u8> {
-        let mut v = Vec::with_capacity(HEADER + payload.len());
-        v.extend_from_slice(&[self.ty << 4 | 1, 0]);
+        let mut v = Vec::with_capacity(HEADER + 6 + payload.len());
+        v.extend_from_slice(&[self.ty << 4 | 1, u8::from(self.sack.is_some())]);
         v.extend_from_slice(&self.conn_id.to_be_bytes());
         v.extend_from_slice(&self.ts.to_be_bytes());
         v.extend_from_slice(&self.ts_diff.to_be_bytes());
         v.extend_from_slice(&self.wnd.to_be_bytes());
         v.extend_from_slice(&self.seq.to_be_bytes());
         v.extend_from_slice(&self.ack.to_be_bytes());
+        if let Some(mask) = self.sack {
+            v.extend_from_slice(&[0, 4]);
+            v.extend_from_slice(&mask.to_le_bytes());
+        }
         v.extend_from_slice(payload);
         v
     }
@@ -83,6 +97,14 @@ impl Header {
 fn micros() -> u32 {
     static START: OnceLock<Instant> = OnceLock::new();
     START.get_or_init(Instant::now).elapsed().as_micros() as u32
+}
+
+/// The earlier of two timestamps that may wrap.
+fn min_wrap(a: Option<u32>, b: u32) -> u32 {
+    match a {
+        Some(a) if (b.wrapping_sub(a) as i32) >= 0 => a,
+        _ => b,
+    }
 }
 
 /// `a` comes after `b` in sequence space.
@@ -122,6 +144,9 @@ struct Conn {
     fin_out: bool,
     last_sent: Instant,
     last_recv: Instant,
+    /// Lowest one-way delay the peer measured in this minute and the last (LEDBAT's base).
+    base: [Option<u32>; 2],
+    base_at: Instant,
 }
 
 impl Conn {
@@ -145,6 +170,8 @@ impl Conn {
             fin_out: false,
             last_sent: now,
             last_recv: now,
+            base: [None, None],
+            base_at: now,
         }
     }
 
@@ -158,7 +185,32 @@ impl Conn {
             wnd: RECV_WINDOW.saturating_sub(buffered) as u32,
             seq,
             ack: self.ack_nr,
+            sack: self.sack_mask(),
         }
+    }
+
+    /// Which packets past the first missing one we hold, as a selective ack.
+    fn sack_mask(&self) -> Option<u32> {
+        let first = self.ack_nr.wrapping_add(2);
+        let mask = self
+            .early
+            .keys()
+            .map(|s| s.wrapping_sub(first))
+            .filter(|off| *off < 32)
+            .fold(0u32, |m, off| m | 1 << off);
+        (mask != 0).then_some(mask)
+    }
+
+    /// The queuing delay the peer's last measurement shows over the base delay, in µs.
+    fn queuing(&mut self, delay: u32) -> f64 {
+        if self.base_at.elapsed() >= Duration::from_secs(60) {
+            self.base = [self.base[1], None];
+            self.base_at = Instant::now();
+        }
+        self.base[1] = Some(min_wrap(self.base[1], delay));
+        let base =
+            self.base[0].map_or(self.base[1].unwrap_or(delay), |b| min_wrap(self.base[1], b));
+        f64::from(delay.wrapping_sub(base).min(i32::MAX as u32))
     }
 
     fn emit(&mut self, ty: u8, seq: u16, payload: &[u8]) {
@@ -242,6 +294,7 @@ impl Conn {
 
     fn on_ack(&mut self, h: Header) {
         let mut acked = 0;
+        let mut samples = Vec::new();
         while let Some(s) = self.unacked.front() {
             if after(s.seq, h.ack) {
                 break;
@@ -249,21 +302,54 @@ impl Conn {
             let s = self.unacked.pop_front().expect("front");
             acked += s.payload.len().max(1);
             if s.resends == 0 {
-                let rtt = s.at.elapsed();
-                let srtt = self.srtt.map_or(rtt, |v| (v * 7 + rtt) / 8);
-                self.srtt = Some(srtt);
-                self.rto = (srtt * 2).clamp(Duration::from_millis(500), Duration::from_secs(8));
+                samples.push(s.at.elapsed());
             }
         }
+        // Selectively acked: done with, and three of them past a hole mean it was lost.
+        let mut sacked = 0;
+        if let Some(mask) = h.sack {
+            let first = h.ack.wrapping_add(2);
+            self.unacked.retain(|s| {
+                let off = s.seq.wrapping_sub(first);
+                if off < 32 && mask >> off & 1 == 1 {
+                    acked += s.payload.len().max(1);
+                    sacked += 1;
+                    if s.resends == 0 {
+                        samples.push(s.at.elapsed());
+                    }
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+        for rtt in samples {
+            let srtt = self.srtt.map_or(rtt, |v| (v * 7 + rtt) / 8);
+            self.srtt = Some(srtt);
+            self.rto = (srtt * 2).clamp(Duration::from_millis(500), Duration::from_secs(8));
+        }
+        let hole = self
+            .unacked
+            .front()
+            .is_some_and(|s| s.seq == h.ack.wrapping_add(1) && s.resends == 0);
         if acked > 0 {
             self.dup_acks = 0;
-            self.cwnd = (self.cwnd + MSS * acked / self.cwnd.max(MSS)).min(4 * RECV_WINDOW);
+            // LEDBAT: grow toward the delay target, shrink past it.
+            let off = if h.ts_diff == 0 {
+                1.0
+            } else {
+                ((TARGET - self.queuing(h.ts_diff)) / TARGET).clamp(-1.0, 1.0)
+            };
+            let cwnd = self.cwnd as f64 + off * (acked * MSS) as f64 / self.cwnd.max(MSS) as f64;
+            self.cwnd = (cwnd.max((2 * MSS) as f64) as usize).min(4 * RECV_WINDOW);
         } else if h.ty == ST_STATE && !self.unacked.is_empty() {
             self.dup_acks += 1;
-            if self.dup_acks == 3 {
-                self.cwnd = (self.cwnd / 2).max(2 * MSS);
-                self.resend_first();
-            }
+        }
+        if hole
+            && (sacked >= 3 || h.sack.is_some_and(|m| m.count_ones() >= 3) || self.dup_acks == 3)
+        {
+            self.cwnd = (self.cwnd / 2).max(2 * MSS);
+            self.resend_first();
         }
     }
 
@@ -438,15 +524,72 @@ mod tests {
             wnd: 3,
             seq: 4,
             ack: 5,
+            sack: None,
         };
         let mut p = h.encode(b"xy");
         assert_eq!(Header::parse(&p), Some((h, HEADER)));
-        // A selective-ack extension before the payload.
+        // A selective ack, then an unknown extension, before the payload.
         p[1] = 1;
-        p.splice(HEADER..HEADER, [0, 4, 0xFF, 0, 0, 0]);
+        p.splice(HEADER..HEADER, [9, 4, 0xFF, 0, 0, 0, 0, 1, 0]);
         let (h2, at) = Header::parse(&p).unwrap();
-        assert_eq!((h2, &p[at..]), (h, &b"xy"[..]));
+        let sacked = Header {
+            sack: Some(0xFF),
+            ..h
+        };
+        assert_eq!((h2, &p[at..]), (sacked, &b"xy"[..]));
         assert!(Header::parse(&p[..HEADER + 3]).is_none());
+        let p = sacked.encode(b"xy");
+        assert_eq!(Header::parse(&p), Some((sacked, HEADER + 6)));
+    }
+
+    #[test]
+    fn selective_acks_and_delay_steer_the_window() {
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let log = sent.clone();
+        let out: Out = Arc::new(move |p| log.lock().unwrap().push(p));
+        let mut c = Conn::new(out, 1, 100, 0);
+        for _ in 0..6 {
+            c.push(ST_DATA, vec![0; MSS]);
+        }
+        sent.lock().unwrap().clear();
+        let ack = |ack: u16, sack: Option<u32>, ts_diff: u32| Header {
+            ty: ST_STATE,
+            conn_id: 2,
+            ts: 0,
+            ts_diff,
+            wnd: RECV_WINDOW as u32,
+            seq: 1,
+            ack,
+            sack,
+        };
+        // 100 is lost; 102, 103 and 104 arrive: they are done, and 100 goes again.
+        let cwnd = c.cwnd;
+        c.on_ack(ack(99, Some(0b1110), 1_000));
+        assert_eq!(
+            c.unacked.iter().map(|s| s.seq).collect::<Vec<_>>(),
+            [100, 101, 105]
+        );
+        let resent = Header::parse(&sent.lock().unwrap()[0]).unwrap().0;
+        assert_eq!(resent.seq, 100);
+        assert!(c.cwnd < cwnd);
+        // The receiver holds what came past the hole and says so.
+        let mut r = Conn::new(Arc::new(|_| {}), 2, 1, 99);
+        r.on_packet(
+            Header {
+                ty: ST_DATA,
+                seq: 102,
+                ..ack(0, None, 0)
+            },
+            vec![1],
+        )
+        .unwrap();
+        assert_eq!(r.sack_mask(), Some(0b10));
+        // Far past the 100 ms target, the window shrinks as acks come in.
+        c.on_ack(ack(101, None, 1_000));
+        let before = c.cwnd;
+        c.push(ST_DATA, vec![0; MSS]);
+        c.on_ack(ack(106, None, 1_000 + 400_000));
+        assert!(c.cwnd < before);
     }
 
     #[tokio::test]
