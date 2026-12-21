@@ -27,7 +27,7 @@ pub mod ct {
     pub const MOD_IP_V6: u8 = 0xAE;
     /// The mod's name, e.g. "MorphXT v12.7" (`CT_MOD_VERSION`).
     pub const MOD_VERSION: u8 = 0x55;
-    /// Extra capability bits (`CT_MOD_MISCOPTIONS`); `0x10` is QUIC NAT traversal.
+    /// Extra capability bits (`CT_MOD_MISCOPTIONS`); `0x02` uTP and `0x10` QUIC NAT-T.
     pub const MOD_MISCOPTIONS: u8 = 0xAA;
 }
 
@@ -225,9 +225,9 @@ impl HelloInfo {
             .u16(self.tcp_port);
         let mut tags = self.tags();
         if self.natt {
-            // eMuleAI asks for a file over a NAT-T stream only from a peer that declares it,
-            // and wants a mod name next to the bits.
-            tags.push(Tag::id(ct::MOD_MISCOPTIONS, TagValue::U32(0x10)));
+            // eMuleAI asks for a file over a NAT-T stream only from a peer that declares it
+            // (0x02 uTP, 0x10 QUIC), and wants a mod name next to the bits.
+            tags.push(Tag::id(ct::MOD_MISCOPTIONS, TagValue::U32(0x12)));
             let (ma, mi, up) = self.version;
             let name = format!("openmule {ma}.{mi}.{up}");
             tags.push(Tag::id(ct::MOD_VERSION, TagValue::Str(name)));

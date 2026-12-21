@@ -773,6 +773,7 @@ impl Node {
                 target,
                 user,
                 tcp_port,
+                ..
             } => {
                 // Offer to relay for a firewalled node, if we are reachable and free.
                 let free = {
@@ -886,6 +887,11 @@ impl Node {
             OwnBuddy::Up(b) if self.firewalled() && !direct => Some(b),
             _ => None,
         };
+        let natt_bits = if self.firewalled() && self.e.natt.get().is_some() {
+            crate::natt::TRANSPORTS
+        } else {
+            0
+        };
         let Some(j) = self.jobs.iter_mut().find(|j| j.lookup.target == target) else {
             return;
         };
@@ -915,13 +921,15 @@ impl Node {
                     (true, false) => 3,
                     (true, true) => 5,
                 };
+                let enc = 0b011 | natt_bits;
                 let mut tags = vec![
                     Tag::id(kt::SOURCETYPE, TagValue::U8(ty)),
                     Tag::id(kt::SOURCEPORT, TagValue::U16(self.e.tcp_port)),
                     Tag::id(kt::SOURCEUPORT, TagValue::U16(uport)),
                     size_tag(*size),
-                    // Crypt layer supported + requested.
-                    Tag::id(kt::ENCRYPTION, TagValue::U8(0b011)),
+                    // Crypt layer supported + requested; behind a firewall, the NAT-T
+                    // transports we take (0x80 uTP, 0x40 QUIC).
+                    Tag::id(kt::ENCRYPTION, TagValue::U8(enc)),
                 ];
                 // eMuleAI's "ip6": peers firewalled on IPv4 may reach us there.
                 let ipv6 = {
@@ -955,10 +963,12 @@ impl Node {
             },
             Action::FindBuddy => {
                 tracing::debug!("Kad: asking {from} to be our buddy");
+                let natt = self.e.natt.get().map_or(0, |_| crate::natt::TRANSPORTS);
                 KadMsg::FindBuddyReq {
                     target,
                     user: KadId::from_md4(&self.e.user_hash),
                     tcp_port: self.e.tcp_port,
+                    options: 0b011 | natt,
                 }
             }
         };
@@ -1094,10 +1104,19 @@ impl Node {
                             ipv6: None,
                         };
                         let fresh = self.e.add_source(&file, &src, None);
+                        // NAT-T capable (0x80 uTP, 0x40 QUIC): met at its Kad endpoint.
+                        let natt = kp::tag_u64(&tags, kt::ENCRYPTION).unwrap_or(0) & 0xC0 != 0;
+                        let kad = match (natt, ip, kp::tag_u64(&tags, kt::SOURCEUPORT)) {
+                            (true, Some(ip), Some(up)) if up != 0 => {
+                                Some(SocketAddrV4::new(ip, up as u16))
+                            }
+                            _ => None,
+                        };
                         self.e.set_buddy(
                             &file,
                             (key, port),
                             (SocketAddrV4::new(bip, bport), bid.0),
+                            kad,
                         );
                         n += usize::from(fresh);
                         continue;

@@ -147,6 +147,8 @@ pub mod emule_udp {
     pub const QUEUEFULL: u8 = 0x93;
     pub const REASKCALLBACKUDP: u8 = 0x94;
     pub const DIRECTCALLBACKREQ: u8 = 0x95;
+    /// NAT-T: an empty datagram that opens the sender's NAT toward us.
+    pub const HOLEPUNCH: u8 = 0xA1;
     pub const PORTTEST: u8 = 0xFE;
 }
 

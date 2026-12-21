@@ -152,6 +152,8 @@ pub enum KadMsg {
         target: KadId,
         user: KadId,
         tcp_port: u16,
+        /// Connect options: crypt bits, 0x80 uTP and 0x40 QUIC NAT-T (absent in old nodes).
+        options: u8,
     },
     FindBuddyRes {
         target: KadId,
@@ -319,6 +321,7 @@ impl KadMsg {
                 target: KadId::read(&mut r)?,
                 user: KadId::read(&mut r)?,
                 tcp_port: r.u16()?,
+                options: r.u8().unwrap_or(0),
             },
             op::FINDBUDDY_RES => KadMsg::FindBuddyRes {
                 target: KadId::read(&mut r)?,
@@ -484,10 +487,11 @@ impl KadMsg {
                 target,
                 user,
                 tcp_port,
+                options,
             } => {
                 target.write(&mut w);
                 user.write(&mut w);
-                w.u16(*tcp_port);
+                w.u16(*tcp_port).u8(*options);
                 op::FINDBUDDY_REQ
             }
             KadMsg::FindBuddyRes {
@@ -599,6 +603,7 @@ mod tests {
                 target: KadId(!42),
                 user: KadId(5),
                 tcp_port: 4662,
+                options: 0xC3,
             },
             KadMsg::FindBuddyRes {
                 target: KadId(!42),

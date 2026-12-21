@@ -30,6 +30,7 @@ pub mod trust;
 pub mod update;
 pub mod upload;
 pub mod util;
+pub mod utp;
 
 pub use priority::Priority;
 
@@ -1954,6 +1955,7 @@ impl Engine {
         file: &Md4Hash,
         key: (u32, u16),
         buddy: (SocketAddrV4, [u8; 16]),
+        kad: Option<SocketAddrV4>,
     ) {
         if let Some(s) = self
             .state()
@@ -1962,6 +1964,7 @@ impl Engine {
             .and_then(|d| d.sources.get_mut(&key))
         {
             s.buddy = Some(buddy);
+            s.kad_addr = kad;
         }
     }
 
@@ -2672,6 +2675,10 @@ impl Engine {
             .retain(|_, t| now.duration_since(*t) < Duration::from_secs(30));
         let mut punch_room = 8usize.saturating_sub(st.punches.len());
         let mut punches = Vec::new();
+        // Firewalled on Kad too: meet NAT-T sources through their buddy, 8 per pass.
+        let natt_on = self.natt.get().is_some();
+        let mut rv_room = 8usize;
+        let mut kad_rv = Vec::new();
         let server_addr = st
             .server
             .as_ref()
@@ -2802,6 +2809,14 @@ impl Engine {
                             s.state = SourceState::Connecting;
                             s.next_try = now + Duration::from_secs(60);
                             budget -= 1;
+                        } else if let (true, true, Some(k)) = (kad_up, natt_on, s.kad_addr)
+                            && rv_room > 0
+                        {
+                            kad_rv.push((b, k, u, d.hash, s.client_id, s.obfuscation));
+                            rv_room -= 1;
+                            s.state = SourceState::Connecting;
+                            s.next_try = now + Duration::from_secs(60);
+                            budget -= 1;
                         }
                         continue;
                     }
@@ -2844,7 +2859,13 @@ impl Engine {
         for (_, user, _, file, id) in &direct {
             st.kad_callbacks.insert(*user, (*file, *id, now));
         }
+        for (_, _, user, file, id, _) in &kad_rv {
+            st.kad_callbacks.insert(*user, (*file, *id, now));
+        }
         drop(st);
+        for ((buddy, buddy_id), target, user, file, _, crypt) in kad_rv {
+            natt::kad_rendezvous(self, buddy, buddy_id, target, user, file, crypt);
+        }
         for (to, p, user) in reasks {
             let bytes = reask::wrap(self, &p, user.as_ref(), to.ip());
             let _ = self.kad_tx.send(kad::Cmd::SendUdp(to, bytes));
@@ -3304,6 +3325,100 @@ mod tests {
         })
         .await;
         let got = std::fs::read(bob.cfg().incoming_dir.join("natt.bin")).unwrap();
+        assert!(got == data);
+        alice.shutdown().await;
+        bob.shutdown().await;
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn downloads_after_a_kad_buddy_rendezvous() {
+        let root = std::env::temp_dir().join(format!("openmule-kadrv-{}", util::random_u32()));
+        let config = |name: &str| {
+            let d = root.join(name);
+            Config {
+                tcp_port: 0,
+                udp_port: 0,
+                data_dir: d.join("config"),
+                temp_dir: d.join("temp"),
+                incoming_dir: d.join("incoming"),
+                shared_dirs: vec![d.join("shared")],
+                auto_connect: false,
+                nodes_dat_url: "http://127.0.0.1:1/nodes.dat".into(),
+                upnp: false,
+                countries: false,
+                ..Config::default()
+            }
+        };
+        let (ca, cb) = (config("alice"), config("bob"));
+        std::fs::create_dir_all(&ca.shared_dirs[0]).unwrap();
+        let data: Vec<u8> = (0..1_000_000u32).map(|i| (i * 13 + i / 5) as u8).collect();
+        std::fs::write(ca.shared_dirs[0].join("kadrv.bin"), &data).unwrap();
+        let alice = Engine::start(ca).await.unwrap();
+        let bob = Engine::start(cb).await.unwrap();
+        for _ in 0..600 {
+            if alice.library().len() == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let f = alice.library()[0].file.clone();
+        bob.add_download(f.hash, &f.name, f.size).unwrap();
+        let key = 7;
+        assert!(bob.add_source(
+            &f.hash,
+            &msg::SourceAddr {
+                client_id: key,
+                port: alice.tcp_port,
+                user_hash: Some(alice.user_hash),
+                crypt: 0b011,
+                ipv6: None,
+            },
+            None
+        ));
+        bob.state()
+            .kad_callbacks
+            .insert(alice.user_hash, (f.hash, key, Instant::now()));
+        let lo = Ipv4Addr::LOCALHOST;
+        // The buddy sees bob's request on its UDP socket and relays it to alice over TCP.
+        let buddy = tokio::net::UdpSocket::bind((lo, 0)).await.unwrap();
+        let SocketAddr::V4(buddy_addr) = buddy.local_addr().unwrap() else {
+            panic!()
+        };
+        let buddy_id = [9u8; 16];
+        natt::kad_rendezvous(
+            &bob,
+            buddy_addr,
+            buddy_id,
+            SocketAddrV4::new(lo, alice.udp_port),
+            alice.user_hash,
+            f.hash,
+            true,
+        );
+        let mut buf = [0u8; 512];
+        let (len, from) = buddy.recv_from(&mut buf).await.unwrap();
+        let p = openmule_proto::packet::Packet::decode_udp(&buf[..len]).unwrap();
+        assert_eq!(
+            p.opcode,
+            openmule_proto::opcodes::emule_udp::REASKCALLBACKUDP
+        );
+        assert_eq!(p.payload[..16], buddy_id);
+        let SocketAddr::V4(from) = from else { panic!() };
+        let mut fwd = from.ip().octets().to_vec();
+        fwd.extend_from_slice(&from.port().to_le_bytes());
+        fwd.extend_from_slice(&p.payload[16..]);
+        assert!(natt::on_forwarded(&alice, &fwd));
+        for _ in 0..600 {
+            if bob
+                .downloads()
+                .first()
+                .is_some_and(|d| d.status == Status::Complete)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let got = std::fs::read(bob.cfg().incoming_dir.join("kadrv.bin")).unwrap();
         assert!(got == data);
         alice.shutdown().await;
         bob.shutdown().await;

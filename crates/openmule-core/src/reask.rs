@@ -110,8 +110,46 @@ pub fn on_packet(e: &Engine, from: SocketAddr, p: &Packet) -> Option<(Packet, Op
             on_answer(e, from, p);
             None
         }
+        // NAT-T, a Kad feature: IPv4 only.
+        op::HOLEPUNCH => {
+            if let (SocketAddr::V4(from), Some(n)) = (from, e.natt.get()) {
+                n.punched(from);
+            }
+            None
+        }
+        op::REASKCALLBACKUDP => {
+            if let SocketAddr::V4(from) = from {
+                relay_callback(e, from, &p.payload);
+            }
+            None
+        }
         _ => None,
     }
+}
+
+/// Buddy side: a reask for the firewalled node we serve goes to it over TCP as
+/// `OP_REASKCALLBACKTCP`: `<requester ip 4><udp port 2>` and the request after the buddy id.
+fn relay_callback(e: &Engine, from: SocketAddrV4, payload: &[u8]) {
+    if payload.len() < 32 {
+        return;
+    }
+    let tx = {
+        let st = e.state();
+        st.buddy_serving
+            .and_then(|sid| st.sessions.get(&sid))
+            .map(|s| s.tx.clone())
+    };
+    let Some(tx) = tx else { return };
+    let mut w = Vec::with_capacity(6 + payload.len() - 16);
+    w.extend_from_slice(&from.ip().octets());
+    w.extend_from_slice(&from.port().to_le_bytes());
+    w.extend_from_slice(&payload[16..]);
+    let p = Packet::new(
+        proto::EMULE,
+        openmule_proto::opcodes::emule::REASKCALLBACKTCP,
+        w,
+    );
+    let _ = tx.send(crate::peer::Cmd::Send(p));
 }
 
 /// Uploader side: a waiting client asks for its queue rank.

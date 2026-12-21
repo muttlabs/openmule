@@ -764,6 +764,10 @@ impl Session {
                 wr.send(&Packet::new(proto::EMULE, emule::BUDDYPONG, Vec::new()))
                     .await?;
             }
+            (proto::EMULE, emule::REASKCALLBACKTCP) if self.buddy == Some(Buddy::Ours) => {
+                // Only NAT-T rendezvous; classic reasks through a buddy are not served.
+                crate::natt::on_forwarded(&self.e, &p.payload);
+            }
             (proto::EMULE, emule::CALLBACK) if self.buddy == Some(Buddy::Ours) => {
                 // Check (our ID, inverted), file ID, requester IP and TCP port.
                 let mut r = Reader::new(&p.payload);

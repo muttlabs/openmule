@@ -72,6 +72,8 @@ pub struct Source {
     pub failures: u32,
     /// Firewalled Kad source: its buddy's UDP address and buddy ID.
     pub buddy: Option<(SocketAddrV4, [u8; 16])>,
+    /// Firewalled Kad source that speaks NAT-T: its Kad UDP endpoint, met through its buddy.
+    pub kad_addr: Option<SocketAddrV4>,
     /// Firewalled Kad source with an open UDP port (type 6): its IP; we ask it over UDP
     /// (`udp_port`) to connect to us.
     pub direct: Option<std::net::Ipv4Addr>,
@@ -100,6 +102,7 @@ impl Source {
             parts: None,
             failures: 0,
             buddy: None,
+            kad_addr: None,
             direct: None,
             udp_port: 0,
             udp_version: 0,

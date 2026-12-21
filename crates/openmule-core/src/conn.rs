@@ -202,15 +202,17 @@ pub async fn accept(
 ) -> io::Result<(ConnReader, ConnWriter)> {
     stream.set_nodelay(true)?;
     let (r, w) = stream.into_split();
-    let mut rd = ConnReader {
-        half: Box::new(r),
-        buf: Vec::new(),
-        key: None,
-    };
-    let mut wr = ConnWriter {
-        half: Box::new(w),
-        key: None,
-    };
+    accept_io(r, w, own, plain_ok).await
+}
+
+/// The answering side of a stream: plain, or the obfuscation handshake if the peer starts one.
+pub async fn accept_io(
+    r: impl AsyncRead + Send + Unpin + 'static,
+    w: impl AsyncWrite + Send + Unpin + 'static,
+    own: &Md4Hash,
+    plain_ok: bool,
+) -> io::Result<(ConnReader, ConnWriter)> {
+    let (mut rd, mut wr) = plain(r, w);
     let first = rd.exact(1).await?;
     if crypt::is_protocol_marker(first[0]) {
         if !plain_ok {
