@@ -87,7 +87,7 @@
   // Sections, like the system's settings app: one at a time, found by name or by any setting in them.
   type Sec = "general" | "connections" | "folders" | "speed" | "network" | "protection" | "remote" | "advanced";
   const SECTIONS: { id: Sec; icon: string; label: string; keys: string[] }[] = [
-    { id: "general", icon: "settings", label: "General", keys: ["Your name on the network", "Language", "Connect on start", "Tell me when a new version is out", "Show where people are from", "Import from eMule or aMule…", "Messages to your phone", "Telegram", "ntfy", "Webhook"] },
+    { id: "general", icon: "settings", label: "General", keys: ["Your name on the network", "Language", "Connect on start", "Tell me when a new version is out", "Show where people are from", "Import from eMule or aMule…", "Version", "Messages to your phone", "Telegram", "ntfy", "Webhook"] },
     { id: "connections", icon: "swap", label: "Connections", keys: ["This computer", "Another openmule…", "Remember this connection"] },
     { id: "folders", icon: "folder", label: "Sharing and folders", keys: ["Shared folders", "Finished downloads (Incoming)", "Downloads in progress (Temp)", "Categories", "Serve rare files first", "Which parts to download first"] },
     { id: "speed", icon: "gauge", label: "Bandwidth", keys: ["Download limit (KB/s, 0 = none)", "Upload limit (KB/s, 0 = none)", "Upload slots", "Max connections", "Profiles"] },
@@ -210,6 +210,11 @@
           <div class="group">
             <div class="srow"><span class="lab grow">{t("Import from eMule or aMule…")}<small>{t("Credits, servers, hashed files, shared folders and unfinished downloads.")}</small></span>
               <button type="button" class="btn" onclick={() => (importing = true)}>{t("Import…")}</button></div>
+          </div>
+          <div class="group-title">openmule</div>
+          <div class="group">
+            <div class="srow"><span class="lab grow">{t("Version")}</span>
+              <span>{app.status?.version}</span></div>
           </div>
 
         {:else if section === "connections"}
