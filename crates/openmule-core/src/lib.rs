@@ -17,6 +17,7 @@ pub mod migrate;
 pub mod nat;
 pub mod natcb;
 pub mod natt;
+pub mod notify;
 pub mod pcp;
 pub mod peer;
 pub mod persist;
@@ -36,8 +37,9 @@ pub mod utp;
 pub use priority::Priority;
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::fs::File;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -321,6 +323,8 @@ pub struct StatusView {
     pub connections: usize,
     pub issues: Vec<Issue>,
     pub update: Option<update::UpdateInfo>,
+    /// Bytes left where downloads go: the fuller of the temp and finished folders' disks.
+    pub disk_free: Option<u64>,
     pub ipv6: Ipv6Status,
 }
 
@@ -1057,6 +1061,7 @@ impl Engine {
             e.finish_if_done(h);
         }
         tokio::spawn(update::run(e.clone()));
+        tokio::spawn(notify::run(e.clone()));
         tokio::spawn(e.clone().rescan());
         tokio::spawn(nat::map_ports(e.clone()));
         if e.cfg().countries {
@@ -1116,12 +1121,22 @@ impl Engine {
 
     /// Downloads `url`, through the configured proxy if any.
     pub async fn fetch(&self, url: &str) -> std::io::Result<Vec<u8>> {
+        self.request("GET", url, &[], &[]).await
+    }
+
+    async fn request(
+        &self,
+        method: &str,
+        url: &str,
+        headers: &[(&str, &str)],
+        body: &[u8],
+    ) -> std::io::Result<Vec<u8>> {
         self.traffic_allowed()?;
         let (via, bind) = {
             let c = self.cfg();
             (c.proxy.clone(), c.bind_ip())
         };
-        http::request_via(&via, bind, "GET", url, &[], &[]).await
+        http::request_via(&via, bind, method, url, headers, body).await
     }
 
     pub fn state(&self) -> MutexGuard<'_, State> {
@@ -1341,8 +1356,17 @@ impl Engine {
 
     // ------------------------------------------------------------ status
 
+    fn disk_free(&self) -> Option<u64> {
+        let dirs = {
+            let c = self.cfg();
+            [c.temp_dir.clone(), c.incoming_dir.clone()]
+        };
+        dirs.iter().filter_map(|d| free_space(d)).min()
+    }
+
     pub fn status(&self) -> StatusView {
         let cfg = self.cfg().clone();
+        let free = self.disk_free();
         let st = self.state();
         let mut issues = Vec::new();
         if st.server.as_ref().is_some_and(|s| !s.high_id) {
@@ -1388,8 +1412,8 @@ impl Engine {
                 },
             });
         }
-        if let Some(free) = free_space(&cfg.temp_dir)
-            && free < 1 << 30
+        if let Some(free) = free
+            && free < LOW_DISK
         {
             issues.push(Issue {
                 code: "disk_low",
@@ -1415,6 +1439,7 @@ impl Engine {
             connections: st.sessions.len(),
             issues,
             update: st.update.clone(),
+            disk_free: free,
             ipv6: Ipv6Status {
                 address: st.ipv6.local,
                 advertised: st.ipv6.advertised(cfg.ipv6_advertise).is_some(),
@@ -2327,13 +2352,114 @@ impl Engine {
                 gaps: util::Gaps::default(),
             });
         }
+        // A finished one that is not shared was deleted.
         let d = st.downloads.get(hash)?;
+        if d.status == Status::Complete {
+            return None;
+        }
         Some(Media {
             path: d.data_path.clone(),
             name: d.name.clone(),
             size: d.size,
             gaps: d.gaps.clone(),
         })
+    }
+
+    fn shared_file(&self, hash: &Md4Hash) -> Result<SharedFile, String> {
+        let f = self.state().shared.get(hash).cloned();
+        f.ok_or_else(|| "not found".into())
+    }
+
+    /// Deletes a shared file from the disk. Blocking.
+    pub fn delete_file(&self, hash: &Md4Hash) -> Result<(), String> {
+        let f = self.shared_file(hash)?;
+        std::fs::remove_file(&f.path).map_err(|e| format!("cannot delete {}: {e}", f.name))?;
+        self.state().shared.remove(hash);
+        self.log("info", format!("Deleted {}", f.name));
+        // It may have a copy, and the server should stop offering it.
+        tokio::spawn(self.clone().rescan());
+        Ok(())
+    }
+
+    /// The folders whose files are shared: extra ones, finished downloads and categories'.
+    pub fn shared_roots(&self) -> Vec<PathBuf> {
+        let c = self.cfg();
+        let mut dirs = c.shared_dirs.clone();
+        dirs.push(c.incoming_dir.clone());
+        // Category folders hold finished downloads, so they are shared too.
+        dirs.extend(
+            c.categories
+                .iter()
+                .map(|c| c.incoming_dir.clone())
+                .filter(|d| !d.as_os_str().is_empty()),
+        );
+        dirs.sort();
+        dirs.dedup();
+        dirs
+    }
+
+    /// Renames a shared file, or moves it to another shared folder. Blocking: another
+    /// disk means copying it.
+    pub fn move_shared(
+        &self,
+        hash: &Md4Hash,
+        name: Option<&str>,
+        folder: Option<&Path>,
+    ) -> Result<(), String> {
+        let old = self.shared_file(hash)?;
+        let name = match name {
+            Some(n) => download::sanitize_name(n),
+            None => old.name.clone(),
+        };
+        let dir = match folder {
+            None => old.path.parent().unwrap_or(Path::new(".")).to_owned(),
+            Some(d) => {
+                let d = d.canonicalize().map_err(|e| e.to_string())?;
+                // Anywhere else it would silently stop being shared.
+                let shared = self.shared_roots().iter().any(|r| {
+                    r.canonicalize()
+                        .is_ok_and(|r| d.strip_prefix(r).is_ok_and(|rest| !hidden(rest)))
+                });
+                let temp = self.cfg().temp_dir.canonicalize();
+                if !shared || !d.is_dir() || temp.is_ok_and(|t| d.starts_with(t)) {
+                    return Err("choose one of your shared folders".into());
+                }
+                d
+            }
+        };
+        let dest = dir.join(&name);
+        // On a disk that ignores case, a change of case finds the file itself.
+        let same = dest.canonicalize().ok() == old.path.canonicalize().ok();
+        if dest.exists() && !same {
+            return Err("there is already a file with that name".into());
+        }
+        move_file(&old.path, &dest).map_err(|e| format!("cannot move {}: {e}", old.name))?;
+        {
+            let mut guard = self.state();
+            let st = &mut *guard;
+            let mtime = library::mtime(&dest);
+            // known.met finds the hashes by name: without this it would be hashed again.
+            if let Some(k) = library::find(&mut st.known, &old.name, old.size, old.mtime) {
+                k.mtime = mtime;
+                for t in &mut k.tags {
+                    if t.id_of() == Some(ft::FILENAME) {
+                        *t = Tag::id(ft::FILENAME, TagValue::Str(name.clone()));
+                    }
+                }
+            }
+            if let Some(f) = st.shared.get_mut(hash) {
+                f.path = dest;
+                f.name = name.clone();
+                f.mtime = mtime;
+            }
+            if let Some(d) = st.downloads.get_mut(hash) {
+                d.name = name;
+            }
+        }
+        self.save_known();
+        // A scan under way listed it at its old place.
+        tokio::spawn(self.clone().rescan());
+        Ok(())
     }
 
     pub fn library(&self) -> Vec<SharedView> {
@@ -2503,21 +2629,8 @@ impl Engine {
         }
         let _scan = self.scan.lock().await;
         self.scan_waiting.store(false, Ordering::SeqCst);
-        let (mut dirs, temp) = {
-            let c = self.cfg();
-            (c.shared_dirs.clone(), c.temp_dir.clone())
-        };
-        dirs.push(self.cfg().incoming_dir.clone());
-        // Category folders hold finished downloads, so they are shared too.
-        dirs.extend(
-            self.cfg()
-                .categories
-                .iter()
-                .map(|c| c.incoming_dir.clone())
-                .filter(|d| !d.as_os_str().is_empty()),
-        );
-        dirs.sort();
-        dirs.dedup();
+        let dirs = self.shared_roots();
+        let temp = self.cfg().temp_dir.clone();
         let files = tokio::task::spawn_blocking({
             let dirs = dirs.clone();
             move || library::list_files(&dirs, &temp)
@@ -3407,19 +3520,7 @@ impl Engine {
         let _ = std::fs::create_dir_all(&incoming);
         // Names loaded from imported part.met files never went through add_download.
         let dest = download::unique_path(&incoming, &download::sanitize_name(&name));
-        let moved = std::fs::rename(&data, &dest).or_else(|_| {
-            // Another disk. Copied under a hidden name, which is never shared, so a copy
-            // cut short can't pass for the file.
-            let tmp = incoming.join(format!(".openmule-{hash}.tmp"));
-            std::fs::copy(&data, &tmp)
-                .and_then(|_| std::fs::rename(&tmp, &dest))
-                .inspect_err(|_| {
-                    let _ = std::fs::remove_file(&tmp);
-                })?;
-            std::fs::remove_file(&data).inspect_err(|_| {
-                let _ = std::fs::remove_file(&dest);
-            })
-        });
+        let moved = move_file(&data, &dest);
         let _disk = self.disk.lock().expect("disk lock");
         let mut st = self.state();
         let Some(d) = st.downloads.get_mut(hash) else {
@@ -3562,6 +3663,40 @@ pub(crate) async fn resolve(host: &str, port: u16) -> Option<Ipv4Addr> {
             std::net::SocketAddr::V4(v4) => Some(*v4.ip()),
             _ => None,
         })
+}
+
+/// Whether any folder of `p` is hidden (those are not shared).
+fn hidden(p: &Path) -> bool {
+    p.iter().any(|c| c.to_string_lossy().starts_with('.'))
+}
+
+/// Less than this free is worth a warning.
+const LOW_DISK: u64 = 5 << 30;
+
+/// Moves a file, also to another disk, keeping its modification time (its hashes are
+/// known by it). Copied under a hidden name, which is never shared, so a copy cut short
+/// can't pass for the file.
+fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::rename(from, to).or_else(|_| {
+        let dir = to.parent().unwrap_or(Path::new("."));
+        let tmp = dir.join(format!(".openmule-{:08x}.tmp", util::random_u32()));
+        std::fs::copy(from, &tmp)
+            .and_then(|_| {
+                if let Ok(t) = std::fs::metadata(from).and_then(|m| m.modified()) {
+                    let _ = File::options()
+                        .write(true)
+                        .open(&tmp)
+                        .and_then(|f| f.set_modified(t));
+                }
+                std::fs::rename(&tmp, to)
+            })
+            .inspect_err(|_| {
+                let _ = std::fs::remove_file(&tmp);
+            })?;
+        std::fs::remove_file(from).inspect_err(|_| {
+            let _ = std::fs::remove_file(to);
+        })
+    })
 }
 
 /// Free bytes on the file system holding `path` (best effort).
@@ -4304,6 +4439,60 @@ mod tests {
         assert!(rx.try_recv().is_err());
         alice.shutdown().await;
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn shared_files_are_renamed_moved_and_deleted() {
+        let root = std::env::temp_dir().join(format!("om-move-{}", util::random_u32()));
+        let c = Config {
+            data_dir: root.clone(),
+            temp_dir: root.join("inc/temp"),
+            incoming_dir: root.join("inc"),
+            tcp_port: 0,
+            udp_port: 0,
+            kad: false,
+            upnp: false,
+            auto_connect: false,
+            check_updates: false,
+            countries: false,
+            ..Config::default()
+        };
+        for d in ["inc/sub", "inc/.hid", "out"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        std::fs::write(root.join("inc/a.txt"), b"hello").unwrap();
+        std::fs::write(root.join("inc/b.txt"), b"other").unwrap();
+        let e = Engine::start(c).await.unwrap();
+        for _ in 0..100 {
+            if e.library().len() == 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let find = |n: &str| e.library().into_iter().find(|f| f.file.name == n);
+        let h = find("a.txt").unwrap().file.hash;
+        let err = |name, folder: Option<&str>| {
+            let folder = folder.map(|f| root.join(f));
+            e.move_shared(&h, name, folder.as_deref()).unwrap_err()
+        };
+        assert!(err(Some("b.txt"), None).contains("already"));
+        for outside in ["out", "inc/../out", "inc/temp", "inc/.hid"] {
+            assert!(err(None, Some(outside)).contains("shared"), "{outside}");
+        }
+        e.move_shared(&h, Some("../c/d.txt"), Some(&root.join("inc/sub")))
+            .unwrap();
+        let moved = find("_c_d.txt").unwrap();
+        assert!(std::path::Path::new(&moved.path).ends_with("inc/sub/_c_d.txt"));
+        assert_eq!(std::fs::read(&moved.path).unwrap(), b"hello");
+        assert!(!root.join("inc/a.txt").exists());
+        // Known under its new name, so it is not hashed again.
+        let mtime = moved.file.mtime;
+        assert!(library::find(&mut e.state().known, "_c_d.txt", 5, mtime).is_some());
+        e.delete_file(&h).unwrap();
+        assert!(!std::path::Path::new(&moved.path).exists());
+        assert!(e.media(&h).is_none() && root.join("inc/b.txt").exists());
+        e.shutdown().await;
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[tokio::test]

@@ -87,6 +87,8 @@ pub struct Config {
     /// While firewalled, reach other firewalled peers over QUIC through the client UDP
     /// port, when the server coordinates a hole punch (needs Kad's UDP socket).
     pub nat_traversal: bool,
+    /// Where to send a message when something happens.
+    pub notify: crate::notify::Target,
     /// The first-run assistant was completed or skipped. Config files written
     /// before it existed count as done.
     #[serde(default = "yes")]
@@ -238,6 +240,7 @@ impl Default for Config {
             profiles: Vec::new(),
             saved_searches: Vec::new(),
             check_updates: true,
+            notify: Default::default(),
             powershare_auto: true,
             chunk_selection: crate::download::ChunkSelection::Rarest,
             countries: true,

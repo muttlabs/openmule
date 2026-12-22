@@ -24,7 +24,7 @@ pub async fn post_json(url: &str, token: &str, body: &[u8]) -> io::Result<Vec<u8
     request("POST", url, &h, body).await
 }
 
-/// One request; returns the body of a 200 response (empty for 202).
+/// One request; returns the body of a successful response (empty for 202).
 pub async fn request(
     method: &str,
     url: &str,
@@ -126,7 +126,7 @@ pub async fn request_via(
         if status == 202 {
             return Ok(Vec::new());
         }
-        if status != 200 {
+        if !(200..300).contains(&status) {
             // SOAP faults (UPnP) carry the reason in <errorCode>/<errorDescription>.
             let body = String::from_utf8_lossy(&buf[end + 4..]);
             let detail = ["errorCode", "errorDescription"]
