@@ -15,7 +15,7 @@ use axum::middleware::{self, Next};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use futures_util::stream::{self, Stream};
 use openmule_core::config::{ApiToken, Scope};
 use openmule_core::{Config, Engine, Network};
@@ -240,7 +240,7 @@ fn needed(method: &axum::http::Method, path: &str) -> Scope {
     }
 }
 
-async fn auth(State(a): State<App>, req: Request, next: Next) -> Response {
+async fn auth(State(a): State<App>, mut req: Request, next: Next) -> Response {
     let loopback = req
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
@@ -261,7 +261,10 @@ async fn auth(State(a): State<App>, req: Request, next: Next) -> Response {
     let has = granted(&a.e.cfg(), presented.as_deref(), loopback);
     let want = needed(req.method(), req.uri().path());
     match has {
-        Some(s) if s >= want => next.run(req).await,
+        Some(s) if s >= want => {
+            req.extensions_mut().insert(s);
+            next.run(req).await
+        }
         Some(_) => ApiError(
             StatusCode::FORBIDDEN,
             "this API token is not allowed to do that".into(),
@@ -820,10 +823,22 @@ async fn rescan(State(a): State<App>) -> ApiResult {
     ok(json!({ "ok": true }))
 }
 
-async fn get_config(State(a): State<App>) -> ApiResult {
+/// `socks5://user:password@host` without the user and password.
+fn without_login(url: &str) -> String {
+    match (url.find("://"), url.rfind('@')) {
+        (Some(i), Some(j)) if i < j => format!("{}{}", &url[..i + 3], &url[j + 1..]),
+        (None, Some(j)) => url[j + 1..].to_owned(),
+        _ => url.to_owned(),
+    }
+}
+
+async fn get_config(State(a): State<App>, Extension(scope): Extension<Scope>) -> ApiResult {
     let mut c = a.e.cfg().clone();
     c.api_token = String::new(); // never echo secrets
     c.api_tokens.clear(); // listed (without values) at /tokens
+    if scope != Scope::Admin {
+        c.proxy = without_login(&c.proxy);
+    }
     ok(c)
 }
 
@@ -833,6 +848,9 @@ async fn put_config(State(a): State<App>, Json(mut c): Json<Config>) -> ApiResul
     }
     // Tokens are managed at /tokens only.
     c.api_tokens = a.e.cfg().api_tokens.clone();
+    // Likewise at /saved-searches: a settings page opened earlier must not undo those
+    // saved since.
+    c.saved_searches = a.e.cfg().saved_searches.clone();
     let restart = a.e.update_config(c).map_err(|e| bad(e.to_string()))?;
     ok(json!({ "restart_required": restart }))
 }
@@ -906,16 +924,21 @@ async fn events(State(a): State<App>) -> Sse<impl Stream<Item = Result<SseEvent,
     Sse::new(s).keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
 }
 
-async fn mcp(State(a): State<App>, Json(msg): Json<Value>) -> Response {
+async fn mcp(
+    State(a): State<App>,
+    Extension(scope): Extension<Scope>,
+    Json(msg): Json<Value>,
+) -> Response {
+    let admin = scope == Scope::Admin;
     // Batches are allowed by JSON-RPC; MCP clients send single messages.
     let reply = if let Value::Array(items) = msg {
         let mut out = Vec::new();
         for m in items {
-            out.extend(openmule_mcp::handle(&a.e, m).await);
+            out.extend(openmule_mcp::handle(&a.e, m, admin).await);
         }
         (!out.is_empty()).then_some(Value::Array(out))
     } else {
-        openmule_mcp::handle(&a.e, msg).await
+        openmule_mcp::handle(&a.e, msg, admin).await
     };
     match reply {
         Some(v) => Json(v).into_response(),
@@ -958,6 +981,14 @@ mod tests {
         assert_eq!(granted(&c, None, true), Some(Scope::Admin));
         assert_eq!(granted(&c, None, false), None);
         assert_eq!(granted(&c, Some("ro"), false), Some(Scope::Read));
+    }
+
+    #[test]
+    fn proxy_login_is_removed() {
+        assert_eq!(without_login("socks5://u:p@x@host:1"), "socks5://host:1");
+        assert_eq!(without_login("http://host:1"), "http://host:1");
+        assert_eq!(without_login("u:p@host:1"), "host:1");
+        assert_eq!(without_login(""), "");
     }
 
     #[test]

@@ -11,8 +11,12 @@ use serde_json::{Value, json};
 
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
 
-/// Handles one JSON-RPC message; `None` for notifications.
-pub async fn handle(e: &Engine, msg: Value) -> Option<Value> {
+/// Tools that need the admin scope, as their REST routes do.
+const ADMIN_TOOLS: &[&str] = &["import_emule"];
+
+/// Handles one JSON-RPC message; `None` for notifications. `admin`: the caller holds the
+/// admin scope.
+pub async fn handle(e: &Engine, msg: Value, admin: bool) -> Option<Value> {
     let id = msg.get("id").cloned()?;
     let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
     let params = msg.get("params").cloned().unwrap_or(Value::Null);
@@ -28,7 +32,12 @@ pub async fn handle(e: &Engine, msg: Value) -> Option<Value> {
         "tools/call" => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or(json!({}));
-            Ok(match call(e, name, &args).await {
+            let res = if !admin && ADMIN_TOOLS.contains(&name) {
+                Err("this API token is not allowed to do that".into())
+            } else {
+                call(e, name, &args).await
+            };
+            Ok(match res {
                 Ok(v) => {
                     json!({ "content": [{ "type": "text", "text": text(&v) }], "structuredContent": v })
                 }
@@ -374,6 +383,7 @@ mod tests {
         names.dedup();
         assert_eq!(names.len(), n, "tool names are unique");
         assert!(names.contains(&"get_status"));
+        assert!(ADMIN_TOOLS.iter().all(|t| names.contains(t)));
     }
 
     #[test]
