@@ -328,7 +328,7 @@ impl Download {
         mode: ChunkSelection,
     ) -> Vec<Range<u64>> {
         let count = self.part_count();
-        let mut parts: Vec<u64> = (0..count)
+        let parts: Vec<u64> = (0..count)
             .filter(|&i| avail.is_none_or(|a| a.get(i as usize).copied().unwrap_or(false)))
             .filter(|&i| self.gaps.intersects(&self.part_range(i)))
             .collect();
@@ -348,20 +348,29 @@ impl Download {
         } else {
             count - 1
         };
-        parts.sort_by_cached_key(|&i| {
+        let key = |&i: &u64| {
             if self.preview {
                 return (i != 0 && i < tail, 0, i);
             }
-            let r = self.part_range(i);
-            let missing: u64 = self.gaps.within(r.clone()).map(|g| g.end - g.start).sum();
             match mode {
-                ChunkSelection::Rarest => (missing == r.end - r.start, rarity(i), i),
-                ChunkSelection::Spread => (false, rarity(i), i),
+                ChunkSelection::Rarest | ChunkSelection::Spread => (false, rarity(i), i),
                 ChunkSelection::Sequential => (false, 0, i),
             }
+        };
+        // Rarest first, but parts already started go before. Counting sources is slow in a
+        // big file, so the untouched parts are sorted only when the started ones run out.
+        let (mut first, mut rest): (Vec<u64>, Vec<u64>) = parts.iter().partition(|&&i| {
+            let r = self.part_range(i);
+            let missing: u64 = self.gaps.within(r.clone()).map(|g| g.end - g.start).sum();
+            self.preview || mode != ChunkSelection::Rarest || missing < r.end - r.start
         });
+        first.sort_by_cached_key(key);
         let mut out = Vec::new();
-        for &i in &parts {
+        for i in 0..parts.len() {
+            if i == first.len() {
+                rest.sort_by_cached_key(key);
+            }
+            let i = *first.get(i).unwrap_or_else(|| &rest[i - first.len()]);
             let gaps: Vec<_> = self.gaps.within(self.part_range(i)).collect();
             for g in gaps {
                 let mut start = g.start;
@@ -487,9 +496,12 @@ impl Download {
         }
     }
 
+    pub fn met_bytes(&self) -> std::io::Result<Vec<u8>> {
+        part_met::serialize(&self.met()).map_err(std::io::Error::other)
+    }
+
     pub fn save(&mut self) -> std::io::Result<()> {
-        let data = part_met::serialize(&self.met()).map_err(std::io::Error::other)?;
-        write_atomic(&self.met_path, &data)?;
+        write_atomic(&self.met_path, &self.met_bytes()?)?;
         self.dirty = false;
         Ok(())
     }

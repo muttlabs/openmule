@@ -431,6 +431,9 @@ pub struct Totals {
 /// How long a client that sent corrupt data stays banned.
 pub const BAN_TIME: Duration = Duration::from_secs(2 * 3600);
 
+/// Credits of a client not seen for this long are dropped, in seconds (eMule's 150 days).
+const CREDIT_AGE: u32 = 150 * 24 * 3600;
+
 pub struct State {
     /// Digest of the transfer lists last sent with [`Event::Transfers`].
     pub transfers_sent: u64,
@@ -597,6 +600,15 @@ impl State {
             .collect()
     }
 
+    /// Clients waiting for each file.
+    fn queued(&self) -> HashMap<Md4Hash, usize> {
+        let mut n = HashMap::new();
+        for w in &self.uploads.waiting {
+            *n.entry(w.file).or_default() += 1;
+        }
+        n
+    }
+
     /// Upload priority of a shared file, resolved against its queue.
     pub fn upload_priority(&self, file: &Md4Hash) -> Priority {
         let queued = self
@@ -605,6 +617,10 @@ impl State {
             .iter()
             .filter(|w| w.file == *file)
             .count();
+        self.priority_for(file, queued)
+    }
+
+    fn priority_for(&self, file: &Md4Hash, queued: usize) -> Priority {
         let p = self.shared.get(file).map_or(Priority::Auto, |f| f.priority);
         p.upload(queued)
     }
@@ -629,14 +645,16 @@ impl State {
 
     /// Upload queue score factor of each waiting client: credits × file priority.
     pub fn queue_weights(&self) -> HashMap<Md4Hash, f32> {
-        let mut prio: HashMap<Md4Hash, f32> = HashMap::new();
+        let prio: HashMap<Md4Hash, f32> = self
+            .queued()
+            .into_iter()
+            .map(|(f, n)| (f, self.priority_for(&f, n).upload_weight()))
+            .collect();
         self.uploads
             .waiting
             .iter()
             .map(|w| {
-                let f = *prio
-                    .entry(w.file)
-                    .or_insert_with(|| self.upload_priority(&w.file).upload_weight());
+                let f = prio[&w.file];
                 let low =
                     self.guard.punishment(&w.user_hash) == Some(protect::Punishment::LowScore);
                 (
@@ -648,13 +666,33 @@ impl State {
     }
 
     pub fn credit(&mut self, user: Md4Hash) -> &mut Credit {
-        self.credits.entry(user).or_insert_with(|| Credit {
+        let c = self.credits.entry(user).or_insert_with(|| Credit {
             user_hash: user,
             uploaded: 0,
             downloaded: 0,
-            last_seen: util::unix_now(),
+            last_seen: 0,
             public_key: Vec::new(),
-        })
+        });
+        c.last_seen = util::unix_now();
+        c
+    }
+
+    /// Forgets what is too old to matter, so weeks of peers don't pile up in memory.
+    fn prune(&mut self) {
+        let now = Instant::now();
+        self.guard.prune();
+        self.banned.retain(|_, until| *until > now);
+        self.complete_reports
+            .retain(|_, (_, t)| t.elapsed() < Duration::from_secs(3600));
+        let today = util::unix_now();
+        self.credits
+            .retain(|_, c| today.saturating_sub(c.last_seen) < CREDIT_AGE);
+        // Identified again on their next connection.
+        let here: HashSet<Md4Hash> = (self.sessions.values().filter_map(|s| s.user_hash))
+            .chain(self.uploads.waiting.iter().map(|w| w.user_hash))
+            .chain(self.uploads.active.iter().map(|s| s.user_hash))
+            .collect();
+        self.ident.retain(|u, _| here.contains(u));
     }
 
     pub fn our_id(&self) -> u32 {
@@ -681,6 +719,9 @@ pub struct Inner {
     pub cfg: Mutex<Config>,
     pub user_hash: Md4Hash,
     pub st: Mutex<State>,
+    /// Held while part.met files are written or removed, so a save prepared earlier never
+    /// lands on a newer one or on another download's. Lock it before `st`.
+    disk: Mutex<()>,
     pub events: broadcast::Sender<Event>,
     pub server_tx: mpsc::UnboundedSender<server::Cmd>,
     pub server_udp_tx: mpsc::UnboundedSender<server_udp::Cmd>,
@@ -737,19 +778,27 @@ fn ipv6_udp(port: u16) -> std::io::Result<tokio::net::UdpSocket> {
     tokio::net::UdpSocket::from_std(ipv6_socket(socket2::Type::DGRAM, port)?.into())
 }
 
-fn load_or_create_user_hash(dir: &std::path::Path) -> Md4Hash {
+fn load_or_create_user_hash(dir: &std::path::Path) -> std::io::Result<Md4Hash> {
     let p = dir.join("userhash.dat");
-    if let Ok(b) = std::fs::read(&p)
-        && let Ok(a) = <[u8; 16]>::try_from(b.as_slice())
-    {
-        return Md4Hash(a);
+    match std::fs::read(&p) {
+        Ok(b) => {
+            if let Ok(a) = <[u8; 16]>::try_from(b.as_slice()) {
+                return Ok(Md4Hash(a));
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        // A new hash would lose the credits peers keep for us.
+        Err(e) => {
+            let msg = format!("cannot read {}: {e}", p.display());
+            return Err(std::io::Error::new(e.kind(), msg));
+        }
     }
     // eMule marks its hashes: byte 5 = 14 and byte 14 = 111.
     let mut h: [u8; 16] = util::random_bytes();
     h[5] = 14;
     h[14] = 111;
-    let _ = std::fs::write(&p, h);
-    Md4Hash(h)
+    let _ = util::write_atomic(&p, &h);
+    Ok(Md4Hash(h))
 }
 
 impl Engine {
@@ -758,7 +807,7 @@ impl Engine {
         for d in [&cfg.data_dir, &cfg.temp_dir, &cfg.incoming_dir] {
             std::fs::create_dir_all(d)?;
         }
-        let user_hash = load_or_create_user_hash(&cfg.data_dir);
+        let user_hash = load_or_create_user_hash(&cfg.data_dir)?;
         let local = cfg.bind_ip().unwrap_or(Ipv4Addr::UNSPECIFIED);
         // Random ports: another each start, from the range eMuleAI uses.
         let pick = |p: u16| {
@@ -888,6 +937,7 @@ impl Engine {
             down_limit: Limiter::new(u64::from(cfg.max_download_kbps) * 1024),
             cfg: Mutex::new(cfg),
             user_hash,
+            disk: Mutex::new(()),
             st: Mutex::new(State {
                 servers,
                 server: None,
@@ -981,6 +1031,10 @@ impl Engine {
         }
         tokio::spawn(kad::run(e.clone(), udp, udp6, kad_rx));
         tokio::spawn(e.clone().tick_loop());
+        let loaded: Vec<Md4Hash> = e.state().downloads.keys().copied().collect();
+        for h in &loaded {
+            e.finish_if_done(h);
+        }
         tokio::spawn(update::run(e.clone()));
         tokio::spawn(e.clone().rescan());
         if e.cfg().upnp {
@@ -1184,7 +1238,7 @@ impl Engine {
         if st.is_lan_addr(&SocketAddr::new(ip, 0)) {
             return false;
         }
-        let known = st.guard.punished.contains_key(&user);
+        let known = st.guard.verdict(&user).is_some();
         let Some(v) = st.guard.hello(&rules, user, ip, nick, software) else {
             return false;
         };
@@ -1560,7 +1614,7 @@ impl Engine {
         entries: impl IntoIterator<Item = SearchResult>,
         done: bool,
     ) {
-        let n = {
+        let (n, running) = {
             let mut st = self.state();
             let Some(s) = st.searches.get_mut(&id) else {
                 return;
@@ -1587,12 +1641,12 @@ impl Engine {
                 s.pending = s.pending.saturating_sub(1);
                 s.running = s.pending > 0;
             }
-            s.results.len()
+            (s.results.len(), s.running)
         };
         self.emit(Event::Search {
             id,
             results: n,
-            running: !done,
+            running,
         });
     }
 
@@ -1877,7 +1931,22 @@ impl Engine {
         }
         self.state().cancelled.remove(&hash);
         let d = Download::create(&temp, hash, &name, size).map_err(|e| e.to_string())?;
-        self.state().downloads.insert(hash, d);
+        let twice = {
+            let mut st = self.state();
+            match st.downloads.entry(hash) {
+                std::collections::hash_map::Entry::Occupied(_) => Some(d),
+                std::collections::hash_map::Entry::Vacant(v) => {
+                    v.insert(d);
+                    None
+                }
+            }
+        };
+        if let Some(d) = twice {
+            // Added at the same time from elsewhere: that one stays.
+            let _ = std::fs::remove_file(&d.met_path);
+            let _ = std::fs::remove_file(&d.data_path);
+            return Err("already downloading this file".into());
+        }
         self.emit(Event::DownloadAdded {
             hash,
             name: name.clone(),
@@ -2085,10 +2154,30 @@ impl Engine {
     }
 
     pub fn resume(&self, hash: &Md4Hash) -> bool {
-        self.set_status(hash, Status::Downloading)
+        let ok = self.set_status(hash, Status::Downloading);
+        self.finish_if_done(hash);
+        ok
+    }
+
+    /// Completes a download that has every byte checked but no session left to do it:
+    /// resumed after its move failed, or loaded after stopping right before the move.
+    fn finish_if_done(&self, hash: &Md4Hash) {
+        let done = self
+            .state()
+            .downloads
+            .get(hash)
+            .filter(|d| d.status == Status::Downloading && d.is_done() && !d.needs_hashset())
+            .map(|d| (d.data_path.clone(), d.size));
+        if let Some((path, size)) = done
+            && std::fs::metadata(path).is_ok_and(|m| m.len() == size)
+        {
+            let (e, hash) = (self.clone(), *hash);
+            tokio::task::spawn_blocking(move || e.complete(&hash));
+        }
     }
 
     fn set_status(&self, hash: &Md4Hash, s: Status) -> bool {
+        let _disk = self.disk.lock().expect("disk lock");
         let mut st = self.state();
         let Some(d) = st.downloads.get_mut(hash) else {
             return false;
@@ -2121,12 +2210,16 @@ impl Engine {
         };
         // A finished download's temp slot (NNN.part) may already belong to a newer download.
         if d.status != Status::Complete {
+            let _disk = self.disk.lock().expect("disk lock");
             let _ = std::fs::remove_file(&d.data_path);
             let _ = std::fs::remove_file(&d.met_path);
             let dir = self.cfg().data_dir.clone();
-            let mut st = self.state();
-            st.cancelled.insert(*hash);
-            persist::save_cancelled(&dir, &st.cancelled);
+            let cancelled = {
+                let mut st = self.state();
+                st.cancelled.insert(*hash);
+                st.cancelled.clone()
+            };
+            persist::save_cancelled(&dir, &cancelled);
         }
         self.emit(Event::DownloadRemoved { hash: *hash });
         self.log("info", format!("Cancelled {}", d.name));
@@ -2145,6 +2238,7 @@ impl Engine {
 
     pub fn library(&self) -> Vec<SharedView> {
         let st = self.state();
+        let queued = st.queued();
         let mut v: Vec<_> = st
             .shared
             .values()
@@ -2160,7 +2254,7 @@ impl Engine {
                 .to_string(),
                 file: f.clone(),
                 note: st.my_notes.get(&f.hash).cloned().unwrap_or_default(),
-                priority_now: st.upload_priority(&f.hash),
+                priority_now: st.priority_for(&f.hash, queued.get(&f.hash).copied().unwrap_or(0)),
                 path: f.path.display().to_string(),
             })
             .collect();
@@ -2327,11 +2421,29 @@ impl Engine {
         .unwrap_or_default();
         let paths: std::collections::HashSet<PathBuf> = files.iter().cloned().collect();
         // Gone, or changed since hashed: the latter are hashed again below.
-        self.state().shared.retain(|_, f| {
-            paths.contains(&f.path)
-                && std::fs::metadata(&f.path)
-                    .is_ok_and(|m| (m.len(), library::mtime_of(&m)) == (f.size, f.mtime))
-        });
+        let shared: Vec<_> = self
+            .state()
+            .shared
+            .values()
+            .map(|f| (f.hash, f.path.clone(), (f.size, f.mtime)))
+            .collect();
+        // Thousands of files, maybe on a network drive: looked at without the lock.
+        let gone: HashMap<Md4Hash, PathBuf> = tokio::task::spawn_blocking(move || {
+            shared
+                .into_iter()
+                .filter(|(_, path, stamp)| {
+                    !paths.contains(path)
+                        || !std::fs::metadata(path)
+                            .is_ok_and(|m| (m.len(), library::mtime_of(&m)) == *stamp)
+                })
+                .map(|(hash, path, _)| (hash, path))
+                .collect()
+        })
+        .await
+        .unwrap_or_default();
+        self.state()
+            .shared
+            .retain(|h, f| gone.get(h) != Some(&f.path));
         // New files, and shared ones still without AICH (just completed downloads).
         let todo: Vec<PathBuf> = {
             let st = self.state();
@@ -2343,21 +2455,20 @@ impl Engine {
                 .collect();
             files.into_iter().filter(|p| !have.contains(p)).collect()
         };
-        self.state().hashing = todo.len();
+        let mut sets: HashSet<AichHash> = {
+            let mut st = self.state();
+            st.hashing = todo.len();
+            st.aich_sets.keys().copied().collect()
+        };
         for p in todo {
-            let (mut known, sets) = {
-                let mut st = self.state();
-                (
-                    std::mem::take(&mut st.known),
-                    st.aich_sets.keys().copied().collect(),
-                )
-            };
-            let (res, known) = tokio::task::spawn_blocking(move || {
+            let mut known = std::mem::take(&mut self.state().known);
+            let (res, known, had) = tokio::task::spawn_blocking(move || {
                 let r = library::share(&p, &mut known, &sets);
-                (r.map_err(|e| format!("{}: {e}", p.display())), known)
+                (r.map_err(|e| format!("{}: {e}", p.display())), known, sets)
             })
             .await
             .expect("hash task");
+            sets = had;
             let mut st = self.state();
             st.known = known;
             st.hashing = st.hashing.saturating_sub(1);
@@ -2366,6 +2477,7 @@ impl Engine {
                     if let (Some(root), Some(leaves)) = (f.aich, leaves) {
                         self.store_aich(&root, &leaves);
                         st.aich_sets.insert(root, std::sync::Arc::new(leaves));
+                        sets.insert(root);
                     }
                     // A completed download shared before it was hashed may have changed.
                     st.shared.retain(|h, s| s.path != f.path || *h == f.hash);
@@ -2402,7 +2514,18 @@ impl Engine {
     }
 
     pub fn save_known(&self) {
-        let known = self.state().known.clone();
+        let known = {
+            let mut guard = self.state();
+            let st = &mut *guard;
+            for k in &mut st.known {
+                if let Some(f) = st.shared.get(&k.hash)
+                    && f.uploaded > k.all_time_uploaded()
+                {
+                    k.set_all_time_uploaded(f.uploaded);
+                }
+            }
+            st.known.clone()
+        };
         if let Ok(data) = openmule_storage::known_met::serialize(&known) {
             let _ = util::write_atomic(&self.cfg().data_dir.join("known.met"), &data);
         }
@@ -2523,22 +2646,45 @@ impl Engine {
 
     // ------------------------------------------------------------ lifecycle
 
-    pub fn save_all(&self) {
-        let dir = self.cfg().data_dir.clone();
-        let mut st = self.state();
-        for d in st.downloads.values_mut() {
-            if d.dirty
-                && let Err(e) = d.save()
-            {
-                tracing::warn!("saving {}: {e}", d.name);
+    /// Saves the downloads that changed. The files are written without the state lock:
+    /// a slow disk must not stop the engine.
+    fn save_parts(&self) {
+        let _disk = self.disk.lock().expect("disk lock");
+        let due: Vec<_> = self
+            .state()
+            .downloads
+            .values_mut()
+            .filter(|d| d.dirty && d.status != Status::Complete)
+            .map(|d| {
+                d.dirty = false;
+                (d.hash, d.met_path.clone(), d.met_bytes())
+            })
+            .collect();
+        for (hash, path, data) in due {
+            if let Err(e) = data.and_then(|data| util::write_atomic(&path, &data)) {
+                tracing::warn!("saving {}: {e}", path.display());
+                if let Some(d) = self.state().downloads.get_mut(&hash) {
+                    d.dirty = true;
+                }
             }
         }
-        let credits: Vec<Credit> = st.credits.values().cloned().collect();
-        persist::save_sources(&dir, &st.downloads);
-        persist::save_queue(&dir, &st.uploads);
-        drop(st);
+    }
+
+    pub fn save_all(&self) {
+        self.save_parts();
+        let dir = self.cfg().data_dir.clone();
+        let (credits, sources, queue) = {
+            let st = self.state();
+            (
+                st.credits.values().cloned().collect::<Vec<Credit>>(),
+                persist::sources_json(&st.downloads),
+                persist::queue_json(&st.uploads),
+            )
+        };
+        let _ = util::write_atomic(&dir.join("sources.json"), &sources);
+        let _ = util::write_atomic(&dir.join("upload_queue.json"), &queue);
         if let Ok(data) = openmule_storage::credits::serialize(&credits) {
-            let _ = util::write_atomic(&self.cfg().data_dir.join("clients.met"), &data);
+            let _ = util::write_atomic(&dir.join("clients.met"), &data);
         }
         self.save_servers();
     }
@@ -2579,7 +2725,18 @@ impl Engine {
             natcb::tick(&self);
             self.grant_slots();
             if n.is_multiple_of(30) {
-                self.save_all();
+                let e = self.clone();
+                // Progress often; credits, sources, queue and servers every five minutes.
+                tokio::task::spawn_blocking(move || {
+                    if n.is_multiple_of(300) {
+                        e.save_all();
+                    } else {
+                        e.save_parts();
+                    }
+                });
+            }
+            if n.is_multiple_of(3600) {
+                self.state().prune();
             }
             if n.is_multiple_of(60) {
                 self.ask_sources();
@@ -3074,6 +3231,7 @@ impl Engine {
         f: impl FnOnce(&mut Source),
     ) {
         let mut st = self.state();
+        let blocked = st.blocked_addr(&addr);
         let Some(d) = st
             .downloads
             .get_mut(file)
@@ -3085,6 +3243,9 @@ impl Engine {
             (id == client_id && port == addr.port())
                 || (id == ipv6::peer_id(&addr) && port == addr.port())
         });
+        if key.is_none() && blocked {
+            return; // a ban dropped this source: don't bring it back
+        }
         let key = key.unwrap_or_else(|| {
             let k = (client_id, addr.port());
             let mut s = Source::new(client_id, addr.port());
@@ -3103,16 +3264,20 @@ impl Engine {
     pub(crate) fn complete(&self, hash: &Md4Hash) {
         let Some((data, name, size, parts, category)) = ({
             let mut st = self.state();
-            st.downloads.get_mut(hash).map(|d| {
-                d.status = Status::Completing;
-                (
-                    d.data_path.clone(),
-                    d.name.clone(),
-                    d.size,
-                    d.part_hashes.clone(),
-                    d.category.clone(),
-                )
-            })
+            // Two sessions may finish the same file: only the first one moves it.
+            st.downloads
+                .get_mut(hash)
+                .filter(|d| d.status == Status::Downloading && d.is_done())
+                .map(|d| {
+                    d.status = Status::Completing;
+                    (
+                        d.data_path.clone(),
+                        d.name.clone(),
+                        d.size,
+                        d.part_hashes.clone(),
+                        d.category.clone(),
+                    )
+                })
         }) else {
             return;
         };
@@ -3120,8 +3285,20 @@ impl Engine {
         let _ = std::fs::create_dir_all(&incoming);
         // Names loaded from imported part.met files never went through add_download.
         let dest = download::unique_path(&incoming, &download::sanitize_name(&name));
-        let moved = std::fs::rename(&data, &dest)
-            .or_else(|_| std::fs::copy(&data, &dest).and_then(|_| std::fs::remove_file(&data)));
+        let moved = std::fs::rename(&data, &dest).or_else(|_| {
+            // Another disk. Copied under a hidden name, which is never shared, so a copy
+            // cut short can't pass for the file.
+            let tmp = incoming.join(format!(".openmule-{hash}.tmp"));
+            std::fs::copy(&data, &tmp)
+                .and_then(|_| std::fs::rename(&tmp, &dest))
+                .inspect_err(|_| {
+                    let _ = std::fs::remove_file(&tmp);
+                })?;
+            std::fs::remove_file(&data).inspect_err(|_| {
+                let _ = std::fs::remove_file(&dest);
+            })
+        });
+        let _disk = self.disk.lock().expect("disk lock");
         let mut st = self.state();
         let Some(d) = st.downloads.get_mut(hash) else {
             return;
@@ -4031,6 +4208,60 @@ mod tests {
             Err(CANCELLED_BEFORE.into())
         );
         e.add_download_as(h, "a.bin", 1000, true).unwrap();
+        e.shutdown().await;
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn a_download_whose_move_failed_completes_when_resumed() {
+        let root = std::env::temp_dir().join(format!("openmule-done-{}", util::random_u32()));
+        let c = Config {
+            tcp_port: 0,
+            udp_port: 0,
+            data_dir: root.join("config"),
+            temp_dir: root.join("temp"),
+            incoming_dir: root.join("incoming"),
+            auto_connect: false,
+            kad: false,
+            upnp: false,
+            countries: false,
+            ..Config::default()
+        };
+        let e = Engine::start(c).await.unwrap();
+        // Adding it twice at once keeps one download and one part file.
+        let h = Md4Hash::digest(&[5; 1000]);
+        let added: Vec<_> = std::thread::scope(|s| {
+            let add = || e.add_download(h, "done.bin", 1000).is_ok();
+            let t: Vec<_> = (0..4).map(|_| s.spawn(add)).collect();
+            t.into_iter().map(|t| t.join().unwrap()).collect()
+        });
+        assert_eq!(added.iter().filter(|ok| **ok).count(), 1);
+        assert_eq!(std::fs::read_dir(root.join("temp")).unwrap().count(), 2);
+        {
+            let mut st = e.state();
+            let d = st.downloads.get_mut(&h).unwrap();
+            std::fs::write(&d.data_path, [5; 1000]).unwrap();
+            assert_eq!(d.fill(0, 1000), [0]);
+        }
+        let status = || e.state().downloads[&h].status;
+        // The folder can't be used: a file has its name.
+        let _ = std::fs::remove_dir_all(root.join("incoming"));
+        std::fs::write(root.join("incoming"), b"").unwrap();
+        e.complete(&h);
+        assert_eq!(status(), Status::Error);
+        std::fs::remove_file(root.join("incoming")).unwrap();
+        assert!(e.resume(&h));
+        e.complete(&h); // a second session finishing it at the same time
+        for _ in 0..100 {
+            if status() == Status::Complete {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(status(), Status::Complete);
+        let files = std::fs::read_dir(root.join("incoming")).unwrap();
+        assert_eq!(files.count(), 1);
+        assert_eq!(std::fs::read_dir(root.join("temp")).unwrap().count(), 0);
         e.shutdown().await;
         let _ = std::fs::remove_dir_all(&root);
     }

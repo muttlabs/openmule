@@ -48,6 +48,8 @@ impl Identity {
                 let der = Base64::decode_vec(&clean).map_err(std::io::Error::other)?;
                 RsaPrivateKey::from_pkcs8_der(&der).map_err(std::io::Error::other)?
             }
+            // Any other error must not replace the identity peers know us by.
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
             Err(_) => {
                 let key = RsaPrivateKey::new(&mut rsa::rand_core::OsRng, KEY_BITS)
                     .map_err(std::io::Error::other)?;

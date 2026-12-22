@@ -6,17 +6,25 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// Writes `path` via a temporary file + rename so a crash never leaves it half written.
 /// Owner-only on Unix: these files hold API tokens, the identity key and credits.
 pub fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
-    let tmp = path.with_extension("tmp");
+    // Its own temporary file: two writers of one path must not mix their data.
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_extension(format!("{n}.tmp"));
     // A leftover from a crash would keep its old mode.
     let _ = std::fs::remove_file(&tmp);
     let mut opts = std::fs::OpenOptions::new();
     opts.write(true).create(true).truncate(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
-    let mut f = opts.open(&tmp)?;
-    f.write_all(data)?;
-    f.sync_all()?;
-    std::fs::rename(tmp, path)
+    let res = opts.open(&tmp).and_then(|mut f| {
+        f.write_all(data)?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, path)
+    });
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    res
 }
 
 /// Serde helper: hashes as lowercase hex strings.
@@ -136,6 +144,23 @@ mod tests {
             std::fs::metadata(&p).unwrap().permissions().mode() & 0o777,
             0o600
         );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn concurrent_atomic_writes_never_mix() {
+        let dir = std::env::temp_dir().join(format!("om-atomic2-{}", random_u32()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("f.met");
+        std::thread::scope(|s| {
+            for b in 0..8u8 {
+                let p = &p;
+                s.spawn(move || write_atomic(p, &vec![b; 100_000]).unwrap());
+            }
+        });
+        let got = std::fs::read(&p).unwrap();
+        assert!(got.len() == 100_000 && got.iter().all(|b| *b == got[0]));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no leftovers");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

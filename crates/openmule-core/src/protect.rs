@@ -55,8 +55,8 @@ pub struct Guard {
     hashes: HashMap<IpAddr, Vec<(Md4Hash, Instant)>>,
     asks: HashMap<Md4Hash, Vec<Instant>>,
     messages: HashMap<Md4Hash, Vec<Instant>>,
-    /// Clients punished this session.
-    pub punished: HashMap<Md4Hash, Verdict>,
+    /// Punished clients and since when; it lasts [`crate::BAN_TIME`].
+    punished: HashMap<Md4Hash, (Verdict, Instant)>,
 }
 
 impl Guard {
@@ -69,7 +69,7 @@ impl Guard {
         nick: &str,
         software: &str,
     ) -> Option<Verdict> {
-        if let Some(v) = self.punished.get(&user) {
+        if let Some(v) = self.verdict(&user) {
             return Some(v.clone());
         }
         let now = Instant::now();
@@ -97,9 +97,27 @@ impl Guard {
             })
         };
         if let Some(v) = &verdict {
-            self.punished.insert(user, v.clone());
+            self.punished.insert(user, (v.clone(), now));
         }
         verdict
+    }
+
+    /// The punishment in force for a client.
+    pub fn verdict(&self, user: &Md4Hash) -> Option<&Verdict> {
+        self.punished
+            .get(user)
+            .filter(|(_, t)| t.elapsed() < crate::BAN_TIME)
+            .map(|(v, _)| v)
+    }
+
+    /// Forgets what is too old to matter.
+    pub fn prune(&mut self) {
+        let recent = |t: &Instant| t.elapsed() < Duration::from_secs(3600);
+        self.hashes.retain(|_, v| v.iter().any(|(_, t)| recent(t)));
+        self.asks.retain(|_, v| v.iter().any(recent));
+        self.messages.retain(|_, v| v.iter().any(recent));
+        self.punished
+            .retain(|_, (_, t)| t.elapsed() < crate::BAN_TIME);
     }
 
     /// A client asks for an upload slot (TCP or UDP); a verdict once it is aggressive.
@@ -108,21 +126,22 @@ impl Guard {
         let asks = self.asks.entry(user).or_default();
         asks.retain(|t| now.duration_since(*t) < Duration::from_secs(600));
         asks.push(now);
-        let action = match asks.len() {
+        let asks = asks.len();
+        let action = match asks {
             n if n >= 2 * ASKS => Punishment::Ban,
-            n if n >= ASKS && !self.punished.contains_key(&user) => Punishment::LowScore,
+            n if n >= ASKS && self.verdict(&user).is_none() => Punishment::LowScore,
             _ => return None,
         };
         let v = Verdict {
             action,
             reason: "asks for a slot too often".into(),
         };
-        self.punished.insert(user, v.clone());
+        self.punished.insert(user, (v.clone(), now));
         Some(v)
     }
 
     pub fn punishment(&self, user: &Md4Hash) -> Option<Punishment> {
-        self.punished.get(user).map(|v| v.action)
+        self.verdict(user).map(|v| v.action)
     }
 
     /// A chat message that looks like spam: a web link, or a flood from one client.
@@ -169,6 +188,14 @@ mod tests {
         assert_eq!(g.ask(u).unwrap().action, Punishment::LowScore);
         assert!((0..3).all(|_| g.ask(u).is_none()));
         assert_eq!(g.ask(u).unwrap().action, Punishment::Ban);
+        // A punishment ends after two hours.
+        assert_eq!(g.punishment(&h(2)), Some(Punishment::NoUpload));
+        if let Some(old) = Instant::now().checked_sub(crate::BAN_TIME) {
+            g.punished.get_mut(&h(2)).unwrap().1 = old;
+            assert_eq!(g.punishment(&h(2)), None);
+            g.prune();
+            assert!(!g.punished.contains_key(&h(2)) && g.punished.contains_key(&u));
+        }
         assert!(g.is_spam(h(5), "visit www.example.com"));
         assert!(!g.is_spam(h(6), "thanks for the file"));
     }

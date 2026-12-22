@@ -291,6 +291,7 @@ impl Session {
         if let Err(err) = res {
             tracing::debug!("handshake with {} failed: {err}", self.addr);
             self.give_up_source(SourceState::Failed);
+            self.cleanup();
             return Err(err);
         }
         self.e.state().sessions.insert(
@@ -313,8 +314,10 @@ impl Session {
             .state()
             .uploads
             .attach(&self.peer.user_hash, self.sid, crypt);
-        self.sui_start(&mut wr).await?;
-        let res = self.main(&mut rd, &mut wr, &mut rx).await;
+        let res = match self.sui_start(&mut wr).await {
+            Ok(()) => self.main(&mut rd, &mut wr, &mut rx).await,
+            err => err,
+        };
         tracing::debug!(
             "session with {} ({}) ended: {res:?}",
             self.addr,
@@ -489,6 +492,10 @@ impl Session {
 
     /// Asks the peer to prove its identity once both hellos are through.
     async fn sui_start(&mut self, wr: &mut ConnWriter) -> io::Result<()> {
+        // Credits unused for months are dropped: this client is still around.
+        if let Some(c) = self.e.state().credits.get_mut(&self.peer.user_hash) {
+            c.last_seen = crate::util::unix_now();
+        }
         if self.e.sui.is_none() || self.peer.secure_ident() == 0 {
             return Ok(());
         }
@@ -1248,7 +1255,15 @@ impl Session {
         let good =
             tokio::task::spawn_blocking(move || crate::download::good_blocks(&path, r, &blocks))
                 .await
-                .map_err(io::Error::other)??;
+                .map_err(io::Error::other)
+                .and_then(|r| r);
+        let good = match good {
+            Ok(g) => g,
+            Err(err) => {
+                self.release_aich(&f, part, false);
+                return Err(err);
+            }
+        };
         let (complete, banned) = {
             let mut st = self.e.state();
             let Some(d) = st.downloads.get_mut(&f) else {
@@ -1282,19 +1297,39 @@ impl Session {
                 good.len()
             ),
         );
-        if complete && let (Some(h), Some(path)) = (md4, self.data_path(&f)) {
-            let ok =
-                tokio::task::spawn_blocking(move || crate::download::check_part(&path, range, h))
-                    .await
-                    .map_err(io::Error::other)??;
-            if let Some(d) = self.e.state().downloads.get_mut(&f) {
-                d.verified(part, ok);
-            }
-            if ok {
-                self.finish_file(f);
-            }
+        if complete
+            && let (Some(h), Some(path)) = (md4, self.data_path(&f))
+            && self.verify_part(&f, path, part, range, h).await?
+        {
+            self.finish_file(f);
         }
         Ok(())
+    }
+
+    /// Checks a part that has all its bytes and records the result. When the disk can't
+    /// be read the download stops with the part missing: resuming fetches it again.
+    async fn verify_part(
+        &self,
+        f: &Md4Hash,
+        path: PathBuf,
+        part: u64,
+        range: Range<u64>,
+        expected: Md4Hash,
+    ) -> io::Result<bool> {
+        let res = tokio::task::spawn_blocking(move || {
+            crate::download::check_part(&path, range, expected)
+        })
+        .await
+        .map_err(io::Error::other)
+        .and_then(|r| r);
+        if let Some(d) = self.e.state().downloads.get_mut(f) {
+            d.verified(part, matches!(res, Ok(true)));
+            if let Err(err) = &res {
+                d.status = Status::Error;
+                d.error = Some(format!("read failed: {err}"));
+            }
+        }
+        res
     }
 
     fn data_path(&self, f: &Md4Hash) -> Option<PathBuf> {
@@ -1464,24 +1499,28 @@ impl Session {
                     }
                 }
             }
-            for (i, r, h) in checks.drain(..) {
-                let p = path.clone();
-                let good =
-                    tokio::task::spawn_blocking(move || crate::download::check_part(&p, r, h))
-                        .await
-                        .map_err(io::Error::other)??;
-                if !good {
-                    self.e.log(
-                        "warn",
-                        format!("Part {i} of a download was corrupt and will be downloaded again"),
-                    );
+            // Every part gets its result before any error ends the session.
+            let (mut corrupt, mut failed) = (false, None);
+            for (i, r, h) in checks {
+                match self.verify_part(&part.hash, path.clone(), i, r, h).await {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        corrupt = true;
+                        self.e.log(
+                            "warn",
+                            format!(
+                                "Part {i} of a download was corrupt and will be downloaded again"
+                            ),
+                        );
+                    }
+                    Err(err) => failed = Some(err),
                 }
-                if let Some(d) = self.e.state().downloads.get_mut(&part.hash) {
-                    d.verified(i, good);
-                }
-                if !good {
-                    self.maybe_ask_aich(wr).await?;
-                }
+            }
+            if let Some(err) = failed {
+                return Err(err);
+            }
+            if corrupt {
+                self.maybe_ask_aich(wr).await?;
             }
         }
         let (done_blocks, finished) = {
@@ -1557,8 +1596,6 @@ impl Session {
             return Some(UploadInfo {
                 name: f.name.clone(),
                 size: f.size,
-                path: f.path.clone(),
-                stamp: Some((f.size, f.mtime)),
                 parts: None,
                 part_hashes: f.part_hashes.clone(),
                 gaps: Vec::new(),
@@ -1575,12 +1612,29 @@ impl Session {
         Some(UploadInfo {
             name: d.name.clone(),
             size: d.size,
-            path: d.data_path.clone(),
-            stamp: None,
             parts: Some(parts),
             part_hashes: d.part_hashes.clone(),
             gaps: d.gaps.0.clone(),
         })
+    }
+
+    /// Where to read `range` of a file whose request was already checked against
+    /// [`Session::upload_info`], which is too heavy for every packet. With it, a shared
+    /// file's size and modification time when hashed.
+    fn upload_path(
+        &self,
+        hash: &Md4Hash,
+        range: &Range<u64>,
+    ) -> Option<(PathBuf, Option<(u64, u32)>)> {
+        let st = self.e.state();
+        if let Some(f) = st.shared.get(hash) {
+            return Some((f.path.clone(), Some((f.size, f.mtime))));
+        }
+        st.downloads
+            .get(hash)
+            .filter(|d| matches!(d.status, Status::Downloading | Status::Paused))
+            .filter(|d| !d.gaps.intersects(range))
+            .map(|d| (d.data_path.clone(), None))
     }
 
     async fn pump(&mut self, wr: &mut ConnWriter) -> io::Result<()> {
@@ -1594,17 +1648,18 @@ impl Session {
         let start = r.start;
         let len = ((r.end - r.start) as usize).min(CHUNK);
         r.start += len as u64;
+        let sent = start..r.start;
         if r.start >= r.end {
             self.up_pending.pop_front();
         }
-        let Some(info) = self.upload_info(&hash) else {
+        let Some((path, stamp)) = self.upload_path(&hash, &sent) else {
             self.up_pending.clear();
             return Ok(());
         };
         let mut data = vec![0; len];
-        if let Err(err) = self.read_block(&info.path, info.stamp, start, &mut data) {
+        if let Err(err) = self.read_block(&path, stamp, start, &mut data) {
             return self
-                .upload_failed(wr, hash, &info.path, info.parts.is_none(), err)
+                .upload_failed(wr, hash, &path, stamp.is_some(), err)
                 .await;
         }
         wr.send(&SendingPart { hash, start, data }.packet()).await?;
@@ -1721,10 +1776,6 @@ impl Session {
 struct UploadInfo {
     name: String,
     size: u64,
-    path: PathBuf,
-    /// Size and modification time when hashed, for shared files; we write partial
-    /// files ourselves.
-    stamp: Option<(u64, u32)>,
     /// Complete parts, for partial files.
     parts: Option<Vec<bool>>,
     part_hashes: Vec<Md4Hash>,

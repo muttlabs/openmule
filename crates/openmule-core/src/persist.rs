@@ -44,7 +44,8 @@ fn worth_saving(s: &Source) -> Option<IpAddr> {
     }
 }
 
-pub fn save_sources(dir: &Path, downloads: &HashMap<Md4Hash, Download>) {
+/// The contents of `sources.json`.
+pub fn sources_json(downloads: &HashMap<Md4Hash, Download>) -> Vec<u8> {
     let rank = |s: &Source| match s.state {
         SourceState::Downloading => 0,
         SourceState::Queued => 1,
@@ -82,9 +83,7 @@ pub fn save_sources(dir: &Path, downloads: &HashMap<Md4Hash, Download>) {
         saved: util::unix_now(),
         files,
     };
-    if let Ok(j) = serde_json::to_vec(&saved) {
-        let _ = util::write_atomic(&dir.join("sources.json"), &j);
-    }
+    serde_json::to_vec(&saved).expect("plain data")
 }
 
 /// Puts the saved sources back into their downloads; returns how many.
@@ -132,7 +131,8 @@ struct SavedWaiter {
     crypt: bool,
 }
 
-pub fn save_queue(dir: &Path, q: &UploadQueue) {
+/// The contents of `upload_queue.json`.
+pub fn queue_json(q: &UploadQueue) -> Vec<u8> {
     let now = Instant::now();
     let list: Vec<SavedWaiter> = q
         .waiting
@@ -147,9 +147,7 @@ pub fn save_queue(dir: &Path, q: &UploadQueue) {
             crypt: w.crypt,
         })
         .collect();
-    if let Ok(j) = serde_json::to_vec(&list) {
-        let _ = util::write_atomic(&dir.join("upload_queue.json"), &j);
-    }
+    serde_json::to_vec(&list).expect("plain data")
 }
 
 /// Restores the waiting list; each client keeps the time it had waited.
@@ -224,7 +222,7 @@ mod tests {
             &|_| 1.0,
         );
         q.waiting[0].since = Instant::now() - Duration::from_secs(600);
-        save_queue(&dir, &q);
+        std::fs::write(dir.join("upload_queue.json"), queue_json(&q)).unwrap();
         let mut back = UploadQueue::default();
         load_queue(&dir, &mut back);
         assert_eq!(back.waiting.len(), 1);

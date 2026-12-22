@@ -289,7 +289,12 @@ impl Config {
                 .unwrap_or_else(default_data_dir)
                 .join("openmule.toml")
         });
-        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        let text = match std::fs::read_to_string(&path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            // Going on with the defaults would later save them over the user's settings.
+            Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
+        };
         Self::from_sources(&text, &env)
     }
 

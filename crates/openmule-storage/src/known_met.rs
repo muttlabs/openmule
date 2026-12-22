@@ -10,7 +10,7 @@
 
 use openmule_proto::io::Reader;
 use openmule_proto::opcodes::ft;
-use openmule_proto::tag::{self, Form, Tag};
+use openmule_proto::tag::{self, Form, Tag, TagValue};
 use openmule_proto::{Md4Hash, Writer};
 
 use crate::{Error, Result, read_hashset, write_hashset};
@@ -50,6 +50,17 @@ impl KnownFile {
             .and_then(Tag::as_u64)
             .unwrap_or(0);
         hi << 32 | lo
+    }
+
+    pub fn set_all_time_uploaded(&mut self, bytes: u64) {
+        self.tags
+            .retain(|t| !matches!(t.id_of(), Some(ft::ATTRANSFERRED | ft::ATTRANSFERREDHI)));
+        for (id, v) in [
+            (ft::ATTRANSFERRED, bytes as u32),
+            (ft::ATTRANSFERREDHI, (bytes >> 32) as u32),
+        ] {
+            self.tags.push(Tag::id(id, TagValue::U32(v)));
+        }
     }
 }
 

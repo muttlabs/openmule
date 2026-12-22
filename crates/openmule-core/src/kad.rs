@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use openmule_kad::nodes_dat::{self, Contact};
 use openmule_kad::packet::{self as kp, KadMsg, tags as kt};
-use openmule_kad::routing::{Lookup, RoutingTable};
+use openmule_kad::routing::{Lookup, RoutingTable, close_enough};
 use openmule_kad::{K, KadId};
 use openmule_proto::crypt::{self, KadKey};
 use openmule_proto::io::Writer;
@@ -160,7 +160,7 @@ struct Node {
     table: RoutingTable,
     jobs: Vec<Job>,
     /// Who we sent a `KADEMLIA2_REQ` to, by address (answers carry no sender ID).
-    asked: HashMap<SocketAddrV4, KadId>,
+    asked: HashMap<SocketAddrV4, (KadId, Instant)>,
     hellos: HashMap<SocketAddrV4, (Option<KadId>, Instant)>,
     index: HashMap<KadId, Vec<(KadId, Vec<Tag>, Instant)>>,
     published: HashMap<KadId, Instant>,
@@ -730,6 +730,9 @@ impl Node {
                 source,
                 tags,
             } => {
+                if !self.keeps(&target, from) {
+                    return;
+                }
                 let mut tags = tags;
                 // Store the publisher's real address, as eMule does.
                 tags.retain(|t| t.id_of() != Some(kt::SOURCEIP));
@@ -747,11 +750,17 @@ impl Node {
                 source,
                 tags,
             } => {
+                if !self.keeps(&target, from) {
+                    return;
+                }
                 let load = self.store(notes_key(target), source, tags);
                 self.send(from, known.as_ref(), &KadMsg::PublishRes { target, load })
                     .await;
             }
             KadMsg::PublishKeyReq { target, entries } => {
+                if !self.keeps(&target, from) {
+                    return;
+                }
                 let mut load = 0;
                 for (file, tags) in entries.into_iter().take(150) {
                     load = self.store(target, file, tags);
@@ -779,7 +788,7 @@ impl Node {
                             .collect()
                     })
                     .unwrap_or_default();
-                if !answers.is_empty() {
+                for answers in split(answers, 1300) {
                     self.send(
                         from,
                         known.as_ref(),
@@ -929,6 +938,12 @@ impl Node {
         }
     }
 
+    /// Whether a publish is for us to keep: only the nodes nearest a key hold it, and
+    /// nobody would look for it here otherwise (local networks are small: any will do).
+    fn keeps(&self, target: &KadId, from: SocketAddrV4) -> bool {
+        close_enough(target, &self.me) || from.ip().is_private() || from.ip().is_loopback()
+    }
+
     fn store(&mut self, key: KadId, id: KadId, tags: Vec<Tag>) -> u8 {
         if !self.index.contains_key(&key) && self.index.len() >= INDEX_MAX_KEYS {
             return 100;
@@ -943,7 +958,7 @@ impl Node {
     }
 
     async fn on_res(&mut self, from: SocketAddrV4, target: KadId, contacts: Vec<Contact>) {
-        let Some(id) = self.asked.remove(&from) else {
+        let Some(id) = self.asked.remove(&from).map(|a| a.0) else {
             return;
         };
         let fresh: Vec<Contact> = contacts
@@ -982,6 +997,7 @@ impl Node {
         if !j.lookup.on_response(&id, fresh) {
             return;
         }
+        let mut more = Vec::new();
         let msg = match &j.action {
             Action::FindNode => return,
             Action::Keyword { expr, .. } => KadMsg::SearchKeyReq {
@@ -1041,10 +1057,18 @@ impl Node {
                     tags,
                 }
             }
-            Action::PublishKeyword { entries } => KadMsg::PublishKeyReq {
-                target,
-                entries: entries.clone(),
-            },
+            Action::PublishKeyword { entries } => {
+                // eMule reads datagrams of 5000 bytes at most and takes three of these a
+                // minute. shortcut: a word shared by more files than fit goes out with
+                // other files each time it is published.
+                let mut packets = split(entries.clone(), 4000)
+                    .into_iter()
+                    .take(3)
+                    .map(|entries| KadMsg::PublishKeyReq { target, entries });
+                let Some(first) = packets.next() else { return };
+                more.extend(packets);
+                first
+            }
             Action::FindBuddy => {
                 tracing::debug!("Kad: asking {from} to be our buddy");
                 let natt = self.e.natt.get().map_or(0, |_| crate::natt::TRANSPORTS);
@@ -1056,7 +1080,7 @@ impl Node {
                 }
             }
         };
-        let extra = match &j.action {
+        more.extend(match &j.action {
             Action::Sources {
                 size, notes: true, ..
             } => Some(KadMsg::SearchNotesReq {
@@ -1071,10 +1095,10 @@ impl Node {
                 })
             }
             _ => None,
-        };
+        });
         let c = self.table.get_mut(&id).map(|e| e.contact.clone());
         self.send(from, c.as_ref(), &msg).await;
-        if let Some(m) = extra {
+        for m in more {
             self.send(from, c.as_ref(), &m).await;
         }
     }
@@ -1454,7 +1478,10 @@ impl Node {
                 by_word.entry(w).or_default().push((id, tags));
             }
         }
-        for (w, entries) in by_word {
+        for (w, mut entries) in by_word {
+            // Which files fit when there are too many: others each time.
+            let n = util::random_u32() as usize % entries.len();
+            entries.rotate_left(n);
             let key = KadId::from_keyword(&w);
             if self
                 .published
@@ -1575,7 +1602,7 @@ impl Node {
         }
         for (c, kind, target) in sends {
             let addr = SocketAddrV4::new(c.ip, c.udp_port);
-            self.asked.insert(addr, c.id);
+            self.asked.insert(addr, (c.id, Instant::now()));
             self.send(
                 addr,
                 Some(&c),
@@ -1622,9 +1649,10 @@ impl Node {
                 FIND_NODE,
                 Action::FindNode,
             );
-            let cutoff = Instant::now() - REPUBLISH;
+            self.asked.retain(|_, (_, t)| t.elapsed() < LOOKUP_TIME);
+            // Not `now - REPUBLISH`: that panics on Windows soon after boot.
             self.index.retain(|_, v| {
-                v.retain(|(_, _, t)| *t > cutoff);
+                v.retain(|(_, _, t)| t.elapsed() < REPUBLISH);
                 !v.is_empty()
             });
         }
@@ -1662,6 +1690,41 @@ impl Node {
     }
 }
 
+/// Entries grouped to fit in datagrams of about `max` bytes, 50 at most in each.
+fn split(entries: Vec<kp::Answer>, max: usize) -> Vec<Vec<kp::Answer>> {
+    let mut out: Vec<Vec<kp::Answer>> = Vec::new();
+    let mut size = 0;
+    for e in entries {
+        let n = 17
+            + e.1
+                .iter()
+                .map(|t| {
+                    let name = match &t.name {
+                        openmule_proto::tag::TagName::Id(_) => 1,
+                        openmule_proto::tag::TagName::Str(s) => s.len(),
+                    };
+                    let value = match &t.value {
+                        TagValue::Str(s) => 2 + s.len(),
+                        TagValue::Blob(b) | TagValue::Bsob(b) => 4 + b.len(),
+                        _ => 16,
+                    };
+                    3 + name + value
+                })
+                .sum::<usize>();
+        match out.last_mut() {
+            Some(v) if size + n <= max && v.len() < 50 => {
+                size += n;
+                v.push(e);
+            }
+            _ => {
+                size = n;
+                out.push(vec![e]);
+            }
+        }
+    }
+    out
+}
+
 /// Notes for a file live under its ID too; keep them apart from its sources in our index.
 fn notes_key(target: KadId) -> KadId {
     KadId(target.0 ^ 0x4e4f_5445_5300_0000_0000_0000_0000_0000)
@@ -1688,5 +1751,28 @@ mod tests {
             keywords("The.Big-File (2024) v1.mp4"),
             ["the", "big", "file", "2024", "mp4"]
         );
+    }
+
+    #[test]
+    fn publishes_are_split_to_fit_datagrams() {
+        let entries: Vec<kp::Answer> = (0..500u128)
+            .map(|i| {
+                let name = TagValue::Str(format!("a rather long file name, number {i}.mkv"));
+                (
+                    KadId(i),
+                    vec![Tag::id(kt::FILENAME, name), size_tag(i as u64)],
+                )
+            })
+            .collect();
+        let parts = split(entries.clone(), 4000);
+        assert!(parts.len() > 1);
+        for p in &parts {
+            let msg = KadMsg::PublishKeyReq {
+                target: KadId(1),
+                entries: p.clone(),
+            };
+            assert!(p.len() <= 50 && msg.encode().unwrap().encode_udp().len() < 5000);
+        }
+        assert_eq!(parts.concat(), entries, "nothing lost or reordered");
     }
 }

@@ -46,6 +46,8 @@ pub struct UploadQueue {
     pub power_slots: usize,
 }
 
+/// Longest waiting queue (eMule's default); clients past it may ask again later.
+const MAX_WAITING: usize = 5000;
 /// A client forgets its place after this long without asking again.
 const QUEUE_EXPIRY: Duration = Duration::from_secs(3600);
 /// One slot session ends after a part's worth of data (eMule's `SESSIONMAXTRANS`).
@@ -116,11 +118,15 @@ impl UploadQueue {
             return Ok(());
         }
         let now = Instant::now();
+        let full = self.waiting.len() >= MAX_WAITING;
         match self.waiting.iter_mut().find(|w| w.user_hash == user_hash) {
             Some(w) => {
                 w.sid = Some(sid);
                 w.file = file;
                 w.last_seen = now;
+            }
+            None if full && !lan => {
+                return Err(MAX_WAITING as u16 + 1);
             }
             None => self.waiting.push(Waiter {
                 sid: Some(sid),
@@ -301,6 +307,25 @@ mod tests {
         assert_eq!(q.request(1, a, "", "", addr, f, 1, false, &one), Ok(()));
         assert_eq!(q.request(2, b, "", "", addr, f, 1, true, &one), Ok(()));
         assert!(q.is_active(2));
+    }
+
+    #[test]
+    fn full_queue_takes_no_more() {
+        let mut q = UploadQueue::default();
+        let addr = SocketAddr::from(SocketAddrV4::new([8, 8, 8, 8].into(), 1));
+        let one = |_: &Md4Hash| 1.0;
+        let f = Md4Hash::default();
+        let (a, b) = (Md4Hash::digest(b"a"), Md4Hash::digest(b"b"));
+        assert_eq!(q.request(1, a, "", "", addr, f, 0, false, &one), Err(1));
+        let w = q.waiting[0].clone();
+        q.waiting.extend((1..MAX_WAITING).map(|i| Waiter {
+            user_hash: Md4Hash::digest(&i.to_le_bytes()),
+            ..w.clone()
+        }));
+        let full = Err(MAX_WAITING as u16 + 1);
+        assert_eq!(q.request(2, b, "", "", addr, f, 0, false, &one), full);
+        assert_eq!(q.waiting.len(), MAX_WAITING);
+        assert_eq!(q.request(3, b, "", "", addr, f, 0, true, &one), Ok(()));
     }
 
     #[test]

@@ -30,6 +30,9 @@ pub enum Cmd {
     Ipv6Changed,
 }
 
+/// Rapid changes to the shared files go out in one offer per this long.
+const OFFER_EVERY: Duration = Duration::from_secs(5);
+
 enum Exit {
     /// Connection lost; reconnect if auto-connect is on.
     Lost,
@@ -41,6 +44,8 @@ enum Exit {
 pub async fn run(e: Engine, mut rx: mpsc::UnboundedReceiver<Cmd>) {
     let mut target: Option<Option<SocketAddrV4>> = None;
     let mut shutdown = e.shutdown.subscribe();
+    // The search the server has yet to answer.
+    let mut awaiting: Option<u32> = None;
     loop {
         // Idle: wait for a connect request (or the reconnect timer).
         let Some(want) = target.take() else {
@@ -67,7 +72,18 @@ pub async fn run(e: Engine, mut rx: mpsc::UnboundedReceiver<Cmd>) {
             match login(&e, addr).await {
                 Ok((rd, wr, id, flags, extended)) => {
                     connected = true;
-                    exit = session(&e, &mut rx, rd, wr, addr, id, flags, extended).await;
+                    exit = session(
+                        &e,
+                        &mut rx,
+                        rd,
+                        wr,
+                        addr,
+                        id,
+                        flags,
+                        extended,
+                        &mut awaiting,
+                    )
+                    .await;
                     {
                         let mut st = e.state();
                         st.ipv6.server_probes = false;
@@ -91,10 +107,10 @@ pub async fn run(e: Engine, mut rx: mpsc::UnboundedReceiver<Cmd>) {
             let mut st = e.state();
             st.server_connecting = false;
             st.server = None;
-            for s in st.searches.values_mut() {
-                s.running = false;
-                s.pending = 0;
-            }
+        }
+        // Kad and the other servers go on with theirs.
+        if let Some(id) = awaiting.take() {
+            e.add_results(id, [], true);
         }
         if connected {
             e.emit(Event::Server {
@@ -107,10 +123,27 @@ pub async fn run(e: Engine, mut rx: mpsc::UnboundedReceiver<Cmd>) {
             Exit::Shutdown => return,
             Exit::User(next) => target = next.map(Some),
             Exit::Lost if e.cfg().auto_connect && !e.is_shutting_down() => {
-                tokio::select! {
-                    _ = tokio::time::sleep(Duration::from_secs(if connected { 10 } else { 60 })) => target = Some(None),
-                    c = rx.recv() => if let Some(Cmd::Connect(a)) = c { target = Some(a) },
-                    _ = shutdown.changed() => return,
+                let retry =
+                    tokio::time::sleep(Duration::from_secs(if connected { 10 } else { 60 }));
+                tokio::pin!(retry);
+                loop {
+                    tokio::select! {
+                        _ = &mut retry => {
+                            target = Some(None);
+                            break;
+                        }
+                        c = rx.recv() => match c {
+                            Some(Cmd::Connect(a)) => {
+                                target = Some(a);
+                                break;
+                            }
+                            Some(Cmd::Disconnect) => break,
+                            Some(Cmd::Search(id, _)) | Some(Cmd::More(id)) => e.add_results(id, [], true),
+                            Some(_) => {}
+                            None => return,
+                        },
+                        _ = shutdown.changed() => return,
+                    }
                 }
             }
             Exit::Lost => {}
@@ -285,6 +318,7 @@ async fn session(
     id: u32,
     flags: u32,
     extended: bool,
+    awaiting: &mut Option<u32>,
 ) -> Exit {
     let high = !msg::is_low_id(id);
     let name = {
@@ -339,7 +373,6 @@ async fn session(
         high_id: high,
     });
     let mut current_search: Option<u32> = None;
-    let mut pending_sources: Vec<Md4Hash> = Vec::new();
     let mut shutdown = e.shutdown.subscribe();
     let mut ok = wr
         .send(&Packet::new(proto::EDONKEY, op::GETSERVERLIST, Vec::new()))
@@ -347,6 +380,7 @@ async fn session(
         .is_ok()
         && wr.send(&offer(e, id, flags)).await.is_ok();
     let mut last_offer = Instant::now();
+    let mut offer_due = false;
     // IPv6: a server that sets both flags takes OP_IPV6_UPDATE; one that also probes
     // tests the address before publishing it.
     let v6_updates =
@@ -381,7 +415,7 @@ async fn session(
                 match ServerMsg::decode_with(&p, v6_sources) {
                     Ok(ServerMsg::SearchResults { results, more }) => {
                         if let Some(sid) = current_search {
-                            e.add_results(sid, results.iter().filter_map(SearchResult::from_entry), true);
+                            e.add_results(sid, results.iter().filter_map(SearchResult::from_entry), awaiting.take().is_some());
                             if let Some(s) = e.state().searches.get_mut(&sid) {
                                 s.more = more;
                             }
@@ -389,7 +423,6 @@ async fn session(
                     }
                     Ok(ServerMsg::FoundSources { hash, sources }) => {
                         let n = sources.iter().filter(|s| e.add_source(&hash, s, Some(addr))).count();
-                        pending_sources.retain(|h| *h != hash);
                         tracing::debug!("server: {} sources for {hash} ({n} new)", sources.len());
                     }
                     Ok(ServerMsg::CallbackRequested { ip, port }) => {
@@ -437,6 +470,11 @@ async fn session(
                     Err(err) => tracing::debug!("bad server packet {:#x}: {err}", p.opcode),
                 }
             }
+            _ = tokio::time::sleep_until((last_offer + OFFER_EVERY).into()), if offer_due => {
+                offer_due = false;
+                last_offer = Instant::now();
+                ok = wr.send(&offer(e, id, flags)).await.is_ok();
+            }
             _ = keepalive.tick(), if natt && keepalive_due() => crate::natcb::keepalive(e),
             c = rx.recv() => {
                 let Some(c) = c else { return Exit::Shutdown };
@@ -447,12 +485,14 @@ async fn session(
                     Cmd::Connect(Some(a)) => return Exit::User(Some(a)),
                     Cmd::Disconnect => return Exit::User(None),
                     Cmd::Search(sid, q) => {
-                        if let Some(prev) = current_search.replace(sid) {
+                        current_search = Some(sid);
+                        if let Some(prev) = awaiting.replace(sid) {
                             e.add_results(prev, [], true);
                         }
                         wr.send(&msg::search_request(&q, large)).await
                     }
-                    Cmd::More(sid) if current_search == Some(sid) => {
+                    Cmd::More(sid) if current_search == Some(sid) && awaiting.is_none() => {
+                        *awaiting = Some(sid);
                         if let Some(s) = e.state().searches.get_mut(&sid) {
                             s.running = true;
                             s.pending += 1;
@@ -466,7 +506,6 @@ async fn session(
                             if size > u64::from(u32::MAX) && !large {
                                 continue;
                             }
-                            pending_sources.push(h);
                             r = r.and(wr.send(&msg::get_sources(&h, size, obfu)).await);
                         }
                         r
@@ -491,13 +530,9 @@ async fn session(
                     }
                     Cmd::Ipv6Changed => Ok(()),
                     Cmd::Offer => {
-                        // Servers throttle offers; batch rapid changes.
-                        if last_offer.elapsed() > Duration::from_secs(5) {
-                            last_offer = Instant::now();
-                            wr.send(&offer(e, id, flags)).await
-                        } else {
-                            Ok(())
-                        }
+                        // Servers throttle offers; batch rapid changes (sent below).
+                        offer_due = true;
+                        Ok(())
                     }
                 };
                 ok = res.is_ok();
