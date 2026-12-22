@@ -49,7 +49,9 @@ shows how the pieces fit.
   "diagnose download", "fix reachability", "import eMule/aMule profile"), so
   every frontend (GUI, web, CLI, MCP) gets the same simplicity.
 - **Events**: every state change produces a typed event; the API turns them
-  into SSE messages and keeps a small replay buffer for reconnecting UIs.
+  into SSE messages. Rates come every second, and the download and upload lists
+  every 2 s while they change, so open windows don't poll them. Nothing is
+  replayed: a UI that reconnects reads the current state again.
 
 ## Deployment modes
 

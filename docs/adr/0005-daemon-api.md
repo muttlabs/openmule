@@ -24,12 +24,12 @@ and be easy to deploy with **Docker**.
   works in-process.
 - **`openmule-api`** is the single control surface:
   - REST/JSON for commands and queries (`/api/v1/downloads`, `/search`, …),
-    documented with OpenAPI generated from the Rust types.
+    with the routes listed in `crates/openmule-api/src/lib.rs`.
   - **Server-Sent Events** (`/api/v1/events`) for live updates, such as
     transfer progress, search results and log lines. SSE is used instead of
     WebSockets because one-way push is enough, it passes through reverse
-    proxies, and it reconnects with `Last-Event-ID` for free.
-  - Health and metrics: `/healthz`, `/readyz`, optional Prometheus `/metrics`.
+    proxies, and browsers reconnect by themselves.
+  - Health and metrics: `/healthz`, optional Prometheus `/metrics`.
 - **MCP** (`openmule-mcp`) is a thin adapter over the same command/query
   layer, never a second implementation:
   - Streamable-HTTP transport at `/mcp` on `openmuled`.

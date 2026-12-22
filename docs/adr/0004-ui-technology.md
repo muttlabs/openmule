@@ -47,3 +47,16 @@ generated from Rust DTOs, e.g. with `ts-rs`/`specta`).
 ever prefers "Rust everywhere" over ecosystem maturity, the API-first architecture
 makes switching cheap because no engine code depends on the UI. Re-evaluate
 at milestone M3 when the UI work starts.
+
+**Revisited in December 2026.** A native Slint UI was prototyped with the engine
+built in, and measured against the Tauri app on macOS with the same data:
+
+| Scenario | Tauri (all processes) | Slint prototype |
+|---|---|---|
+| 1000 downloads, at rest | 0.8 % CPU, 145 MB | 2.6 % CPU, 221 MB |
+| 1000 downloads, changing | 3.4 % CPU, 172 MB | 4.9 % CPU, 223 MB |
+
+The prototype re-read its tables every second. Fixed, it would come close to the
+engine's own CPU, and its software renderer would cut memory to about 100 MB. That
+saves tens of MB at most. It is not worth a second UI that lacks right-to-left
+layouts and would trail the web UI. Tauri stays.
