@@ -148,7 +148,11 @@ async fn start_engine() -> (Option<Engine>, String) {
         Ok(c) => c,
         Err(e) => {
             tracing::error!("config error: {e}; using defaults");
-            Config::default()
+            // Changing a setting now saves over the file: keep what the user had.
+            let c = Config::default();
+            let path = c.data_dir.join("openmule.toml");
+            let _ = std::fs::copy(&path, path.with_extension("toml.bak"));
+            c
         }
     };
     let configured = cfg.api_bind.clone();
