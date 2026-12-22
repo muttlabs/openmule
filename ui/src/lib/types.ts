@@ -12,6 +12,8 @@ export interface Status {
   download_rate: number; upload_rate: number; downloaded_total: number; uploaded_total: number;
   shared_files: number; downloads: number; connections: number; issues: Issue[];
   update: { version: string; url: string } | null;
+  /** Bytes left where downloads go. */
+  disk_free: number | null;
   ipv6: { address: string | null; advertised: boolean; state: Ipv6State };
 }
 export type Ipv6State = "off" | "no_address" | "never" | "always" | "unreachable" | "verified_by_server" | "verified_by_peer" | "waiting" | "unverified";
@@ -66,8 +68,9 @@ export interface Config {
   powershare_auto: boolean; chunk_selection: "rarest" | "spread" | "sequential"; countries: boolean; random_ports: boolean;
   message_filter: boolean; protection: boolean; leecher_rules: LeecherRule[]; download_validator: boolean; nat_traversal: boolean;
   server_met_url: string; nodes_dat_url: string; api_bind: string; api_token: string; web_dir: string; proxy: string; bind_address: string;
-  categories: Category[]; setup_done: boolean; profiles: Profile[]; check_updates: boolean; saved_searches: SavedSearch[];
+  categories: Category[]; setup_done: boolean; profiles: Profile[]; check_updates: boolean; saved_searches: SavedSearch[]; notify: Notify;
 }
+export interface Notify { kind: "off" | "ntfy" | "telegram" | "webhook"; url: string; token: string; chat: string }
 export interface LeecherRule { field: "nick" | "software"; pattern: string; action: "ban" | "no_upload" | "low_score" }
 export interface Profile { name: string; max_upload_kbps: number; max_download_kbps: number; upload_slots: number; max_connections: number }
 export interface Category { name: string; incoming_dir: string }

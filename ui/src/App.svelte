@@ -2,7 +2,7 @@
   import { onMount } from "svelte";
   import Icon from "./lib/Icon.svelte";
   import Logo from "./lib/Logo.svelte";
-  import { rate } from "./lib/format";
+  import { bytes, rate } from "./lib/format";
   import { act, addOrSearch, app, filterOf, go, start, toast, type Filter, type View } from "./lib/state.svelte";
   import { post } from "./lib/api";
   import Login from "./views/Login.svelte";
@@ -15,6 +15,7 @@
   import Wizard from "./lib/Wizard.svelte";
   import ContextMenu from "./lib/ContextMenu.svelte";
   import Confirm from "./lib/Confirm.svelte";
+  import FolderPicker from "./lib/FolderPicker.svelte";
   import Player from "./lib/Player.svelte";
   import { menuAt } from "./lib/menu.svelte";
   import { confirmIt } from "./lib/ask.svelte";
@@ -225,6 +226,7 @@
           {:else}<a href={s.update.url} target={desktop ? undefined : "_blank"} rel="noopener">{t("openmule {v} is out", { v: s.update.version })}</a>{/if}
         {/if}
         <span class="grow"></span>
+        {#if s?.disk_free != null}<span class="num" class:low={s.issues.some((i) => i.code === "disk_low")} title={t("Free disk space for downloads")}>{t("{n} free", { n: bytes(s.disk_free) })}</span>{/if}
         <span class="num" title={t("Download speed")}>↓ {rate(s?.download_rate ?? 0)}</span>
         <span class="num" title={t("Upload speed")}>↑ {rate(s?.upload_rate ?? 0)}</span>
         {#if profile}<span class="hide-sm">{t("Profile: {name}", { name: profile })}</span>{/if}
@@ -237,8 +239,9 @@
 {#if setup}<Wizard done={() => (setup = false)} />{/if}
 
 <ContextMenu />
-<Confirm />
 <Player />
+<FolderPicker />
+<Confirm />
 <svelte:window oncontextmenu={(e) => {
   // The webview's own menu (Back, Reload…) makes no sense in an app; keep it only where it helps: text fields and selected text.
   const el = e.target as HTMLElement;

@@ -473,14 +473,14 @@ table.list th.drop { box-shadow: inset 2px 0 0 var(--ed2k); }
 .seg .count { margin-left: 6px; padding: 0 6px; border-radius: 9px; font-size: 11px; font-variant-numeric: tabular-nums;
   background: color-mix(in srgb, var(--ink) 9%, transparent); color: var(--muted); }
 .seg button[aria-selected="true"] .count { background: var(--ed2k-soft); color: var(--ed2k); }
-@media (max-width: 860px) { table.list { min-width: 0 !important; } table.list th { width: auto !important; } table.list th.col-status { width: 40% !important; } table.list .filler { display: none; } }
+@media (max-width: 860px) { table.list { min-width: 0 !important; } table.list th:not(.rowpick) { width: auto !important; } table.list th.col-status { width: 40% !important; } table.list .filler { display: none; } }
 
 /* ---------- confirmation dialog ---------- */
 dialog.confirm { border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--ink); padding: 20px 22px 18px;
   width: min(420px, calc(100vw - 32px)); box-shadow: 0 20px 50px rgba(0,0,0,.28); }
 dialog.confirm::backdrop { background: rgba(5, 10, 20, .5); }
 dialog.confirm h2 { margin: 0 0 6px; font: 600 15px/1.35 var(--font-ui); overflow-wrap: anywhere; }
-dialog.confirm p { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.45; }
+dialog.confirm p { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.45; white-space: pre-line; overflow-wrap: anywhere; }
 dialog.confirm .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; flex-wrap: wrap; }
 dialog.confirm .btn.danger { background: var(--bad); border-color: var(--bad); color: #fff; }
 
@@ -558,3 +558,5 @@ table.list th.filler { width: auto; }
 .toolbar.saved .chip { gap: 4px; padding: 3px 6px 3px 10px; }
 .toolbar.saved .chip button { background: none; border: 0; padding: 0 2px; color: inherit; font: inherit; cursor: pointer; }
 .toolbar.saved .chip .count { margin-inline-start: 6px; padding: 0 6px; border-radius: 9px; font-size: 11px; background: var(--ed2k-soft); color: var(--ed2k); }
+
+.statusbar .low { color: var(--bad); font-weight: 600; }

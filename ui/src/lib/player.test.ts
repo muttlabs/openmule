@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { playable, ways, type MediaInfo } from "./player";
+import { follows, kindOf, playable, position, setPosition, siblings, ways, type MediaInfo } from "./player";
 
 const yes = () => true;
 // A Chrome without HEVC: no AC-3 anywhere.
@@ -33,5 +33,31 @@ describe("ways to play", () => {
   });
   it("is offered for video and audio only", () => {
     expect(["a.mkv", "b.MP3", "c.iso", "d.html"].map(playable)).toEqual([true, true, false, false]);
+  });
+});
+
+describe("what comes next", () => {
+  it("keeps to the folder and the kind, in natural order", () => {
+    const f = (path: string) => ({ hash: path, name: path.split("/").pop()!, path });
+    const all = ["/a/e10.mkv", "/a/e2.mkv", "/a/e2.srt", "/b/e3.mkv", "/a/x.mp3"].map(f);
+    expect(siblings(all, "/a/e10.mkv").map((x) => x.hash)).toEqual(["/a/e2.mkv", "/a/e10.mkv"]);
+    expect(siblings(all, "gone")).toEqual([]);
+  });
+  it("goes on with a series, not with any other film", () => {
+    expect(follows("Show S01E09 One.mkv", "Show S01E10 Two.avi")).toBe(true);
+    expect(follows("Show 1x10.mkv", "show 2x01.mkv")).toBe(true);
+    expect(follows("Show S01E10.mkv", "Show S01E09.mkv")).toBe(false);
+    expect(follows("Alien.mkv", "Brazil.mkv")).toBe(false);
+    expect(follows("300.mkv", "2012.mkv")).toBe(false);
+  });
+  it("remembers the middle of long files only", () => {
+    setPosition("a", 1000.7, 5000);
+    setPosition("b", 100, 200);
+    expect([position("a"), position("b")]).toEqual([1000, 0]);
+    setPosition("a", 4990, 5000);
+    expect(position("a")).toBe(0);
+  });
+  it("knows what it can show", () => {
+    expect(["a.JPG", "b.pdf", "c.nfo", "d.rar", "e.svg", "f.exe", "g"].map(kindOf)).toEqual(["image", "pdf", "text", "archive", null, null, null]);
   });
 });

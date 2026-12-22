@@ -14,7 +14,9 @@
   import { confirmIt } from "../lib/ask.svelte";
   import { Selection } from "../lib/selection";
   import { Rows } from "../lib/virtual.svelte";
-  import { playable } from "../lib/player";
+  import { save, shareMenu } from "../lib/files";
+  import Inside from "../lib/Inside.svelte";
+  import { kindOf, playable } from "../lib/player";
   import { play } from "../lib/playing.svelte";
   import { local, openFile, openPath, reveal } from "../lib/desktop";
   import type { Config, Download, Priority as Prio, Upload } from "../lib/types";
@@ -148,7 +150,8 @@
   }
 
   // On this computer a finished file opens in the user's own player.
-  const watchable = (d: Download) => playable(d.name) && d.completed > 0 && !(local && d.status === "complete");
+  const watchable = (d: Download) => d.status === "complete" ? !local && !!d.path && !!kindOf(d.name) : playable(d.name) && d.completed > 0;
+  const viewLabel = (d: Download) => t(playable(d.name) ? "Play" : "Preview");
   const watch = (d: Download) => play({ hash: d.hash, name: d.name, partial: d.status !== "complete" });
   const desk = (f: () => unknown) => () => Promise.resolve().then(f).catch(fail);
   function rowMenu(e: MouseEvent, d: Download) {
@@ -159,7 +162,8 @@
     const items: MenuItem[] = [];
     if (d.status === "downloading") items.push({ label: t("Pause"), icon: "pause", run: () => action(d, "pause") });
     if (d.status === "paused" || d.status === "error") items.push({ label: t("Resume"), icon: "play", run: () => action(d, "resume") });
-    if (watchable(d)) items.push({ label: t("Play"), icon: "play", run: () => watch(d) });
+    if (watchable(d)) items.push({ label: viewLabel(d), icon: "play", run: () => watch(d) });
+    if (!local && d.path) items.push({ label: t("Save to this device"), icon: "down", run: () => save([d]) });
     if (local && done && d.path) {
       items.push({ label: t("Open"), icon: "open", run: desk(() => openFile(d.path!)) });
       items.push({ label: t("Show in folder"), icon: "folder", run: desk(() => reveal(d.path!)) });
@@ -174,6 +178,7 @@
       items.push("-", { label: t("In order, for preview"), checked: d.preview,
         run: () => act(() => put(`/downloads/${d.hash}/preview`, { preview: !d.preview }), t(d.preview ? "Back to rarest parts first" : "Downloading in order for preview")) });
     }
+    if (!local && d.path) items.push("-", ...shareMenu(d));
     items.push("-", done ? { label: t("Remove from list"), icon: "close", run: () => cancel(d) }
       : { label: t("Cancel download"), icon: "trash", danger: true, run: () => cancel(d) });
     openMenu(e, items);
@@ -187,6 +192,7 @@
     if (ds.some(resumable)) items.push({ label: t("Resume"), icon: "play", run: () => bulk(ds, "resume") });
     items.push({ label: t("Copy links"), icon: "copy", run: () => copy(ds.map((d) => d.link).join("\n")).then(() => toast(t("Links copied")), fail) });
     const all = ds.every((d) => d.status === "complete");
+    if (!local && ds.every((d) => d.path)) items.push({ label: t("Save to this device"), icon: "down", run: () => save(ds) });
     items.push("-", all ? { label: t("Remove from list"), icon: "close", run: () => cancelMany(ds) }
       : { label: t("Cancel downloads"), icon: "trash", danger: true, run: () => cancelMany(ds) });
     openMenu(e, items);
@@ -365,7 +371,8 @@
         <span class="grow"></span>
         {#if d.status === "downloading"}<button class="btn small" onclick={() => action(d, "pause")}><Icon name="pause" />{t("Pause")}</button>{/if}
         {#if d.status === "paused" || d.status === "error"}<button class="btn small primary" onclick={() => action(d, "resume")}><Icon name="play" />{t("Resume")}</button>{/if}
-        {#if watchable(d)}<button class="btn small" onclick={() => watch(d)}><Icon name="play" />{t("Play")}</button>{/if}
+        {#if watchable(d)}<button class="btn small" onclick={() => watch(d)}><Icon name="play" />{viewLabel(d)}</button>{/if}
+        {#if !local && d.path}<button class="btn small" onclick={() => save([d])}><Icon name="down" />{t("Save to this device")}</button>{/if}
         <button class="btn small" onclick={() => copyLink(d.link)}><Icon name="copy" />{t("Copy link")}</button>
         {#if d.status !== "complete"}<button class="btn small danger" onclick={() => cancel(d)}><Icon name="trash" />{t("Cancel download")}</button>{/if}
         <button class="icon-btn small" aria-label={t("Close details")} onclick={() => sel.clear()}><Icon name="close" /></button>
@@ -381,6 +388,7 @@
               <span style="--c:var(--part-active);--b:var(--part-done)">{t("Partly downloaded")}</span>
               <span style="--c:var(--part-none)">{t("Still missing")}</span>
             </div>
+            {#if playable(d.name) && (d.path || (d.status !== "complete" && d.completed > 0))}{#key d.hash}<Inside hash={d.hash} partial={d.status !== "complete"} />{/key}{/if}
           </div>
           <dl class="kv4">
             <dt>{t("Progress")}</dt><dd>{(d.progress * 100).toLocaleString(lang, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} % · {t("{done} of {size}", { done: bytes(d.completed), size: bytes(d.size) })}</dd>

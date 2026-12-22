@@ -3,7 +3,8 @@
   import { get, post } from "../lib/api";
   import { bytes, copy, ftype } from "../lib/format";
   import { act, app, fail, poll, toast } from "../lib/state.svelte";
-  import type { SharedFile } from "../lib/types";
+  import { Selection } from "../lib/selection";
+  import type { Config, SharedFile } from "../lib/types";
   import Icon from "../lib/Icon.svelte";
   import Notes from "../lib/Notes.svelte";
   import Priority from "../lib/Priority.svelte";
@@ -11,15 +12,16 @@
   import { Rows } from "../lib/virtual.svelte";
   import { byNum, byText, Columns } from "../lib/columns.svelte";
   import { openMenu, type MenuItem } from "../lib/menu.svelte";
-  import { playable } from "../lib/player";
+  import { move, remove, rename, save, shareMenu } from "../lib/files";
+  import Inside from "../lib/Inside.svelte";
+  import { kindOf, playable } from "../lib/player";
   import { play } from "../lib/playing.svelte";
   import { local, openFile, reveal } from "../lib/desktop";
 
   let files = $state<SharedFile[]>([]);
   let filter = $state("");
   let loaded = $state(false);
-  let selected = $state<string | null>(null);
-  const detail = $derived(files.find((f) => f.hash === selected) ?? null);
+  const sel = new Selection();
 
   const PRIO_RANK = { very_low: 0, low: 1, normal: 2, high: 3, very_high: 4, auto: 2 };
   const PRIO = { very_low: "Very low", low: "Low", normal: "Normal", high: "High", very_high: "Release", auto: "Auto" };
@@ -33,19 +35,34 @@
     { id: "folder", label: "Folder", width: 220, hide: "md", off: true, sort: byText((f) => f.path) },
   ], { id: "uploaded", dir: -1 });
   const shown = $derived(cols.sorted(files.filter((f) => f.name.toLowerCase().includes(filter.toLowerCase()))));
+  const hashes = $derived(shown.map((f) => f.hash));
+  const picked = $derived(sel.picked(shown, (f) => f.hash));
+  // The details panel follows a single picked file.
+  const detail = $derived(picked.length === 1 ? picked[0] : null);
   const win = new Rows();
   const w = $derived(win.range(shown.length));
   const dirOf = (p: string) => p.replace(/[\\/][^\\/]*$/, "");
 
-  const watch = (f: SharedFile) => play({ hash: f.hash, name: f.name, partial: false });
+  const view = (f: SharedFile) => play({ hash: f.hash, name: f.name, partial: false });
+  const viewLabel = (f: SharedFile) => t(playable(f.name) ? "Play" : "Preview");
+  const moveThem = (fs: SharedFile[]) => get<Config>("/config").then((c) => move(fs, c)).catch(fail);
+  const removeThem = (fs: SharedFile[]) => remove(fs).then((done) => { if (done) sel.clear(); });
   const desk = (f: () => unknown) => () => Promise.resolve().then(f).catch(fail);
   function rowMenu(e: MouseEvent, f: SharedFile) {
-    selected = f.hash;
+    if (!sel.keys.has(f.hash)) sel.click({}, f.hash, hashes);
+    const many = picked.length > 1, fs = many ? picked : [f];
     const items: MenuItem[] = [];
-    if (local) items.push({ label: t("Open"), icon: "open", run: desk(() => openFile(f.path)) },
+    if (local && !many) items.push({ label: t("Open"), icon: "open", run: desk(() => openFile(f.path)) },
       { label: t("Show in folder"), icon: "folder", run: desk(() => reveal(f.path)) });
-    else if (playable(f.name)) items.push({ label: t("Play"), icon: "play", run: () => watch(f) });
-    items.push({ label: t("Copy link"), icon: "copy", run: () => copyLink(f) });
+    else if (!many && kindOf(f.name)) items.push({ label: viewLabel(f), icon: "play", run: () => view(f) });
+    if (!local) items.push({ label: t("Save to this device"), icon: "down", run: () => save(fs) });
+    items.push(many ? { label: t("Copy links"), icon: "copy", run: () => copy(fs.map((x) => x.link).join("\n")).then(() => toast(t("Links copied")), fail) }
+      : { label: t("Copy link"), icon: "copy", run: () => copyLink(f) });
+    items.push("-");
+    if (!many) items.push({ label: t("Rename…"), icon: "sliders", run: () => rename(f) });
+    items.push({ label: t("Move…"), icon: "folder", run: () => moveThem(fs) },
+      { label: t("Delete…"), icon: "trash", danger: true, run: () => removeThem(fs) });
+    if (!local && !many) items.push("-", ...shareMenu(f));
     openMenu(e, items);
   }
   const total = $derived(files.reduce((n, f) => n + f.size, 0));
@@ -95,17 +112,29 @@
         <input type="file" accept=".emulecollection,.txt" bind:this={picker} onchange={importCollection} hidden />
       </div>
     </div>
-    <input class="input" bind:value={filter} placeholder={t("Filter by name")} aria-label={t("Filter files")} style="max-width:360px" />
+    <div class="row">
+      <input class="input" bind:value={filter} placeholder={t("Filter by name")} aria-label={t("Filter files")} style="max-width:360px" />
+      {#if picked.length > 1}
+        <span class="muted">{t("{n} selected", { n: picked.length })}</span>
+        {#if !local}<button class="btn" onclick={() => save(picked)}>{t("Save to this device")}</button>{/if}
+        <button class="btn" onclick={() => moveThem(picked)}>{t("Move…")}</button>
+        <button class="btn danger" onclick={() => removeThem(picked)}>{t("Delete…")}</button>
+        <button class="btn ghost" onclick={() => sel.clear()}>{t("Clear selection")}</button>
+      {/if}
+    </div>
     {#if loaded && files.length === 0}
       <div class="table empty"><h3>{t("You are not sharing anything yet")}</h3><p>{t("Add a folder in Settings → Sharing. Sharing earns you credits, so others let you download sooner.")}</p></div>
     {:else}
-      <div class="table"><table class="list" style:min-width="{cols.minWidth}px">
-        <ColumnHead {cols} />
+      <div class="table"><table class="list" style:min-width="{cols.minWidth + 36}px">
+        <ColumnHead {cols} pick={{ all: picked.length > 0 && picked.length === shown.length, some: picked.length > 0, set: (on) => sel.all(hashes, on) }} />
         <tbody {@attach win.attach}>
           {#if w.before}<tr class="spacer" aria-hidden="true"><td style:height="{w.before}px"></td></tr>{/if}
           {#each shown.slice(w.start, w.end) as f (f.hash)}
-            <tr class:sel={selected === f.hash} onclick={() => (selected = f.hash)} oncontextmenu={(e) => rowMenu(e, f)}
-              ondblclick={() => local ? openFile(f.path).catch(fail) : playable(f.name) && watch(f)}>
+            {@const on = sel.keys.has(f.hash)}
+            <tr class:sel={on} onclick={(e) => sel.click(e, f.hash, hashes)} onmousedown={(e) => { if (e.shiftKey) e.preventDefault(); }} oncontextmenu={(e) => rowMenu(e, f)}
+              ondblclick={() => local ? openFile(f.path).catch(fail) : kindOf(f.name) && view(f)} aria-selected={on}>
+              <td class="rowpick"><input type="checkbox" checked={on} aria-label={t("Select {name}", { name: f.name })}
+                onclick={(e) => { e.stopPropagation(); if (e.shiftKey) { e.preventDefault(); sel.click({ shiftKey: true, ctrlKey: true }, f.hash, hashes); } else sel.toggle(f.hash); }} /></td>
               {#each cols.visible as c (c.id)}
                 <td class={cols.cls(c)}>
                   {#if c.id === "name"}
@@ -133,7 +162,7 @@
     <aside class="drawer" aria-label={t("File details")}>
       <div class="row">
         <h2 style="word-break:break-word">{f.name}</h2>
-        <button class="icon-btn close" aria-label={t("Close details")} onclick={() => (selected = null)}><Icon name="close" /></button>
+        <button class="icon-btn close" aria-label={t("Close details")} onclick={() => sel.clear()}><Icon name="close" /></button>
       </div>
       <dl class="kv">
         <dt>{t("Size")}</dt><dd>{bytes(f.size)}</dd>
@@ -142,8 +171,9 @@
         <dt>{t("Priority")}</dt><dd><Priority path={`/library/${f.hash}/priority`} value={f.priority} now={f.priority_now} upload /></dd>
         <dt>{t("Hash")}</dt><dd style="font-family:ui-monospace,monospace;font-size:11.5px">{f.hash}</dd>
       </dl>
+      {#if playable(f.name)}{#key f.hash}<Inside hash={f.hash} />{/key}{/if}
       <Notes hash={f.hash} mine={{ rating: f.rating, comment: f.comment }} />
-      <div class="actions">{#if !local && playable(f.name)}<button class="btn primary" onclick={() => watch(f)}>{t("Play")}</button>{/if}<button class="btn ghost" onclick={() => copyLink(f)}>{t("Copy link")}</button></div>
+      <div class="actions">{#if !local}{#if kindOf(f.name)}<button class="btn primary" onclick={() => view(f)}>{viewLabel(f)}</button>{/if}<button class="btn" onclick={() => save([f])}>{t("Save to this device")}</button>{/if}<button class="btn ghost" onclick={() => copyLink(f)}>{t("Copy link")}</button></div>
     </aside>
   {/if}
 </main>

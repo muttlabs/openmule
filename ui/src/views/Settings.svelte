@@ -87,7 +87,7 @@
   // Sections, like the system's settings app: one at a time, found by name or by any setting in them.
   type Sec = "general" | "connections" | "folders" | "speed" | "network" | "protection" | "remote" | "advanced";
   const SECTIONS: { id: Sec; icon: string; label: string; keys: string[] }[] = [
-    { id: "general", icon: "settings", label: "General", keys: ["Your name on the network", "Language", "Connect on start", "Tell me when a new version is out", "Show where people are from", "Import from eMule or aMule…"] },
+    { id: "general", icon: "settings", label: "General", keys: ["Your name on the network", "Language", "Connect on start", "Tell me when a new version is out", "Show where people are from", "Import from eMule or aMule…", "Messages to your phone", "Telegram", "ntfy", "Webhook"] },
     { id: "connections", icon: "swap", label: "Connections", keys: ["This computer", "Another openmule…", "Remember this connection"] },
     { id: "folders", icon: "folder", label: "Sharing and folders", keys: ["Shared folders", "Finished downloads (Incoming)", "Downloads in progress (Temp)", "Categories", "Serve rare files first", "Which parts to download first"] },
     { id: "speed", icon: "gauge", label: "Bandwidth", keys: ["Download limit (KB/s, 0 = none)", "Upload limit (KB/s, 0 = none)", "Upload slots", "Max connections", "Profiles"] },
@@ -184,6 +184,27 @@
             <div class="srow"><Switch bind:checked={cfg.auto_connect} label={t("Connect on start")} hint={t("Log in to an eD2K server and join Kad when openmule starts.")} /></div>
             <div class="srow"><Switch bind:checked={cfg.check_updates} label={t("Tell me when a new version is out")} hint={t("Checks openmule's release page once a day. Nothing is installed without you.")} /></div>
             <div class="srow"><Switch bind:checked={cfg.countries} label={t("Show where people are from")} hint={t("A flag next to each source and upload. Downloads a free country list from DB-IP once a month.")} restart /></div>
+          </div>
+          <div class="group-title">{t("Messages to your phone")}</div>
+          <div class="group">
+            <label class="srow"><span class="lab">{t("Send them with")}<small>{t("When a download finishes, a saved search finds something or the disk is almost full.")}</small></span>
+              <select class="input" bind:value={cfg.notify.kind}>
+                <option value="off">{t("Nothing (off)")}</option>
+                <option value="ntfy">ntfy</option>
+                <option value="telegram">Telegram</option>
+                <option value="webhook">Webhook (Discord, Slack…)</option>
+              </select></label>
+            {#if cfg.notify.kind === "telegram"}
+              <label class="srow"><span class="lab">{t("Bot token")}<small>{t("Create a bot with @BotFather, then write to it once so it may answer you.")}</small></span><input class="input" autocomplete="off" placeholder="123456:ABC…" bind:value={cfg.notify.token} /></label>
+              <label class="srow"><span class="lab">{t("Chat ID")}<small>{t("Yours is the number @userinfobot tells you.")}</small></span><input class="input" autocomplete="off" bind:value={cfg.notify.chat} /></label>
+            {:else if cfg.notify.kind !== "off"}
+              <label class="srow"><span class="lab">{t(cfg.notify.kind === "ntfy" ? "Topic address" : "Address")}{#if cfg.notify.kind === "ntfy"}<small>{t("Choose a name nobody would guess and subscribe to it in the ntfy app.")}</small>{/if}</span>
+                <input class="input" type="url" placeholder={cfg.notify.kind === "ntfy" ? "https://ntfy.sh/…" : "https://…"} bind:value={cfg.notify.url} /></label>
+              {#if cfg.notify.kind === "ntfy"}<label class="srow"><span class="lab">{t("Access token (optional)")}</span><input class="input" autocomplete="off" bind:value={cfg.notify.token} /></label>{/if}
+            {/if}
+            {#if cfg.notify.kind !== "off"}
+              <div class="srow foot"><button type="button" class="btn" onclick={() => act(() => post("/notify", cfg!.notify), t("Sent. Look at your phone."))}>{t("Send a test")}</button></div>
+            {/if}
           </div>
           <div class="group-title">{t("Coming from eMule or aMule?")}</div>
           <div class="group">

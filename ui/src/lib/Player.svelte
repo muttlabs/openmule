@@ -1,29 +1,59 @@
 <script lang="ts">
-  import { get, mediaUrl } from "./api";
+  import { conn, get, mediaUrl } from "./api";
   import { feed, streams } from "./feed";
-  import { t, lang } from "./i18n";
+  import { save } from "./files";
+  import { t } from "./i18n";
   import Icon from "./Icon.svelte";
-  import { ways, type MediaInfo, type Step } from "./player";
+  import { follows, kindOf, playable, position, setPosition, siblings, trackName, ways, type MediaInfo, type Step } from "./player";
+  import Preview from "./Preview.svelte";
   import { player, type Playing } from "./playing.svelte";
+  import type { SharedFile } from "./types";
 
   let dlg: HTMLDialogElement;
   let el: HTMLVideoElement;
   let info = $state<MediaInfo | null>(null);
+  let of = $state(""); // the file `info` is about
   let error = $state("");
   let track = $state(0);
+  let queue = $state<SharedFile[]>([]);
   let steps: Step[] = [];
   let stop = () => {};
   const file = $derived(player.file);
+  const kind = $derived(file && kindOf(file.name));
+  const plays = $derived(kind === "video" || kind === "audio");
   const cantPlay = $derived(info && !info.convert
     ? t("This browser can't play it. Install ffmpeg on the machine running openmule to play more formats.")
     : t("This file can't be played."));
 
   $effect(() => {
-    if (!file) return;
-    dlg.showModal();
-    open(file);
-    return () => { reset(); if (dlg.open) dlg.close(); };
+    if (file && !dlg.open) dlg.showModal();
+    else if (!file && dlg.open) dlg.close();
   });
+  $effect(() => {
+    const f = file;
+    if (!f) return;
+    info = null; error = ""; track = 0;
+    if (!f.partial) get<SharedFile[]>("/library").then((l) => { if (player.file === f) queue = siblings(l, f.hash); }, () => {});
+    else queue = [];
+    if (!playable(f.name)) return;
+    open(f);
+    return () => { keep(f); reset(); };
+  });
+
+  const here = $derived(queue.findIndex((f) => f.hash === file?.hash));
+  const jump = (f?: SharedFile) => { if (f) player.file = { hash: f.hash, name: f.name, partial: false }; };
+  function ended() {
+    const next = queue[here + 1];
+    if (file) setPosition(file.hash, 0, 0);
+    if (next && file && (kind === "audio" || follows(file.name, next.name))) jump(next);
+  }
+
+  let kept = 0;
+  function keep(f: Playing) {
+    kept = Date.now();
+    const duration = info?.duration ?? el.duration;
+    if (el.readyState && duration > 0) setPosition(f.hash, el.currentTime, duration);
+  }
 
   function reset() {
     stop();
@@ -33,13 +63,12 @@
   }
 
   async function open(f: Playing) {
-    info = null; error = ""; track = 0;
     try {
       const i = await get<MediaInfo>(`/media/${f.hash}/info`);
       if (player.file !== f) return;
-      info = i;
+      info = i; of = f.hash;
       steps = ways(i, (type) => el.canPlayType(type) !== "", streams);
-      start(0);
+      start(position(f.hash));
     } catch (e) {
       if (player.file === f) error = (e as Error).message;
     }
@@ -79,26 +108,28 @@
     start(at);
   }
 
-  const names = new Intl.DisplayNames([lang], { type: "language" });
-  function trackName(a: { language: string | null; title: string | null }, n: number): string {
-    let l = "";
-    try { if (a.language && a.language !== "und") l = names.of(a.language) ?? ""; } catch { /* not a language code */ }
-    return [l, a.title].filter(Boolean).join(" · ") || t("Track {n}", { n: n + 1 });
-  }
   const close = () => (player.file = null);
 </script>
 
-<dialog bind:this={dlg} class="player" aria-labelledby="player-title" onclose={close} onclick={(e) => e.target === dlg && close()}>
+<dialog bind:this={dlg} class="player" aria-labelledby="player-title" onclose={() => !dlg.open && close()} onclick={(e) => e.target === dlg && close()}>
   <div class="row">
     <h2 id="player-title" title={file?.name}>{file?.name}</h2>
     <button class="icon-btn close" aria-label={t("Close")} onclick={close}><Icon name="close" /></button>
   </div>
   <!-- svelte-ignore a11y_media_has_caption -->
-  <video bind:this={el} controls playsinline class:sound={info?.convert && !info.video} hidden={!!error}
-    onerror={() => el.getAttribute("src") && next()}></video>
+  <video bind:this={el} controls playsinline class:sound={kind === "audio" || (info?.convert && !info.video)} hidden={!!error || !plays}
+    crossorigin={conn.url ? "anonymous" : undefined} onended={ended}
+    ontimeupdate={() => { if (file && Date.now() - kept > 5000) keep(file); }}
+    onerror={() => el.getAttribute("src") && next()}>
+    {#each (of === file?.hash && info?.subtitles) || [] as s, n (`${file?.hash}${n}`)}
+      <track kind="subtitles" label={trackName(s, n)} srclang={s.language ?? undefined}
+        src={mediaUrl(`/media/${file?.hash}/subtitles`, s.file ? { file: s.file } : { track: s.track! })} />
+    {/each}
+  </video>
+  {#if file && kind && !plays}{#key file.hash}<Preview hash={file.hash} name={file.name} {kind} />{/key}{/if}
   {#if error}<p class="failed" role="alert">{error}</p>{/if}
   <div class="row foot">
-    {#if !info && !error}<span class="muted" role="status">{t("Preparing…")}</span>
+    {#if plays && !info && !error}<span class="muted" role="status">{t("Preparing…")}</span>
     {:else if file?.partial && !error}<span class="muted">{t("Still downloading: what is missing is skipped.")}</span>{/if}
     <span class="grow"></span>
     {#if !error && (info?.audio?.length ?? 0) > 1}
@@ -106,7 +137,11 @@
         {#each info!.audio! as a, n (n)}<option value={n}>{trackName(a, n)}</option>{/each}
       </select>
     {/if}
-    {#if file && !file.partial}<a class="btn small" href={mediaUrl(`/media/${file.hash}`, { download: "" })} download={file.name}><Icon name="down" />{t("Save to this device")}</a>{/if}
+    {#if queue.length > 1}
+      <button class="btn small" disabled={here < 1} onclick={() => jump(queue[here - 1])}>{t("Previous")}</button>
+      <button class="btn small" disabled={here < 0 || here === queue.length - 1} title={queue[here + 1]?.name} onclick={() => jump(queue[here + 1])}>{t("Next")}</button>
+    {/if}
+    {#if file && !file.partial}<button class="btn small" onclick={() => save([file])}><Icon name="down" />{t("Save to this device")}</button>{/if}
   </div>
 </dialog>
 
@@ -121,6 +156,5 @@
   video.sound { aspect-ratio: auto; height: 60px; }
   .failed { margin: 0; padding: 48px 16px; text-align: center; color: var(--muted); }
   .foot { font-size: 13px; flex-wrap: wrap; }
-  .foot a { color: inherit; text-decoration: none; }
   .foot select { width: auto; max-width: 260px; }
 </style>

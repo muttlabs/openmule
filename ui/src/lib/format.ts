@@ -37,8 +37,16 @@ export function ftype(name: string): [string, string] {
   return ["archive", ext ? ext.toUpperCase().slice(0, 4) : "FILE"];
 }
 
-export function copy(text: string): Promise<void> {
-  return navigator.clipboard.writeText(text);
+export async function copy(text: string): Promise<void> {
+  // Plain HTTP, as on most NAS, has no clipboard API: the old way still works there.
+  if (navigator.clipboard) return navigator.clipboard.writeText(text);
+  const box = document.createElement("textarea");
+  box.value = text;
+  (document.querySelector("dialog[open]") ?? document.body).append(box); // behind a dialog nothing gets the focus
+  box.select();
+  const ok = document.execCommand("copy");
+  box.remove();
+  if (!ok) throw new Error(t("The browser did not let openmule copy."));
 }
 
 /** A country's flag from its two-letter code ("" for none), e.g. "ES" → 🇪🇸. */
