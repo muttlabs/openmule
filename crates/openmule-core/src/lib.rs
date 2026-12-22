@@ -65,7 +65,18 @@ use limiter::Limiter;
 use upload::{UploadQueue, UploadView};
 use util::ser_hash;
 
-pub const VERSION: (u32, u32, u32) = (0, 1, 1);
+/// This build's version, from Cargo.toml: what other clients are told.
+pub const VERSION: (u32, u32, u32) = (
+    number(env!("CARGO_PKG_VERSION_MAJOR")),
+    number(env!("CARGO_PKG_VERSION_MINOR")),
+    number(env!("CARGO_PKG_VERSION_PATCH")),
+);
+const fn number(s: &str) -> u32 {
+    match u32::from_str_radix(s, 10) {
+        Ok(n) => n,
+        Err(_) => panic!("not a version number"),
+    }
+}
 
 /// Something front-ends may want to react to.
 #[derive(Debug, Clone, Serialize)]
@@ -3651,8 +3662,7 @@ fn matches_query(q: &SearchQuery, r: &SearchResult) -> bool {
 }
 
 pub fn version_string() -> String {
-    let (a, b, c) = VERSION;
-    format!("{a}.{b}.{c}")
+    env!("CARGO_PKG_VERSION").to_owned()
 }
 
 pub(crate) async fn resolve(host: &str, port: u16) -> Option<Ipv4Addr> {
@@ -3750,13 +3760,6 @@ mod tests {
             ..SearchQuery::default()
         };
         assert!(matches_query(&empty_type, &result(1, "Audio")));
-    }
-
-    #[test]
-    fn version_string_is_dotted() {
-        let v = version_string();
-        assert_eq!(v.split('.').count(), 3, "{v}");
-        assert!(v.split('.').all(|p| p.parse::<u32>().is_ok()), "{v}");
     }
 
     /// Two engines over IPv6 loopback: the downloader knows the source by its IPv6 alone,

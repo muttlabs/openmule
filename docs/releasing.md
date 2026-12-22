@@ -2,8 +2,7 @@
 
 How maintainers publish a new version.
 
-1. Bump `VERSION` in `crates/openmule-core/src/lib.rs` and the workspace `version` in
-   `Cargo.toml` (the desktop app takes it from there) to the same number.
+1. Bump the workspace `version` in `Cargo.toml`; everything takes it from there.
 2. Commit, then tag and push: `git tag v0.2.0 && git push origin v0.2.0`.
 3. `.github/workflows/release.yml` creates a **draft** release (a pre-release when the tag
    has a `-`, like `v0.2.0-rc.1`) and attaches everything to it:
@@ -23,12 +22,13 @@ How maintainers publish a new version.
 ## Updates
 
 - **Desktop app**: the status bar offers "Update to openmule X". It downloads the bundle
-  for this system from the latest release (`latest.json`), checks its signature against the
+  for this system from that release (`latest.json`), checks its signature against the
   public key in `apps/desktop/tauri.conf.json`, installs it and restarts. The engine saves
   its part files first, so downloads carry on. Linux updates in place from the AppImage
   and the deb/rpm packages.
 - **openmuled, Docker, the web UI**: they only tell you ("openmule X is out", linking to the
   release); update the binary or `docker pull` the new image.
+- Pre-releases are only offered to those already running one, who also get the final version.
 - Both read GitHub without a login, so they only see releases once the repository is public.
 
 The update-signing key pair was made with `npx @tauri-apps/cli signer generate`. The

@@ -129,6 +129,24 @@ jobs:
           updaterJsonPreferNsis: true
           args: ${{ matrix.args }} ${{ env.UPDATER }}
 
+  # A draft's latest.json points to "the latest release", which never is a pre-release: point it
+  # to its own tag, so test versions update too.
+  update-links:
+    name: update links
+    needs: desktop
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - run: |
+          has=$(gh release view "$TAG" --json assets --jq 'any(.assets[]; .name == "latest.json")')
+          [[ "$has" == true ]] || exit 0 # built without the update key
+          gh release download "$TAG" -p latest.json
+          sed -i "s#/releases/latest/download/#/releases/download/$TAG/#g" latest.json
+          gh release upload "$TAG" latest.json --clobber
+
   headless:
     name: openmuled (${{ matrix.target }})
     needs: release

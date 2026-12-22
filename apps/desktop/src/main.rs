@@ -104,14 +104,24 @@ fn main() {
         });
 }
 
-/// Downloads the latest release from GitHub, checks its signature, installs it and restarts.
+/// Downloads the release the engine found on GitHub, checks its signature, installs it and restarts.
 /// Returns `false` when there is nothing newer. The engine saves its part files first, since
 /// the Windows installer closes the app by itself.
 #[tauri::command]
 async fn install_update(app: AppHandle) -> Result<bool, String> {
     use tauri_plugin_updater::UpdaterExt;
-    let Some(update) = app
-        .updater()
+    let engine = app.state::<Local>().0.clone();
+    let mut updater = app.updater_builder();
+    // The configured address only knows final releases, not test versions.
+    if let Some(u) = engine.as_ref().and_then(|e| e.state().update.clone()) {
+        let repo = openmule_core::update::REPO;
+        let url = format!("{repo}/releases/download/v{}/latest.json", u.version);
+        updater = updater
+            .endpoints(vec![url.parse().map_err(|_| "bad version")?])
+            .map_err(|e| e.to_string())?;
+    }
+    let Some(update) = updater
+        .build()
         .map_err(|e| e.to_string())?
         .check()
         .await
@@ -124,7 +134,7 @@ async fn install_update(app: AppHandle) -> Result<bool, String> {
         .download(|_, _| {}, || {})
         .await
         .map_err(|e| e.to_string())?;
-    if let Some(e) = app.state::<Local>().0.clone() {
+    if let Some(e) = engine {
         e.shutdown().await;
     }
     update.install(bytes).map_err(|e| e.to_string())?;

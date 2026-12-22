@@ -371,6 +371,8 @@ import it in Grafana under **Dashboards → New → Import** and pick your Prome
   downloads in progress carry on.
 - **Daemon and Docker:** the web UI tells you a new version is out. Replace the binary, or
   `docker pull muttlabs/openmule:latest` and recreate the container.
+- **Settings → General** shows the version you have. Test versions (`-rc`) are only offered if
+  you already run one.
 - Turn the daily check off with `check_updates = false`.
 
 ## Where your data lives
