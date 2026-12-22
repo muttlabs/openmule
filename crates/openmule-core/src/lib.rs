@@ -392,6 +392,16 @@ pub struct SharedView {
     pub path: String,
 }
 
+/// A file's data on disk, for playing or saving it.
+pub struct Media {
+    pub path: PathBuf,
+    pub name: String,
+    /// The whole file's; an unfinished one may be shorter on disk.
+    pub size: u64,
+    /// What is still missing, for a download that has not finished.
+    pub gaps: util::Gaps,
+}
+
 /// Longest comment eMule accepts (`MAXFILECOMMENTLEN`).
 pub const MAX_COMMENT: usize = 128;
 
@@ -2305,6 +2315,26 @@ impl Engine {
     }
 
     // ------------------------------------------------------------ library & uploads
+
+    /// Where a shared file or a download is on disk.
+    pub fn media(&self, hash: &Md4Hash) -> Option<Media> {
+        let st = self.state();
+        if let Some(f) = st.shared.get(hash) {
+            return Some(Media {
+                path: f.path.clone(),
+                name: f.name.clone(),
+                size: f.size,
+                gaps: util::Gaps::default(),
+            });
+        }
+        let d = st.downloads.get(hash)?;
+        Some(Media {
+            path: d.data_path.clone(),
+            name: d.name.clone(),
+            size: d.size,
+            gaps: d.gaps.clone(),
+        })
+    }
 
     pub fn library(&self) -> Vec<SharedView> {
         let st = self.state();

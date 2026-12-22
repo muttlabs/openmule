@@ -4,6 +4,8 @@
 //! Auth: `Authorization: Bearer <token>` (or `?token=` for `EventSource`).
 //! Without a configured token the API only accepts loopback clients.
 
+mod media;
+
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -112,6 +114,9 @@ pub fn router(e: Engine, web_dir: PathBuf) -> Router {
             "/library",
             get(|State(a): State<App>| async move { ok(a.e.library()) }),
         )
+        .route("/media/{hash}", get(media::file))
+        .route("/media/{hash}/info", get(media::info))
+        .route("/media/{hash}/stream", get(media::stream))
         .route("/library/rescan", post(rescan))
         .route("/library/{hash}/note", axum::routing::put(set_note))
         .route(
@@ -231,8 +236,12 @@ fn needed(method: &axum::http::Method, path: &str) -> Scope {
     let admin = path.starts_with("/api/v1/tokens")
         || path.starts_with("/api/v1/import")
         || (path.starts_with("/api/v1/config") && method != axum::http::Method::GET);
+    // Read-only tokens are for dashboards: they see the lists, not what is in the files.
+    let contents = path.starts_with("/api/v1/media");
     if admin {
         Scope::Admin
+    } else if contents {
+        Scope::Control
     } else if method == axum::http::Method::GET || method == axum::http::Method::HEAD {
         Scope::Read
     } else {
@@ -972,6 +981,7 @@ mod tests {
         assert_eq!(needed(&Method::GET, "/api/v1/config"), Scope::Read);
         assert_eq!(needed(&Method::PUT, "/api/v1/config"), Scope::Admin);
         assert_eq!(needed(&Method::GET, "/api/v1/tokens"), Scope::Admin);
+        assert_eq!(needed(&Method::GET, "/api/v1/media/00"), Scope::Control);
         assert_eq!(
             needed(&Method::GET, "/api/v1/import/profiles"),
             Scope::Admin
