@@ -170,6 +170,14 @@ Give dashboards and scripts their own tokens with limited rights under **Setting
 Remote access**. The API is plain HTTP: outside your home network, put it behind a reverse
 proxy with HTTPS or a VPN.
 
+**Playing videos and music in the browser.** Choose **Play** on a file in the Library or in
+Transfers, even while it downloads (tick *In order, for preview* so the beginning comes
+first). What the browser plays goes to it untouched. The rest (AVI, WMV, MKV with AC-3 or DTS
+sound…) is converted on the fly by `ffmpeg`: the Docker image includes it; with the plain
+daemon, install `ffmpeg` so that it is in the `PATH`. When only the sound or the container has
+to change this is light work; converting the picture needs a reasonably fast processor. A
+read-only token can't open files.
+
 ## Configuration
 
 Settings are stored in `openmule.toml` in the data folder and can be changed in

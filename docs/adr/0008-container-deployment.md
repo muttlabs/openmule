@@ -3,9 +3,11 @@
 ## Decision
 We publish an official **`openmuled` OCI image** with every release.
 
-- **Contents**: a static (musl) `openmuled` binary plus the web UI bundle on a
-  minimal base (`distroless/static` or `scratch` + CA certificates). It runs
-  as a non-root user (65532); `user: "UID:GID"` matches NAS bind-mount owners.
+- **Contents**: a static (musl) `openmuled` binary plus the web UI bundle on
+  Alpine with CA certificates and `ffmpeg`. The base was `distroless/static`
+  until the web UI got a player: on a NAS, converting what browsers can't play
+  is worth the extra size. It runs as a non-root user (65532);
+  `user: "UID:GID"` matches NAS bind-mount owners.
 - **Architectures**: `linux/amd64` and `linux/arm64` (Raspberry Pi and most
   NAS boxes), built natively per architecture with musl in a multi-stage `Dockerfile`
   (the UI stage runs on the build platform). Multi-arch images come from
