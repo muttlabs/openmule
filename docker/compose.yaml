@@ -1,5 +1,7 @@
 # Example: openmuled with the web UI on http://<host>:4680.
-# Publish 4662/tcp and 4672/udp on your router too, for a High ID.
+# Forward 4662/tcp and 4672/udp on your router to this machine too, for a High ID: openmule
+# can't do it by itself from Docker's default network. On Linux, `network_mode: host` instead
+# of `ports:` lets it (UPnP).
 services:
   openmule:
     image: muttlabs/openmule:latest   # or build: ..

@@ -726,6 +726,8 @@ pub struct Inner {
     scan: tokio::sync::Mutex<()>,
     /// ...with this set, and the one in progress leaves the rest to it.
     scan_waiting: AtomicBool,
+    /// The setting for opening ports on the router changed.
+    upnp_changed: tokio::sync::Notify,
     pub events: broadcast::Sender<Event>,
     pub server_tx: mpsc::UnboundedSender<server::Cmd>,
     pub server_udp_tx: mpsc::UnboundedSender<server_udp::Cmd>,
@@ -946,6 +948,7 @@ impl Engine {
             disk: Mutex::new(()),
             scan: tokio::sync::Mutex::new(()),
             scan_waiting: AtomicBool::new(false),
+            upnp_changed: tokio::sync::Notify::new(),
             st: Mutex::new(State {
                 servers,
                 server: None,
@@ -1045,9 +1048,7 @@ impl Engine {
         }
         tokio::spawn(update::run(e.clone()));
         tokio::spawn(e.clone().rescan());
-        if e.cfg().upnp {
-            tokio::spawn(nat::map_ports(e.clone()));
-        }
+        tokio::spawn(nat::map_ports(e.clone()));
         if e.cfg().countries {
             tokio::spawn(geo::run(e.clone()));
         }
@@ -2721,6 +2722,9 @@ impl Engine {
                 || new.udp_port != c.udp_port
                 || new.bind_address != c.bind_address
                 || new.api_bind != c.api_bind;
+            if new.upnp != c.upnp {
+                self.upnp_changed.notify_one();
+            }
             *c = new;
             self.up_limit.set_rate(u64::from(c.max_upload_kbps) * 1024);
             self.down_limit

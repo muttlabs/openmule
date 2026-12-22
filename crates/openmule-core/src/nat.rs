@@ -28,6 +28,7 @@ pub struct Gateway {
     pub firewall6: Option<String>,
 }
 
+/// Keeps our ports open on the router while the setting is on.
 pub async fn map_ports(e: Engine) {
     let mut shutdown = e.shutdown.subscribe();
     let (tcp, udp) = (e.tcp_port, e.udp_port);
@@ -38,6 +39,14 @@ pub async fn map_ports(e: Engine) {
     // IPv6 pinholes: (our address, TCP and UDP pinhole IDs).
     let mut pinholes: Option<(std::net::Ipv6Addr, Vec<String>)> = None;
     loop {
+        if !e.cfg().upnp {
+            close_ports(gw.take(), pcp_gw.take(), pinholes.take(), tcp, udp).await;
+            e.state().port_mapped = None;
+            tokio::select! {
+                _ = e.upnp_changed.notified() => continue,
+                _ = shutdown.changed() => return,
+            }
+        }
         if gw.is_none() && pcp_gw.is_none() {
             gw = discover().await;
         }
@@ -74,9 +83,9 @@ pub async fn map_ports(e: Engine) {
                 }
             },
         };
-        let first = e.state().port_mapped.is_none();
-        e.state().port_mapped = Some(ok);
-        if first {
+        // Also when a later try succeeds, so a server login done meanwhile is repeated.
+        let changed = e.state().port_mapped.replace(ok) != Some(ok);
+        if changed {
             match (&gw, ok) {
                 (Some(g), true) => {
                     let ext = external_ip(g)
@@ -128,24 +137,35 @@ pub async fn map_ports(e: Engine) {
         }
         tokio::select! {
             _ = tokio::time::sleep(Duration::from_secs(if ok { u64::from(LEASE) / 2 } else { 600 })) => {}
+            _ = e.upnp_changed.notified() => {}
             _ = shutdown.changed() => {
-                if let Some(g) = &gw {
-                    let _ = soap(g, "DeletePortMapping", &delete_args("TCP", tcp)).await;
-                    let _ = soap(g, "DeletePortMapping", &delete_args("UDP", udp)).await;
-                    if let (Some(url), Some((_, ids))) = (&g.firewall6, &pinholes) {
-                        for id in ids {
-                            let args = format!("<UniqueID>{id}</UniqueID>");
-                            let _ = soap_at(url, FIREWALL6, "DeletePinhole", &args).await;
-                        }
-                    }
-                }
-                if let Some((at, local)) = pcp_gw {
-                    let _ = crate::pcp::map(at, local, true, tcp, 0).await;
-                    let _ = crate::pcp::map(at, local, false, udp, 0).await;
-                }
-                return;
+                return close_ports(gw, pcp_gw, pinholes, tcp, udp).await;
             }
         }
+    }
+}
+
+/// Removes what [`map_ports`] opened.
+async fn close_ports(
+    gw: Option<Gateway>,
+    pcp_gw: Option<(std::net::SocketAddrV4, Ipv4Addr)>,
+    pinholes: Option<(std::net::Ipv6Addr, Vec<String>)>,
+    tcp: u16,
+    udp: u16,
+) {
+    if let Some(g) = &gw {
+        let _ = soap(g, "DeletePortMapping", &delete_args("TCP", tcp)).await;
+        let _ = soap(g, "DeletePortMapping", &delete_args("UDP", udp)).await;
+        if let (Some(url), Some((_, ids))) = (&g.firewall6, &pinholes) {
+            for id in ids {
+                let args = format!("<UniqueID>{id}</UniqueID>");
+                let _ = soap_at(url, FIREWALL6, "DeletePinhole", &args).await;
+            }
+        }
+    }
+    if let Some((at, local)) = pcp_gw {
+        let _ = crate::pcp::map(at, local, true, tcp, 0).await;
+        let _ = crate::pcp::map(at, local, false, udp, 0).await;
     }
 }
 

@@ -111,6 +111,13 @@ Mount extra folders to share and list them in `OPENMULE_SHARED_DIRS` (comma-sepa
 [docker/compose.yaml](../docker/compose.yaml) is a complete Compose example, including how
 to route all traffic through a VPN container.
 
+**High ID in Docker.** Forward TCP 4662 and UDP 4672 on your router to the machine running
+Docker. `-p` opens the ports on that machine only, and openmule can't open them on the router
+by itself (UPnP, PCP, NAT-PMP): in Docker's default network the container can't reach the
+router that way. On Linux you can give the container the machine's own network instead, with
+`--network host` in place of the `-p` options (`network_mode: host` in Compose, without
+`ports:`); ports 4662, 4672 and 4680 must be free on the machine.
+
 ## First steps
 
 1. **First-run assistant.** It asks for your name on the network, where finished downloads
