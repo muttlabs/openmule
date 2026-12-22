@@ -11,6 +11,9 @@ use tokio::net::TcpStream;
 
 use crate::util::{random_bytes, random_u32};
 
+/// Longest a packet (10 KB at most in uploads) may take to go out.
+const WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
 pub struct ConnReader {
     half: Box<dyn AsyncRead + Send + Unpin>,
     buf: Vec<u8>,
@@ -74,7 +77,10 @@ impl ConnWriter {
         if let Some(k) = &mut self.key {
             k.apply(&mut data);
         }
-        self.half.write_all(&data).await
+        // A peer that stops reading would otherwise hold its session, and its slot, forever.
+        tokio::time::timeout(WRITE_TIMEOUT, self.half.write_all(&data))
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "peer stopped reading"))?
     }
 }
 
@@ -244,6 +250,17 @@ pub async fn accept_io(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_peer_that_stops_reading_is_dropped() {
+        let (ours, _theirs) = tokio::io::duplex(16);
+        let mut wr = ConnWriter {
+            half: Box::new(ours),
+            key: None,
+        };
+        let err = wr.raw(vec![0; 100]).await.unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+    }
     use openmule_proto::opcodes::proto;
     use tokio::net::TcpListener;
 

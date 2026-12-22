@@ -17,6 +17,15 @@ pub struct Slot {
     pub file: Md4Hash,
     pub sent: u64,
     pub started: Instant,
+    /// A LAN peer: it has no quota, since it does not use the internet link.
+    pub lan: bool,
+}
+
+impl Slot {
+    /// Its quota is spent; the next in line may have the slot.
+    fn over(&self) -> bool {
+        !self.lan && (self.sent >= SESSION_MAX_BYTES || self.started.elapsed() >= SESSION_MAX_TIME)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -52,6 +61,8 @@ const MAX_WAITING: usize = 5000;
 const QUEUE_EXPIRY: Duration = Duration::from_secs(3600);
 /// One slot session ends after a part's worth of data (eMule's `SESSIONMAXTRANS`).
 pub const SESSION_MAX_BYTES: u64 = openmule_proto::PARTSIZE + 20 * 1024;
+/// ...or after this long (eMule's `SESSIONMAXTIME`).
+const SESSION_MAX_TIME: Duration = Duration::from_secs(3600);
 
 #[derive(Debug, Clone, Serialize)]
 pub struct UploadView {
@@ -149,6 +160,9 @@ impl UploadQueue {
                     .is_some_and(|&i| self.waiting[i].user_hash == user_hash)
         {
             self.promote(&user_hash);
+            if let Some(s) = self.active.iter_mut().find(|s| s.sid == sid) {
+                s.lan = lan;
+            }
             return Ok(());
         }
         Err(self.rank_of(&user_hash, ratio).min(u16::MAX as usize) as u16)
@@ -167,6 +181,7 @@ impl UploadQueue {
             file: w.file,
             sent: 0,
             started: Instant::now(),
+            lan: false,
         });
         Some(sid)
     }
@@ -174,6 +189,13 @@ impl UploadQueue {
     /// Ends a slot (session quota reached or client cancelled); the client may queue again.
     pub fn release(&mut self, sid: u64) {
         self.active.retain(|s| s.sid != sid);
+    }
+
+    /// Whether a slot must pass to another client: its quota is spent and somebody is
+    /// connected to take it. Until then it goes on, so no slot is ever left empty.
+    pub fn turn_over(&self, sid: u64) -> bool {
+        self.active.iter().any(|s| s.sid == sid && s.over())
+            && self.waiting.iter().any(|w| w.sid.is_some())
     }
 
     /// Ends a slot session but keeps the client connected and queued
@@ -234,7 +256,8 @@ impl UploadQueue {
     }
 
     /// Fills free slots with the best connected waiters; returns their sessions, and the
-    /// disconnected high-ID waiters to connect back to for the slots still free.
+    /// disconnected high-ID waiters to connect back to for the slots still free or whose
+    /// quota is spent.
     pub fn grant(
         &mut self,
         slots: usize,
@@ -258,7 +281,9 @@ impl UploadQueue {
         }
         // eMule clients drop the connection once queued and expect a call when their turn
         // comes. Call the best ones back; the new session attaches and is promoted then.
-        let free = slots.saturating_sub(self.active.len());
+        let kept = self.active.iter().filter(|s| !s.over()).count();
+        let ready = self.waiting.iter().filter(|w| w.sid.is_some()).count();
+        let free = slots.saturating_sub(kept + ready);
         let mut call = Vec::new();
         for i in self.order(ratio) {
             if call.len() >= free {
@@ -277,14 +302,10 @@ impl UploadQueue {
         (out, call)
     }
 
-    pub fn add_sent(&mut self, sid: u64, n: u64) -> u64 {
-        self.active
-            .iter_mut()
-            .find(|s| s.sid == sid)
-            .map_or(0, |s| {
-                s.sent += n;
-                s.sent
-            })
+    pub fn add_sent(&mut self, sid: u64, n: u64) {
+        if let Some(s) = self.active.iter_mut().find(|s| s.sid == sid) {
+            s.sent += n;
+        }
     }
 
     pub fn is_active(&self, sid: u64) -> bool {
@@ -307,6 +328,32 @@ mod tests {
         assert_eq!(q.request(1, a, "", "", addr, f, 1, false, &one), Ok(()));
         assert_eq!(q.request(2, b, "", "", addr, f, 1, true, &one), Ok(()));
         assert!(q.is_active(2));
+    }
+
+    #[test]
+    fn a_spent_slot_passes_to_whoever_comes_back() {
+        let mut q = UploadQueue::default();
+        let addr = |n| SocketAddr::from(SocketAddrV4::new([8, 8, 8, n].into(), 4662));
+        let one = |_: &Md4Hash| 1.0;
+        let (a, b) = (Md4Hash::digest(b"a"), Md4Hash::digest(b"b"));
+        let f = Md4Hash::default();
+        assert_eq!(q.request(1, a, "", "", addr(1), f, 1, false, &one), Ok(()));
+        q.add_sent(1, SESSION_MAX_BYTES);
+        assert!(!q.turn_over(1), "nobody waits");
+        assert_eq!(q.request(2, b, "", "", addr(2), f, 1, false, &one), Err(1));
+        q.detach(2);
+        // Queued clients disconnect: it is called, and the slot goes on meanwhile.
+        assert!(!q.turn_over(1));
+        let (granted, call) = q.grant(1, &one);
+        assert!(granted.is_empty() && call.len() == 1 && call[0].0 == addr(2));
+        q.attach(&b, 3, false);
+        assert!(q.turn_over(1));
+        q.requeue(1);
+        assert_eq!(q.grant(1, &one).0, [3]);
+        // LAN peers keep theirs.
+        q.active[0].lan = true;
+        q.add_sent(3, SESSION_MAX_BYTES);
+        assert!(!q.turn_over(3));
     }
 
     #[test]

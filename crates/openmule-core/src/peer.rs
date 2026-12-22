@@ -231,6 +231,8 @@ struct Session {
     up_pending: VecDeque<Range<u64>>,
     /// Blocks already queued in this session; downloaders may repeat them.
     up_seen: VecDeque<(u64, u64)>,
+    /// Bytes sent since `up_seen` was last cleared.
+    up_since: u64,
     up_handle: Option<(PathBuf, File)>,
     deadline: tokio::time::Instant,
     buddy: Option<Buddy>,
@@ -273,6 +275,7 @@ impl Session {
             up_file: None,
             up_pending: VecDeque::new(),
             up_seen: VecDeque::new(),
+            up_since: 0,
             up_handle: None,
             deadline: tokio::time::Instant::now() + IDLE,
             buddy: None,
@@ -1051,34 +1054,26 @@ impl Session {
                 self.e
                     .set_source(&hash, self.addr, self.src_id, |s| s.parts = avail);
                 self.maybe_ask_sources(wr, &hash).await?;
-                if !wanted {
-                    self.end_download(SourceState::NoNeededParts, Duration::from_secs(600));
-                } else if needs_hashset {
+                if needs_hashset {
                     self.dl = Dl::Hashset;
-                    wr.send(&msg::hash_packet(
-                        proto::EDONKEY,
-                        op::HASHSETREQUEST,
-                        &hash,
-                        &[],
-                    ))
-                    .await?;
+                    self.ask_hashset(wr, &hash).await?;
+                } else if !wanted {
+                    self.end_download(SourceState::NoNeededParts, Duration::from_secs(600));
                 } else {
                     self.start_upload_req(wr, &hash).await?;
                 }
             }
             (proto::EDONKEY, op::HASHSETANSWER) => {
                 let (hash, parts) = msg::decode_hashset_answer(&p.payload).map_err(invalid)?;
-                if Some(hash) != self.dl_file || self.dl != Dl::Hashset {
+                if Some(hash) != self.dl_file || !matches!(self.dl, Dl::Hashset | Dl::Downloading) {
                     return Ok(());
                 }
-                let ok = self
-                    .e
-                    .state()
-                    .downloads
-                    .get_mut(&hash)
-                    .is_some_and(|d| !d.needs_hashset() || d.set_hashset(parts));
-                if ok {
-                    self.start_upload_req(wr, &hash).await?;
+                if self.e.set_hashset(&hash, parts) {
+                    if self.dl == Dl::Hashset {
+                        self.start_upload_req(wr, &hash).await?;
+                    } else {
+                        self.request_blocks(wr).await?;
+                    }
                 } else {
                     self.end_download(SourceState::Failed, Duration::from_secs(3600));
                 }
@@ -1299,37 +1294,11 @@ impl Session {
         );
         if complete
             && let (Some(h), Some(path)) = (md4, self.data_path(&f))
-            && self.verify_part(&f, path, part, range, h).await?
+            && self.e.verify_part(&f, path, part, range, h).await?
         {
             self.finish_file(f);
         }
         Ok(())
-    }
-
-    /// Checks a part that has all its bytes and records the result. When the disk can't
-    /// be read the download stops with the part missing: resuming fetches it again.
-    async fn verify_part(
-        &self,
-        f: &Md4Hash,
-        path: PathBuf,
-        part: u64,
-        range: Range<u64>,
-        expected: Md4Hash,
-    ) -> io::Result<bool> {
-        let res = tokio::task::spawn_blocking(move || {
-            crate::download::check_part(&path, range, expected)
-        })
-        .await
-        .map_err(io::Error::other)
-        .and_then(|r| r);
-        if let Some(d) = self.e.state().downloads.get_mut(f) {
-            d.verified(part, matches!(res, Ok(true)));
-            if let Err(err) = &res {
-                d.status = Status::Error;
-                d.error = Some(format!("read failed: {err}"));
-            }
-        }
-        res
     }
 
     fn data_path(&self, f: &Md4Hash) -> Option<PathBuf> {
@@ -1359,6 +1328,16 @@ impl Session {
             wr.send(&msg::request_sources2(hash)).await?;
         }
         Ok(())
+    }
+
+    async fn ask_hashset(&self, wr: &mut ConnWriter, hash: &Md4Hash) -> io::Result<()> {
+        wr.send(&msg::hash_packet(
+            proto::EDONKEY,
+            op::HASHSETREQUEST,
+            hash,
+            &[],
+        ))
+        .await
     }
 
     async fn start_upload_req(&mut self, wr: &mut ConnWriter, hash: &Md4Hash) -> io::Result<()> {
@@ -1397,6 +1376,12 @@ impl Session {
     async fn request_blocks(&mut self, wr: &mut ConnWriter) -> io::Result<()> {
         let Some(f) = self.dl_file else { return Ok(()) };
         let mode = self.e.cfg().chunk_selection;
+        let needs_hashset = (self.e.state().downloads.get(&f)).is_some_and(|d| d.needs_hashset());
+        if needs_hashset {
+            // It gave us a slot before the part hashes: without them nothing we receive
+            // could be checked. The answer brings us back here.
+            return self.ask_hashset(wr, &f).await;
+        }
         let new = {
             let mut st = self.e.state();
             let Some(d) = st.downloads.get_mut(&f) else {
@@ -1463,6 +1448,9 @@ impl Session {
             let Some(d) = st.downloads.get_mut(&part.hash) else {
                 return Ok(());
             };
+            if d.needs_hashset() {
+                return Ok(()); // not asked for, and there is no way to check it
+            }
             d.rate_bytes += n;
             if end > d.size {
                 return Err(invalid("block beyond end of file"));
@@ -1502,7 +1490,7 @@ impl Session {
             // Every part gets its result before any error ends the session.
             let (mut corrupt, mut failed) = (false, None);
             for (i, r, h) in checks {
-                match self.verify_part(&part.hash, path.clone(), i, r, h).await {
+                match self.e.verify_part(&part.hash, path.clone(), i, r, h).await {
                     Ok(true) => {}
                     Ok(false) => {
                         corrupt = true;
@@ -1649,7 +1637,8 @@ impl Session {
         let len = ((r.end - r.start) as usize).min(CHUNK);
         r.start += len as u64;
         let sent = start..r.start;
-        if r.start >= r.end {
+        let block_done = r.start >= r.end;
+        if block_done {
             self.up_pending.pop_front();
         }
         let Some((path, stamp)) = self.upload_path(&hash, &sent) else {
@@ -1664,7 +1653,8 @@ impl Session {
         }
         wr.send(&SendingPart { hash, start, data }.packet()).await?;
         let n = len as u64;
-        let over = {
+        self.up_since += n;
+        let turn_over = {
             let mut st = self.e.state();
             st.totals.uploaded += n;
             st.totals.up_window += n;
@@ -1672,14 +1662,34 @@ impl Session {
             if let Some(f) = st.shared.get_mut(&hash) {
                 f.uploaded += n;
             }
-            st.uploads.add_sent(self.sid, n) >= SESSION_MAX_BYTES
+            st.uploads.add_sent(self.sid, n);
+            block_done && st.uploads.turn_over(self.sid)
         };
-        if over && self.up_pending.is_empty() {
+        if turn_over {
             // Slot session finished: back to the queue, the slot goes to the next in line.
-            self.e.state().uploads.requeue(self.sid);
+            // Clients always have more blocks requested, so those are dropped; they ask
+            // for them again in their next turn.
+            {
+                let mut st = self.e.state();
+                st.uploads.requeue(self.sid);
+                let crypt = self.peer.supports_crypt();
+                st.uploads.attach(&self.peer.user_hash, self.sid, crypt);
+            }
+            self.e.grant_slots();
+            self.up_pending.clear();
             self.up_seen.clear();
+            self.up_since = 0;
             wr.send(&Packet::new(proto::EDONKEY, op::OUTOFPARTREQS, Vec::new()))
                 .await?;
+        } else if self.up_pending.is_empty() && self.up_since >= SESSION_MAX_BYTES {
+            // Nobody takes the slot, but the client may be asking again for a block that
+            // arrived damaged, which `up_seen` ignores: end its session and start another.
+            self.up_seen.clear();
+            self.up_since = 0;
+            for op in [op::OUTOFPARTREQS, op::ACCEPTUPLOADREQ] {
+                wr.send(&Packet::new(proto::EDONKEY, op, Vec::new()))
+                    .await?;
+            }
         }
         Ok(())
     }

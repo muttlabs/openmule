@@ -85,12 +85,12 @@ pub fn list_files(dirs: &[PathBuf], exclude: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// Builds the shared file entry for `path`, reusing `known` hashes when the
-/// name, size and modification time match and its AICH set is in `aich_sets`;
-/// hashes the file otherwise (slow). A fresh AICH set is returned to store.
+/// Builds the shared file entry for `path`, reusing the hashes `known` finds for its
+/// name, size and modification time when its AICH set is in `aich_sets`; hashes the
+/// file otherwise (slow). A fresh AICH set is returned to store; [`remember`] that file.
 pub fn share(
     path: &Path,
-    known: &mut Vec<KnownFile>,
+    known: impl FnOnce(&str, u64, u32) -> Option<KnownFile>,
     aich_sets: &std::collections::HashSet<AichHash>,
 ) -> std::io::Result<(SharedFile, Option<Vec<AichHash>>)> {
     // Modification times count in seconds (two on FAT): a file written in the same tick
@@ -109,11 +109,8 @@ pub fn share(
         .unwrap_or_default();
     let size = meta.len();
     let mt = mtime_of(&meta);
-    let found = known
-        .iter()
-        .position(|k| k.mtime == mt && k.size() == Some(size) && k.name() == Some(&name));
-    if let Some(k) = found.map(|i| &known[i])
-        && let Some(aich) = known_aich(k).filter(|a| aich_sets.contains(a))
+    if let Some(k) = known(&name, size, mt)
+        && let Some(aich) = known_aich(&k).filter(|a| aich_sets.contains(a))
     {
         return Ok((
             SharedFile {
@@ -121,16 +118,11 @@ pub fn share(
                 path: path.to_owned(),
                 name,
                 size,
-                part_hashes: k.part_hashes.clone(),
                 uploaded: k.all_time_uploaded(),
                 requests: 0,
                 accepted: 0,
-                priority: k
-                    .tags
-                    .iter()
-                    .find(|t| t.id_of() == Some(ft::ULPRIORITY))
-                    .and_then(Tag::as_u64)
-                    .map_or(Priority::Auto, Priority::from_met),
+                priority: known_priority(&k),
+                part_hashes: k.part_hashes,
                 aich: Some(aich),
                 mtime: mt,
             },
@@ -138,41 +130,6 @@ pub fn share(
         ));
     }
     let (h, aich, leaves) = hash::hash_reader_aich(std::fs::File::open(path)?)?;
-    // A known entry without AICH (eMule before 0.44, or our own older runs)
-    // keeps its statistics and settings; it just gains the AICH tag.
-    let entry = match found {
-        Some(i) if known[i].hash == h.file => &mut known[i],
-        _ => {
-            let size_tag = if size > u64::from(u32::MAX) {
-                TagValue::U64(size)
-            } else {
-                TagValue::U32(size as u32)
-            };
-            known.push(KnownFile {
-                mtime: mt,
-                hash: h.file,
-                part_hashes: h.parts.clone(),
-                tags: vec![
-                    Tag::id(ft::FILENAME, TagValue::Str(name.clone())),
-                    Tag::id(ft::FILESIZE, size_tag),
-                ],
-            });
-            known.last_mut().expect("just pushed")
-        }
-    };
-    entry.tags.retain(|t| t.id_of() != Some(ft::AICH_HASH));
-    entry
-        .tags
-        .push(Tag::id(ft::AICH_HASH, TagValue::Str(aich.to_string())));
-    let (uploaded, priority) = (
-        entry.all_time_uploaded(),
-        entry
-            .tags
-            .iter()
-            .find(|t| t.id_of() == Some(ft::ULPRIORITY))
-            .and_then(Tag::as_u64)
-            .map_or(Priority::Auto, Priority::from_met),
-    );
     Ok((
         SharedFile {
             hash: h.file,
@@ -180,15 +137,68 @@ pub fn share(
             name,
             size,
             part_hashes: h.parts,
-            uploaded,
+            uploaded: 0,
             requests: 0,
             accepted: 0,
-            priority,
+            priority: Priority::Auto,
             aich: Some(aich),
             mtime: mt,
         },
         Some(leaves),
     ))
+}
+
+/// The entry of `known` for a file with this name, size and modification time.
+pub fn find<'a>(
+    known: &'a mut [KnownFile],
+    name: &str,
+    size: u64,
+    mtime: u32,
+) -> Option<&'a mut KnownFile> {
+    known
+        .iter_mut()
+        .find(|k| k.mtime == mtime && k.size() == Some(size) && k.name() == Some(name))
+}
+
+/// Records a file just hashed in `known`, and gives it the statistics and settings an
+/// entry without AICH (eMule before 0.44, or our own older runs) had for it.
+pub fn remember(known: &mut Vec<KnownFile>, f: &mut SharedFile) {
+    let entry = match find(known, &f.name, f.size, f.mtime) {
+        Some(k) if k.hash == f.hash => k,
+        _ => {
+            let size_tag = if f.size > u64::from(u32::MAX) {
+                TagValue::U64(f.size)
+            } else {
+                TagValue::U32(f.size as u32)
+            };
+            known.push(KnownFile {
+                mtime: f.mtime,
+                hash: f.hash,
+                part_hashes: f.part_hashes.clone(),
+                tags: vec![
+                    Tag::id(ft::FILENAME, TagValue::Str(f.name.clone())),
+                    Tag::id(ft::FILESIZE, size_tag),
+                ],
+            });
+            known.last_mut().expect("just pushed")
+        }
+    };
+    entry.tags.retain(|t| t.id_of() != Some(ft::AICH_HASH));
+    if let Some(a) = f.aich {
+        entry
+            .tags
+            .push(Tag::id(ft::AICH_HASH, TagValue::Str(a.to_string())));
+    }
+    f.uploaded = entry.all_time_uploaded();
+    f.priority = known_priority(entry);
+}
+
+fn known_priority(k: &KnownFile) -> Priority {
+    k.tags
+        .iter()
+        .find(|t| t.id_of() == Some(ft::ULPRIORITY))
+        .and_then(Tag::as_u64)
+        .map_or(Priority::Auto, Priority::from_met)
 }
 
 /// The AICH master hash a known.met entry carries (base32 string tag).
@@ -210,7 +220,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("fresh.bin");
         std::fs::write(&path, b"first").unwrap();
-        let (f, _) = share(&path, &mut Vec::new(), &Default::default()).unwrap();
+        let (f, _) = share(&path, |_, _, _| None, &Default::default()).unwrap();
         std::fs::write(&path, b"other").unwrap();
         assert_ne!(mtime(&path), f.mtime, "same-second rewrite went unseen");
         let _ = std::fs::remove_dir_all(&dir);

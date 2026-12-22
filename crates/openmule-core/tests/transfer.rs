@@ -334,3 +334,70 @@ async fn a_rescan_rehashes_a_changed_file() {
     assert_eq!(lib.len(), 1, "one entry per file");
     assert_ne!(lib[0].file.hash, old);
 }
+
+/// One upload slot and two clients: the second gets its turn when the first has had a
+/// part's worth, not when it has the whole file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn upload_slots_take_turns() {
+    let root: PathBuf = std::env::temp_dir().join(format!("openmule-turns-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let ca = Config {
+        upload_slots: 1,
+        max_upload_kbps: 8 * 1024,
+        ..config(&root, "alice")
+    };
+    std::fs::create_dir_all(&ca.shared_dirs[0]).unwrap();
+    let data = pseudo_random(4 * PARTSIZE as usize);
+    std::fs::write(ca.shared_dirs[0].join("sample.bin"), &data).unwrap();
+    let alice = Engine::start(ca).await.unwrap();
+    wait_for("alice to hash", 60, || alice.library().len() == 1).await;
+    let link = format!(
+        "{}|sources,127.0.0.1:{}|/",
+        alice.library()[0].link,
+        alice.tcp_port
+    );
+    let bob = Engine::start(config(&root, "bob")).await.unwrap();
+    bob.add_link(&link).await.unwrap();
+    wait_for("bob to start", 20, || bob.downloads()[0].completed > 0).await;
+    let carol = Engine::start(config(&root, "carol")).await.unwrap();
+    carol.add_link(&link).await.unwrap();
+    wait_for("carol's turn", 30, || carol.downloads()[0].completed > 0).await;
+    assert_ne!(bob.downloads()[0].status, Status::Complete);
+    for (e, name) in [(&bob, "bob"), (&carol, "carol")] {
+        wait_for(name, 60, || e.downloads()[0].status == Status::Complete).await;
+    }
+    for e in [alice, bob, carol] {
+        e.shutdown().await;
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Scans started together leave known.met whole, and settings survive a restart.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn overlapping_scans_keep_known_files() {
+    let root: PathBuf = std::env::temp_dir().join(format!("openmule-scans-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let ca = config(&root, "alice");
+    let dir = ca.shared_dirs[0].clone();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("old.bin"), b"old").unwrap();
+    let alice = Engine::start(ca.clone()).await.unwrap();
+    wait_for("alice to hash", 60, || alice.library().len() == 1).await;
+    let old = alice.library()[0].file.hash;
+    for i in 0..5 {
+        std::fs::write(dir.join(format!("{i}.bin")), format!("file {i}")).unwrap();
+    }
+    for _ in 0..10 {
+        tokio::spawn(alice.clone().rescan());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        alice.save_known();
+        let met = std::fs::read(ca.data_dir.join("known.met")).unwrap();
+        let known = openmule_storage::known_met::parse(&met).unwrap();
+        assert!(known.iter().any(|k| k.hash == old));
+    }
+    wait_for("the new files", 30, || alice.library().len() == 6).await;
+    alice.shutdown().await;
+    let met = std::fs::read(ca.data_dir.join("known.met")).unwrap();
+    assert_eq!(openmule_storage::known_met::parse(&met).unwrap().len(), 6);
+    let _ = std::fs::remove_dir_all(&root);
+}

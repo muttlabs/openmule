@@ -38,7 +38,7 @@ pub use priority::Priority;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -719,9 +719,13 @@ pub struct Inner {
     pub cfg: Mutex<Config>,
     pub user_hash: Md4Hash,
     pub st: Mutex<State>,
-    /// Held while part.met files are written or removed, so a save prepared earlier never
+    /// Held while part.met files or known.met are written or removed, so a save prepared earlier never
     /// lands on a newer one or on another download's. Lock it before `st`.
     disk: Mutex<()>,
+    /// Held by the library scan in progress; another one waits for it...
+    scan: tokio::sync::Mutex<()>,
+    /// ...with this set, and the one in progress leaves the rest to it.
+    scan_waiting: AtomicBool,
     pub events: broadcast::Sender<Event>,
     pub server_tx: mpsc::UnboundedSender<server::Cmd>,
     pub server_udp_tx: mpsc::UnboundedSender<server_udp::Cmd>,
@@ -938,6 +942,8 @@ impl Engine {
             cfg: Mutex::new(cfg),
             user_hash,
             disk: Mutex::new(()),
+            scan: tokio::sync::Mutex::new(()),
+            scan_waiting: AtomicBool::new(false),
             st: Mutex::new(State {
                 servers,
                 server: None,
@@ -1835,11 +1841,8 @@ impl Engine {
                 } else {
                     self.add_download_as(f.hash, &f.name, f.size, force)?
                 };
-                if !f.part_hashes.is_empty()
-                    && let Some(d) = self.state().downloads.get_mut(&hash)
-                    && d.needs_hashset()
-                {
-                    d.set_hashset(f.part_hashes.clone());
+                if !f.part_hashes.is_empty() {
+                    self.set_hashset(&hash, f.part_hashes.clone());
                 }
                 // A link's AICH hash is trusted, as in eMule.
                 if let Some(a) = f.aich
@@ -2166,7 +2169,7 @@ impl Engine {
             .state()
             .downloads
             .get(hash)
-            .filter(|d| d.status == Status::Downloading && d.is_done() && !d.needs_hashset())
+            .filter(|d| d.status == Status::Downloading && d.is_done())
             .map(|d| (d.data_path.clone(), d.size));
         if let Some((path, size)) = done
             && std::fs::metadata(path).is_ok_and(|m| m.len() == size)
@@ -2174,6 +2177,70 @@ impl Engine {
             let (e, hash) = (self.clone(), *hash);
             tokio::task::spawn_blocking(move || e.complete(&hash));
         }
+    }
+
+    /// Gives a download its part hashes if it lacks them; false if they are not its own.
+    /// Parts it already had (a file from before) could not be checked until now.
+    pub(crate) fn set_hashset(&self, hash: &Md4Hash, parts: Vec<Md4Hash>) -> bool {
+        let (path, checks) = {
+            let mut st = self.state();
+            let Some(d) = st.downloads.get_mut(hash) else {
+                return false;
+            };
+            if !d.needs_hashset() {
+                return true;
+            }
+            if !d.set_hashset(parts) {
+                return false;
+            }
+            let checks: Vec<_> = d
+                .verifying
+                .iter()
+                .filter_map(|&i| Some((i, d.part_range(i), d.expected_hash(i)?)))
+                .collect();
+            (d.data_path.clone(), checks)
+        };
+        if !checks.is_empty() {
+            let (e, hash) = (self.clone(), *hash);
+            tokio::spawn(async move {
+                for (i, range, h) in checks {
+                    if let Ok(false) = e.verify_part(&hash, path.clone(), i, range, h).await {
+                        e.log(
+                            "warn",
+                            format!(
+                                "Part {i} of a download was corrupt and will be downloaded again"
+                            ),
+                        );
+                    }
+                }
+                e.finish_if_done(&hash);
+            });
+        }
+        true
+    }
+
+    /// Checks a part that has all its bytes and records the result. When the disk can't
+    /// be read the download stops with the part missing: resuming fetches it again.
+    pub(crate) async fn verify_part(
+        &self,
+        f: &Md4Hash,
+        path: PathBuf,
+        part: u64,
+        range: std::ops::Range<u64>,
+        expected: Md4Hash,
+    ) -> std::io::Result<bool> {
+        let res = tokio::task::spawn_blocking(move || download::check_part(&path, range, expected))
+            .await
+            .map_err(std::io::Error::other)
+            .and_then(|r| r);
+        if let Some(d) = self.state().downloads.get_mut(f) {
+            d.verified(part, matches!(res, Ok(true)));
+            if let Err(err) = &res {
+                d.status = Status::Error;
+                d.error = Some(format!("read failed: {err}"));
+            }
+        }
+        res
     }
 
     fn set_status(&self, hash: &Md4Hash, s: Status) -> bool {
@@ -2398,6 +2465,11 @@ impl Engine {
 
     /// Rescans shared folders, hashing new files in the background.
     pub async fn rescan(self) {
+        if self.scan_waiting.swap(true, Ordering::SeqCst) {
+            return; // the scan about to start will see everything this one would
+        }
+        let _scan = self.scan.lock().await;
+        self.scan_waiting.store(false, Ordering::SeqCst);
         let (mut dirs, temp) = {
             let c = self.cfg();
             (c.shared_dirs.clone(), c.temp_dir.clone())
@@ -2461,19 +2533,27 @@ impl Engine {
             st.aich_sets.keys().copied().collect()
         };
         for p in todo {
-            let mut known = std::mem::take(&mut self.state().known);
-            let (res, known, had) = tokio::task::spawn_blocking(move || {
-                let r = library::share(&p, &mut known, &sets);
-                (r.map_err(|e| format!("{}: {e}", p.display())), known, sets)
+            if self.scan_waiting.load(Ordering::SeqCst) {
+                break;
+            }
+            let e = self.clone();
+            let (res, had) = tokio::task::spawn_blocking(move || {
+                let known = |name: &str, size, mtime| {
+                    library::find(&mut e.state().known, name, size, mtime).cloned()
+                };
+                let r = library::share(&p, known, &sets);
+                (r.map_err(|e| format!("{}: {e}", p.display())), sets)
             })
             .await
             .expect("hash task");
             sets = had;
             let mut st = self.state();
-            st.known = known;
             st.hashing = st.hashing.saturating_sub(1);
             match res {
-                Ok((f, leaves)) if f.size > 0 => {
+                Ok((mut f, leaves)) if f.size > 0 => {
+                    if leaves.is_some() {
+                        library::remember(&mut st.known, &mut f);
+                    }
                     if let (Some(root), Some(leaves)) = (f.aich, leaves) {
                         self.store_aich(&root, &leaves);
                         st.aich_sets.insert(root, std::sync::Arc::new(leaves));
@@ -2488,7 +2568,11 @@ impl Engine {
             }
         }
         self.save_known();
-        let n = self.state().shared.len();
+        let n = {
+            let mut st = self.state();
+            st.hashing = 0;
+            st.shared.len()
+        };
         self.emit(Event::Library { files: n });
         let _ = self.server_tx.send(server::Cmd::Offer);
         let _ = self.kad_tx.send(kad::Cmd::Publish);
@@ -2514,6 +2598,8 @@ impl Engine {
     }
 
     pub fn save_known(&self) {
+        // Two saves at once must not leave the older list.
+        let _disk = self.disk.lock().expect("disk lock");
         let known = {
             let mut guard = self.state();
             let st = &mut *guard;

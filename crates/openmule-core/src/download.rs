@@ -203,6 +203,10 @@ impl Download {
             return false;
         }
         self.part_hashes = parts;
+        // Nothing could be checked before: the caller checks what we already have.
+        self.verifying = (0..self.part_count())
+            .filter(|&i| !self.gaps.intersects(&self.part_range(i)))
+            .collect();
         self.dirty = true;
         true
     }
@@ -216,7 +220,7 @@ impl Download {
 
     /// Every byte is here and every part checked.
     pub fn is_done(&self) -> bool {
-        self.gaps.is_empty() && self.verifying.is_empty()
+        self.gaps.is_empty() && self.verifying.is_empty() && !self.needs_hashset()
     }
 
     /// The hash part `i` must match: the file hash for one-part files, else the
@@ -896,6 +900,24 @@ mod tests {
         d.verified(0, false);
         assert_eq!(d.corrupted_parts, 1);
         assert!(!d.is_done());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn nothing_is_done_before_its_hashset() {
+        let dir = std::env::temp_dir().join(format!("om-dlh-{}", std::process::id()));
+        let parts = vec![Md4Hash::digest(b"1"), Md4Hash::digest(b"2")];
+        let size = PARTSIZE + 10;
+        let mut d = Download::create(&dir, hash_from_parts(&parts), "z", size).unwrap();
+        d.fill(0, size);
+        assert!(!d.is_done(), "nothing checked it");
+        assert!(!d.set_hashset(vec![Md4Hash::default(); 2]));
+        assert!(d.set_hashset(parts));
+        assert_eq!(d.verifying, [0, 1]);
+        assert!(!d.is_done());
+        d.verified(0, true);
+        d.verified(1, true);
+        assert!(d.is_done());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
