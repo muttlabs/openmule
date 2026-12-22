@@ -3032,7 +3032,7 @@ dependencies = [
 
 [[package]]
 name = "openmule-api"
-version = "0.1.1-rc.1"
+version = "0.1.1-rc.2"
 dependencies = [
  "axum",
  "futures-util",
@@ -3047,7 +3047,7 @@ dependencies = [
 
 [[package]]
 name = "openmule-core"
-version = "0.1.1-rc.1"
+version = "0.1.1-rc.2"
 dependencies = [
  "base64ct",
  "flate2",
@@ -3075,7 +3075,7 @@ dependencies = [
 
 [[package]]
 name = "openmule-daemon"
-version = "0.1.1-rc.1"
+version = "0.1.1-rc.2"
 dependencies = [
  "openmule-api",
  "openmule-core",
@@ -3087,7 +3087,7 @@ dependencies = [
 
 [[package]]
 name = "openmule-desktop"
-version = "0.1.1-rc.1"
+version = "0.1.1-rc.2"
 dependencies = [
  "openmule-api",
  "openmule-core",
@@ -3107,14 +3107,14 @@ dependencies = [
 
 [[package]]
 name = "openmule-kad"
-version = "0.1.1-rc.1"
+version = "0.1.1-rc.2"
 dependencies = [
  "openmule-proto",
 ]
 
 [[package]]
 name = "openmule-mcp"
-version = "0.1.1-rc.1"
+version = "0.1.1-rc.2"
 dependencies = [
  "openmule-core",
  "openmule-proto",
@@ -3125,7 +3125,7 @@ dependencies = [
 
 [[package]]
 name = "openmule-proto"
-version = "0.1.1-rc.1"
+version = "0.1.1-rc.2"
 dependencies = [
  "flate2",
  "md-5",
@@ -3136,14 +3136,14 @@ dependencies = [
 
 [[package]]
 name = "openmule-storage"
-version = "0.1.1-rc.1"
+version = "0.1.1-rc.2"
 dependencies = [
  "openmule-proto",
 ]
 
 [[package]]
 name = "openmule-tool"
-version = "0.1.1-rc.1"
+version = "0.1.1-rc.2"
 dependencies = [
  "openmule-kad",
  "openmule-proto",
