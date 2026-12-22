@@ -178,6 +178,25 @@ daemon, install `ffmpeg` so that it is in the `PATH`. When only the sound or the
 to change this is light work; converting the picture needs a reasonably fast processor. A
 read-only token can't open files.
 
+- **Subtitles**: text subtitles inside the video, and `.srt` or `.vtt` files next to it with the
+  same name (`Film.srt`, `Film.es.srt`), are in the player's subtitle menu.
+  Picture subtitles (DVD, Blu-ray) are not shown.
+- **Going on**: files longer than ten minutes start where you left them in that browser, and
+  the next episode or song of the folder follows by itself.
+- **Preview** shows pictures, PDFs, text, and the names inside ZIP and RAR files. The details
+  of a video show a few frames, its resolution, and its sound and subtitle languages.
+
+**Managing files from the browser.** A right click in the Library (or the buttons that appear
+when you pick several files) renames, moves and deletes them, or saves them to the device you
+are using; several files arrive as one ZIP. Files only move between your shared folders.
+Deleting is for good: there is no recycle bin. Renaming, moving and deleting need a token with
+full rights.
+
+**Temporary links.** *Temporary link* in the same menu makes an address for one file that works
+without a token for an hour, a day or a week: to open it in VLC or on a TV, or to give it to
+someone. Whoever has the address can get that file, and nothing else, until it expires; it
+can't be withdrawn earlier except by removing the file.
+
 ## Configuration
 
 Settings are stored in `openmule.toml` in the data folder and can be changed in
@@ -238,6 +257,23 @@ type = "Iso"          # optional: Audio, Video, Image, Doc, Pro, Arc, Iso
 min_size = 100000000  # optional, in bytes
 every_hours = 12      # default 6
 ```
+
+### Messages to your phone
+
+Under **Settings → General**, openmule can write to you when a download finishes, a saved
+search finds something or the disk is almost full, through [ntfy](https://ntfy.sh), a Telegram
+bot or a webhook. *Send a test* checks it before you save. In `openmule.toml`:
+
+```toml
+[notify]
+kind = "ntfy"                      # off, ntfy, telegram or webhook
+url = "https://ntfy.sh/your-topic" # ntfy and webhook
+token = ""                         # Telegram's bot token; optional for ntfy
+chat = ""                          # Telegram's chat ID
+```
+
+A webhook gets a POST with `{"event", "text", "content"}`; Discord and Slack take it as it is.
+The names of your files go through the service you choose.
 
 ### IPv6
 

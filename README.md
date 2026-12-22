@@ -54,7 +54,9 @@ telemetry.
   and unfinished downloads from eMule or aMule.
 - **Runs where you need it.** Desktop app with a tray icon and `ed2k://` link handling, a
   headless daemon for servers and NAS boxes, a Docker image, and a web UI that also
-  works on phones and plays your videos and music in the browser.
+  works on phones, plays your videos and music with subtitles, previews and manages your
+  files, and shares one with a temporary link.
+- **Tells you when it's done.** Messages to your phone through ntfy, Telegram or a webhook.
 - **Remote control and automation.** A REST API with scoped access tokens, and an
   [MCP](https://modelcontextprotocol.io) server so AI assistants can search and download
   for you.

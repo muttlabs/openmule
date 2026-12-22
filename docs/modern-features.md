@@ -37,7 +37,7 @@ S ≤ 1 week, M ≤ 1 month, L > 1 month (one developer).
 |---|---|---|---|
 | R1 | Web/mobile remote (PWA) from the same UI — ADR 0004 | NAS/server users | (part of M4) |
 | R2 | Pairing via QR code + optional relay-free secure tunnel (e.g. WireGuard-style keys, or Tailscale guidance) | Remote access without port-forwarding headaches | M |
-| R3 | Documented REST API + SSE, webhooks, and a small CLI | Home-automation, scripts | S |
+| R3 | Documented REST API + SSE, webhooks (**done**, also ntfy and Telegram), and a small CLI | Home-automation, scripts | S |
 | R4 | Compose/Helm examples (VPN sidecar, reverse proxy), Prometheus metrics, Grafana dashboard. The Docker image itself is core scope (ADR 0008) | Self-hosters — metrics and dashboard **done** | S |
 | R6 | AI assistant recipes on top of the MCP server (e.g. "find and queue the 1080p version", "why is this download stuck?") | Natural-language control | S |
 | R5 | aMule EC protocol compatibility shim (use amulegui / existing mobile apps) | Ecosystem reuse | M |
