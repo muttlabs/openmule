@@ -67,9 +67,10 @@ fn main() {
                 .inner_size(1280.0, 820.0)
                 .min_inner_size(380.0, 500.0)
                 .initialization_script(&init)
-                // Web pages (e.g. the release notes) open in the browser, not in the app.
+                // Web pages (e.g. the release notes) open in the browser, not in the app;
+                // so do files saved from another openmule.
                 .on_navigation(|u| {
-                    if u.scheme() == "https" {
+                    if u.scheme() == "https" || u.path().contains("/api/v1/media/") {
                         open_in_browser(u.as_str());
                         return false;
                     }

@@ -4,14 +4,18 @@
 //! Auth: `Authorization: Bearer <token>` (or `?token=` for `EventSource`).
 //! Without a configured token the API only accepts loopback clients.
 
+mod archive;
+mod links;
 mod media;
+mod zip;
 
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::{ConnectInfo, Path, Request, State};
+use axum::extract::{ConnectInfo, Path, Query, Request, State};
 use axum::http::{StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
@@ -58,10 +62,12 @@ fn hash(s: &str) -> Result<Md4Hash, ApiError> {
 #[derive(Clone)]
 struct App {
     e: Engine,
+    links: Arc<links::Links>,
 }
 
 pub fn router(e: Engine, web_dir: PathBuf) -> Router {
-    let app = App { e };
+    let links = Arc::new(links::Links::load(e.cfg().data_dir.join("links.json")));
+    let app = App { e, links };
     let api = Router::new()
         .route("/status", get(status))
         .route(
@@ -117,6 +123,17 @@ pub fn router(e: Engine, web_dir: PathBuf) -> Router {
         .route("/media/{hash}", get(media::file))
         .route("/media/{hash}/info", get(media::info))
         .route("/media/{hash}/stream", get(media::stream))
+        .route("/media/{hash}/subtitles", get(media::subtitles))
+        .route("/media/{hash}/frame", get(media::frame))
+        .route("/media/{hash}/contents", get(media::contents))
+        .route("/media/{hash}/link", post(media::link))
+        .route("/media/zip", get(media::zip))
+        .route("/folders", get(folders))
+        .route("/notify", post(notify))
+        .route(
+            "/library/{hash}/file",
+            axum::routing::put(move_file).delete(delete_file),
+        )
         .route("/library/rescan", post(rescan))
         .route("/library/{hash}/note", axum::routing::put(set_note))
         .route(
@@ -142,6 +159,7 @@ pub fn router(e: Engine, web_dir: PathBuf) -> Router {
         .route("/metrics", get(metrics))
         .layer(middleware::from_fn_with_state(app.clone(), auth))
         .route("/healthz", get(|| async { "ok" }))
+        .route("/s/{token}/{name}", get(media::linked))
         .fallback_service(web)
         // The web UI keeps its token in the page: no other site may frame it.
         .layer(SetResponseHeaderLayer::overriding(
@@ -195,12 +213,16 @@ pub fn ensure_token(cfg: &mut Config) -> Option<String> {
         .is_ok_and(|a| a.ip().is_loopback())
         || cfg.api_bind.starts_with("localhost:");
     if cfg.api_token.is_empty() && !loopback {
-        let mut b = [0u8; 24];
-        getrandom_fill(&mut b);
-        cfg.api_token = b.iter().map(|x| format!("{x:02x}")).collect();
+        cfg.api_token = new_token();
         return Some(cfg.api_token.clone());
     }
     None
+}
+
+fn new_token() -> String {
+    let mut b = [0u8; 24];
+    getrandom_fill(&mut b);
+    b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
 fn getrandom_fill(b: &mut [u8]) {
@@ -235,6 +257,10 @@ fn needed(method: &axum::http::Method, path: &str) -> Scope {
     // Importing reads folders on the daemon's machine and replaces our identity.
     let admin = path.starts_with("/api/v1/tokens")
         || path.starts_with("/api/v1/import")
+        // The whole disk's folders, the user's own files, and requests to anywhere.
+        || path.starts_with("/api/v1/folders")
+        || path.starts_with("/api/v1/notify")
+        || (path.starts_with("/api/v1/library/") && path.ends_with("/file"))
         || (path.starts_with("/api/v1/config") && method != axum::http::Method::GET);
     // Read-only tokens are for dashboards: they see the lists, not what is in the files.
     let contents = path.starts_with("/api/v1/media");
@@ -847,6 +873,11 @@ async fn get_config(State(a): State<App>, Extension(scope): Extension<Scope>) ->
     c.api_tokens.clear(); // listed (without values) at /tokens
     if scope != Scope::Admin {
         c.proxy = without_login(&c.proxy);
+        // Its address and token let anyone write there.
+        c.notify = openmule_core::notify::Target {
+            kind: c.notify.kind,
+            ..Default::default()
+        };
     }
     ok(c)
 }
@@ -862,6 +893,77 @@ async fn put_config(State(a): State<App>, Json(mut c): Json<Config>) -> ApiResul
     c.saved_searches = a.e.cfg().saved_searches.clone();
     let restart = a.e.update_config(c).map_err(|e| bad(e.to_string()))?;
     ok(json!({ "restart_required": restart }))
+}
+
+/// Sends a test message to the target in the body, before it is saved.
+async fn notify(State(a): State<App>, Json(t): Json<openmule_core::notify::Target>) -> ApiResult {
+    a.e.notify(&t, "test", "👋 openmule").await.map_err(bad)?;
+    ok(json!({ "ok": true }))
+}
+
+#[derive(Deserialize)]
+struct FolderQuery {
+    path: Option<PathBuf>,
+}
+
+/// The folders inside `path` (the finished downloads' by default), to choose one on the
+/// machine openmule runs on. An empty path lists Windows' drives.
+async fn folders(State(a): State<App>, Query(q): Query<FolderQuery>) -> ApiResult {
+    let path = q.path.unwrap_or_else(|| a.e.cfg().incoming_dir.clone());
+    let list = tokio::task::spawn_blocking(move || {
+        if path.as_os_str().is_empty() {
+            let drives = ('A'..='Z').map(|c| format!("{c}:\\"));
+            let drives = drives.filter(|d| cfg!(windows) && std::path::Path::new(d).exists());
+            return Ok(json!({ "path": "", "up": null, "folders": drives.collect::<Vec<_>>() }));
+        }
+        let path = std::path::absolute(path)?;
+        let mut names: Vec<String> = std::fs::read_dir(&path)?
+            .flatten()
+            .filter(|e| e.path().is_dir()) // also through a link
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| !n.starts_with('.'))
+            .collect();
+        names.sort_by_key(|n| n.to_lowercase());
+        let folders: Vec<_> = names.iter().map(|n| path.join(n)).collect();
+        let up = match path.parent() {
+            None if cfg!(windows) => Some(std::path::Path::new("")),
+            up => up,
+        };
+        Ok::<_, std::io::Error>(json!({ "path": path, "up": up, "folders": folders }))
+    });
+    match list.await {
+        Ok(Ok(v)) => ok(v),
+        Ok(Err(e)) => Err(bad(e.to_string())),
+        Err(e) => Err(bad(e.to_string())),
+    }
+}
+
+#[derive(Deserialize)]
+struct MoveBody {
+    name: Option<String>,
+    folder: Option<PathBuf>,
+}
+
+/// Renames a shared file (`name`), moves it to another shared folder (`folder`), or both.
+async fn move_file(
+    State(a): State<App>,
+    Path(h): Path<String>,
+    Json(b): Json<MoveBody>,
+) -> ApiResult {
+    let h = hash(&h)?;
+    on_disk(move || a.e.move_shared(&h, b.name.as_deref(), b.folder.as_deref())).await
+}
+
+/// Deletes a shared file from the disk.
+async fn delete_file(State(a): State<App>, Path(h): Path<String>) -> ApiResult {
+    let h = hash(&h)?;
+    on_disk(move || a.e.delete_file(&h)).await
+}
+
+async fn on_disk(f: impl FnOnce() -> Result<(), String> + Send + 'static) -> ApiResult {
+    let done = tokio::task::spawn_blocking(f).await;
+    done.map_err(|e| bad(e.to_string()))?.map_err(bad)?;
+    ok(json!({ "ok": true }))
 }
 
 async fn list_tokens(State(a): State<App>) -> ApiResult {
@@ -887,9 +989,7 @@ async fn create_token(State(a): State<App>, Json(b): Json<TokenBody>) -> ApiResu
     if name.is_empty() {
         return Err(bad("the token needs a name"));
     }
-    let mut raw = [0u8; 24];
-    getrandom_fill(&mut raw);
-    let token: String = raw.iter().map(|x| format!("{x:02x}")).collect();
+    let token = new_token();
     {
         let mut c = a.e.cfg();
         if c.api_tokens.iter().any(|t| t.name == name) {
@@ -982,6 +1082,19 @@ mod tests {
         assert_eq!(needed(&Method::PUT, "/api/v1/config"), Scope::Admin);
         assert_eq!(needed(&Method::GET, "/api/v1/tokens"), Scope::Admin);
         assert_eq!(needed(&Method::GET, "/api/v1/media/00"), Scope::Control);
+        assert_eq!(needed(&Method::GET, "/api/v1/media/zip"), Scope::Control);
+        for path in [
+            "/api/v1/folders",
+            "/api/v1/library/00/file",
+            "/api/v1/notify",
+        ] {
+            assert_eq!(needed(&Method::DELETE, path), Scope::Admin);
+            assert_eq!(needed(&Method::GET, path), Scope::Admin);
+        }
+        assert_eq!(
+            needed(&Method::PUT, "/api/v1/library/00/note"),
+            Scope::Control
+        );
         assert_eq!(
             needed(&Method::GET, "/api/v1/import/profiles"),
             Scope::Admin
