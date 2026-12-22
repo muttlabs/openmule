@@ -11,6 +11,8 @@
   import { Rows } from "../lib/virtual.svelte";
   import { byNum, byText, Columns } from "../lib/columns.svelte";
   import { openMenu, type MenuItem } from "../lib/menu.svelte";
+  import { playable } from "../lib/player";
+  import { play } from "../lib/playing.svelte";
   import { local, openFile, reveal } from "../lib/desktop";
 
   let files = $state<SharedFile[]>([]);
@@ -35,12 +37,14 @@
   const w = $derived(win.range(shown.length));
   const dirOf = (p: string) => p.replace(/[\\/][^\\/]*$/, "");
 
+  const watch = (f: SharedFile) => play({ hash: f.hash, name: f.name, partial: false });
   const desk = (f: () => unknown) => () => Promise.resolve().then(f).catch(fail);
   function rowMenu(e: MouseEvent, f: SharedFile) {
     selected = f.hash;
     const items: MenuItem[] = [];
     if (local) items.push({ label: t("Open"), icon: "open", run: desk(() => openFile(f.path)) },
       { label: t("Show in folder"), icon: "folder", run: desk(() => reveal(f.path)) });
+    else if (playable(f.name)) items.push({ label: t("Play"), icon: "play", run: () => watch(f) });
     items.push({ label: t("Copy link"), icon: "copy", run: () => copyLink(f) });
     openMenu(e, items);
   }
@@ -101,7 +105,7 @@
           {#if w.before}<tr class="spacer" aria-hidden="true"><td style:height="{w.before}px"></td></tr>{/if}
           {#each shown.slice(w.start, w.end) as f (f.hash)}
             <tr class:sel={selected === f.hash} onclick={() => (selected = f.hash)} oncontextmenu={(e) => rowMenu(e, f)}
-              ondblclick={() => local && openFile(f.path).catch(fail)}>
+              ondblclick={() => local ? openFile(f.path).catch(fail) : playable(f.name) && watch(f)}>
               {#each cols.visible as c (c.id)}
                 <td class={cols.cls(c)}>
                   {#if c.id === "name"}
@@ -139,7 +143,7 @@
         <dt>{t("Hash")}</dt><dd style="font-family:ui-monospace,monospace;font-size:11.5px">{f.hash}</dd>
       </dl>
       <Notes hash={f.hash} mine={{ rating: f.rating, comment: f.comment }} />
-      <div class="actions"><button class="btn ghost" onclick={() => copyLink(f)}>{t("Copy link")}</button></div>
+      <div class="actions">{#if !local && playable(f.name)}<button class="btn primary" onclick={() => watch(f)}>{t("Play")}</button>{/if}<button class="btn ghost" onclick={() => copyLink(f)}>{t("Copy link")}</button></div>
     </aside>
   {/if}
 </main>

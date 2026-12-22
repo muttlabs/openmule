@@ -676,4 +676,16 @@ export default {
   "Connect Low IDs to each other": "Low ID 同士を接続する",
   "When both sides have a Low ID, the server helps them reach each other over UDP (NAT traversal).": "双方が Low ID のとき、サーバーが UDP で互いにつながる手助けをします（NAT トラバーサル）。",
   "Ports in use now": "現在使用中のポート",
+  // The player
+  Play: "再生",
+  Close: "閉じる",
+  "Audio track": "音声トラック",
+  "Track {n}": "トラック {n}",
+  "Preparing…": "準備中…",
+  "Save to this device": "このデバイスに保存",
+  "Still downloading: what is missing is skipped.": "ダウンロード中です。足りない部分は飛ばします。",
+  "This file can't be played.": "このファイルは再生できません。",
+  "This browser can't play it. Install ffmpeg on the machine running openmule to play more formats.": "このブラウザーでは再生できません。openmule が動いているマシンに ffmpeg を入れると、より多くの形式を再生できます。",
+  "Not enough of it has been downloaded yet. “In order, for preview” gets the beginning first.": "まだ十分にダウンロードされていません。「順番に（プレビュー用）」なら先頭から取得します。",
+  "too many files are being converted at once": "同時に変換しているファイルが多すぎます",
 } satisfies Record<string, string>;

@@ -676,4 +676,16 @@ export default {
   "Connect Low IDs to each other": "Low ID끼리 연결",
   "When both sides have a Low ID, the server helps them reach each other over UDP (NAT traversal).": "양쪽 모두 Low ID일 때 서버가 UDP로 서로 연결되도록 돕습니다(NAT 통과).",
   "Ports in use now": "현재 사용 중인 포트",
+  // The player
+  Play: "재생",
+  Close: "닫기",
+  "Audio track": "오디오 트랙",
+  "Track {n}": "트랙 {n}",
+  "Preparing…": "준비 중…",
+  "Save to this device": "이 기기에 저장",
+  "Still downloading: what is missing is skipped.": "아직 다운로드 중입니다. 없는 부분은 건너뜁니다.",
+  "This file can't be played.": "이 파일은 재생할 수 없습니다.",
+  "This browser can't play it. Install ffmpeg on the machine running openmule to play more formats.": "이 브라우저에서는 재생할 수 없습니다. openmule이 실행 중인 컴퓨터에 ffmpeg를 설치하면 더 많은 형식을 재생할 수 있습니다.",
+  "Not enough of it has been downloaded yet. “In order, for preview” gets the beginning first.": "아직 충분히 다운로드되지 않았습니다. “순서대로(미리보기용)”는 앞부분을 먼저 받습니다.",
+  "too many files are being converted at once": "동시에 변환 중인 파일이 너무 많습니다",
 } satisfies Record<string, string>;

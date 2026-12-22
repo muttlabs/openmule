@@ -676,4 +676,16 @@ export default {
   "Connect Low IDs to each other": "Collega i Low ID tra loro",
   "When both sides have a Low ID, the server helps them reach each other over UDP (NAT traversal).": "Quando entrambi hanno un Low ID, il server li aiuta a raggiungersi via UDP (NAT traversal).",
   "Ports in use now": "Porte in uso ora",
+  // The player
+  Play: "Riproduci",
+  Close: "Chiudi",
+  "Audio track": "Traccia audio",
+  "Track {n}": "Traccia {n}",
+  "Preparing…": "Preparazione…",
+  "Save to this device": "Salva su questo dispositivo",
+  "Still downloading: what is missing is skipped.": "Download in corso: ciò che manca viene saltato.",
+  "This file can't be played.": "Questo file non può essere riprodotto.",
+  "This browser can't play it. Install ffmpeg on the machine running openmule to play more formats.": "Questo browser non può riprodurlo. Installa ffmpeg sul computer dove gira openmule per riprodurre più formati.",
+  "Not enough of it has been downloaded yet. “In order, for preview” gets the beginning first.": "Non è stato ancora scaricato abbastanza. «In ordine, per l’anteprima» scarica prima l’inizio.",
+  "too many files are being converted at once": "Troppi file in conversione contemporaneamente",
 } satisfies Record<string, string>;

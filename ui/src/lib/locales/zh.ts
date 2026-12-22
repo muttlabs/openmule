@@ -676,4 +676,16 @@ export default {
   "Connect Low IDs to each other": "让 Low ID 互相连接",
   "When both sides have a Low ID, the server helps them reach each other over UDP (NAT traversal).": "双方都是 Low ID 时，服务器帮助它们通过 UDP 互相连通（NAT 穿透）。",
   "Ports in use now": "当前使用的端口",
+  // The player
+  Play: "播放",
+  Close: "关闭",
+  "Audio track": "音轨",
+  "Track {n}": "音轨 {n}",
+  "Preparing…": "正在准备…",
+  "Save to this device": "保存到此设备",
+  "Still downloading: what is missing is skipped.": "仍在下载：缺少的部分会跳过。",
+  "This file can't be played.": "无法播放此文件。",
+  "This browser can't play it. Install ffmpeg on the machine running openmule to play more formats.": "此浏览器无法播放。请在运行 openmule 的机器上安装 ffmpeg 以播放更多格式。",
+  "Not enough of it has been downloaded yet. “In order, for preview” gets the beginning first.": "下载的内容还不够。“按顺序，便于预览”会先下载开头。",
+  "too many files are being converted at once": "同时转换的文件太多",
 } satisfies Record<string, string>;

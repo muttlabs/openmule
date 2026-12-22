@@ -65,6 +65,13 @@ export const post = <T>(path: string, body: unknown = {}) => api<T>("POST", path
 export const del = <T>(path: string) => api<T>("DELETE", path);
 export const put = <T>(path: string, body: unknown) => api<T>("PUT", path, body);
 
+/** Address of a file's contents, for elements that can't send the token in a header. */
+export function mediaUrl(path: string, params: Record<string, string | number> = {}): string {
+  const q = new URLSearchParams(Object.entries(params).map(([k, v]) => [k, String(v)]));
+  if (conn.token) q.set("token", conn.token);
+  return `${conn.url}/api/v1${path}${q.size ? `?${q}` : ""}`;
+}
+
 /** Live engine events over SSE; reconnects by itself. Returns a stop function. */
 export function events(on: (e: EngineEvent) => void, opened?: () => void): () => void {
   const q = conn.token ? `?token=${encodeURIComponent(conn.token)}` : "";

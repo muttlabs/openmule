@@ -676,4 +676,16 @@ export default {
   "Connect Low IDs to each other": "Low ID'leri birbirine bağla",
   "When both sides have a Low ID, the server helps them reach each other over UDP (NAT traversal).": "İki tarafın da Low ID'si olduğunda sunucu, UDP üzerinden birbirlerine ulaşmalarına yardım eder (NAT geçişi).",
   "Ports in use now": "Şu an kullanılan portlar",
+  // The player
+  Play: "Oynat",
+  Close: "Kapat",
+  "Audio track": "Ses parçası",
+  "Track {n}": "Parça {n}",
+  "Preparing…": "Hazırlanıyor…",
+  "Save to this device": "Bu cihaza kaydet",
+  "Still downloading: what is missing is skipped.": "Hâlâ indiriliyor: eksik kısımlar atlanır.",
+  "This file can't be played.": "Bu dosya oynatılamıyor.",
+  "This browser can't play it. Install ffmpeg on the machine running openmule to play more formats.": "Bu tarayıcı onu oynatamıyor. Daha fazla biçim oynatmak için openmule’un çalıştığı makineye ffmpeg kurun.",
+  "Not enough of it has been downloaded yet. “In order, for preview” gets the beginning first.": "Henüz yeterince indirilmedi. “Sırayla, önizleme için” önce başını indirir.",
+  "too many files are being converted at once": "Aynı anda çok fazla dosya dönüştürülüyor",
 } satisfies Record<string, string>;

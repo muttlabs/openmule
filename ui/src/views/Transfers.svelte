@@ -14,6 +14,8 @@
   import { confirmIt } from "../lib/ask.svelte";
   import { Selection } from "../lib/selection";
   import { Rows } from "../lib/virtual.svelte";
+  import { playable } from "../lib/player";
+  import { play } from "../lib/playing.svelte";
   import { local, openFile, openPath, reveal } from "../lib/desktop";
   import type { Config, Download, Priority as Prio, Upload } from "../lib/types";
 
@@ -145,6 +147,9 @@
     sel.clear();
   }
 
+  // On this computer a finished file opens in the user's own player.
+  const watchable = (d: Download) => playable(d.name) && d.completed > 0 && !(local && d.status === "complete");
+  const watch = (d: Download) => play({ hash: d.hash, name: d.name, partial: d.status !== "complete" });
   const desk = (f: () => unknown) => () => Promise.resolve().then(f).catch(fail);
   function rowMenu(e: MouseEvent, d: Download) {
     if (!sel.keys.has(d.hash)) sel.click({}, d.hash, hashes);
@@ -154,6 +159,7 @@
     const items: MenuItem[] = [];
     if (d.status === "downloading") items.push({ label: t("Pause"), icon: "pause", run: () => action(d, "pause") });
     if (d.status === "paused" || d.status === "error") items.push({ label: t("Resume"), icon: "play", run: () => action(d, "resume") });
+    if (watchable(d)) items.push({ label: t("Play"), icon: "play", run: () => watch(d) });
     if (local && done && d.path) {
       items.push({ label: t("Open"), icon: "open", run: desk(() => openFile(d.path!)) });
       items.push({ label: t("Show in folder"), icon: "folder", run: desk(() => reveal(d.path!)) });
@@ -301,7 +307,7 @@
             {#each rows.slice(w.start, w.end) as d (d.hash)}
               {@const on = sel.keys.has(d.hash)}
               <tr data-key={d.hash} class:sel={on} onclick={(e) => sel.click(e, d.hash, hashes)} onmousedown={(e) => { if (e.shiftKey) e.preventDefault(); }}
-                ondblclick={() => toggle(d)} oncontextmenu={(e) => rowMenu(e, d)} aria-selected={on}>
+                ondblclick={() => d.status === "complete" && watchable(d) ? watch(d) : toggle(d)} oncontextmenu={(e) => rowMenu(e, d)} aria-selected={on}>
                 <td class="rowpick"><input type="checkbox" checked={on} aria-label={t("Select {name}", { name: d.name })}
                   onclick={(e) => { e.stopPropagation(); if (e.shiftKey) { e.preventDefault(); sel.click({ shiftKey: true, ctrlKey: true }, d.hash, hashes); } else sel.toggle(d.hash); }} /></td>
                 {#each cols.visible as c (c.id)}<td class={cols.cls(c)}>{@render cell(c.id, d)}</td>{/each}
@@ -359,6 +365,7 @@
         <span class="grow"></span>
         {#if d.status === "downloading"}<button class="btn small" onclick={() => action(d, "pause")}><Icon name="pause" />{t("Pause")}</button>{/if}
         {#if d.status === "paused" || d.status === "error"}<button class="btn small primary" onclick={() => action(d, "resume")}><Icon name="play" />{t("Resume")}</button>{/if}
+        {#if watchable(d)}<button class="btn small" onclick={() => watch(d)}><Icon name="play" />{t("Play")}</button>{/if}
         <button class="btn small" onclick={() => copyLink(d.link)}><Icon name="copy" />{t("Copy link")}</button>
         {#if d.status !== "complete"}<button class="btn small danger" onclick={() => cancel(d)}><Icon name="trash" />{t("Cancel download")}</button>{/if}
         <button class="icon-btn small" aria-label={t("Close details")} onclick={() => sel.clear()}><Icon name="close" /></button>
