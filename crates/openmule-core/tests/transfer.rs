@@ -401,3 +401,45 @@ async fn overlapping_scans_keep_known_files() {
     assert_eq!(openmule_storage::known_met::parse(&met).unwrap().len(), 6);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// A small file is one block: when it arrives damaged, the client asks for the very block
+/// it was just sent, and gets it again within seconds, not after the connection idles out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_damaged_block_is_sent_again() {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(std::env::var("RUST_LOG").unwrap_or_default())
+        .with_test_writer()
+        .try_init();
+    let root: PathBuf = std::env::temp_dir().join(format!("openmule-again-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let (ca, cb) = (config(&root, "alice"), config(&root, "bob"));
+    std::fs::create_dir_all(&ca.shared_dirs[0]).unwrap();
+    let path = ca.shared_dirs[0].join("sample.bin");
+    std::fs::write(&path, pseudo_random(100_000)).unwrap();
+    let alice = Engine::start(ca).await.unwrap();
+    let bob = Engine::start(cb).await.unwrap();
+    wait_for("alice to hash", 60, || alice.library().len() == 1).await;
+    let link = alice.library()[0].link.clone();
+    damage(&path, 10);
+    bob.add_link(&format!("{link}|sources,127.0.0.1:{}|/", alice.tcp_port))
+        .await
+        .unwrap();
+    wait_for("the bad block", 30, || {
+        bob.logs()
+            .iter()
+            .any(|l| format!("{l:?}").contains("Part 0 of a download was corrupt"))
+    })
+    .await;
+    {
+        let _hold = alice.state();
+        std::thread::sleep(Duration::from_millis(50));
+        damage(&path, 10);
+    }
+    wait_for("the download", 40, || {
+        bob.downloads()[0].status == Status::Complete
+    })
+    .await;
+    alice.shutdown().await;
+    bob.shutdown().await;
+    let _ = std::fs::remove_dir_all(&root);
+}

@@ -60,7 +60,7 @@ const MAX_WAITING: usize = 5000;
 /// A client forgets its place after this long without asking again.
 const QUEUE_EXPIRY: Duration = Duration::from_secs(3600);
 /// One slot session ends after a part's worth of data (eMule's `SESSIONMAXTRANS`).
-pub const SESSION_MAX_BYTES: u64 = openmule_proto::PARTSIZE + 20 * 1024;
+const SESSION_MAX_BYTES: u64 = openmule_proto::PARTSIZE + 20 * 1024;
 /// ...or after this long (eMule's `SESSIONMAXTIME`).
 const SESSION_MAX_TIME: Duration = Duration::from_secs(3600);
 

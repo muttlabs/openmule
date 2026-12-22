@@ -878,17 +878,19 @@ impl Engine {
             .into_iter()
             .map(|(root, leaves)| (root, std::sync::Arc::new(leaves)))
             .collect();
-        let known = std::fs::read(cfg.data_dir.join("known.met"))
-            .ok()
-            .and_then(|d| openmule_storage::known_met::parse(&d).ok())
-            .unwrap_or_default();
-        let credits = std::fs::read(cfg.data_dir.join("clients.met"))
-            .ok()
-            .and_then(|d| openmule_storage::credits::parse(&d).ok())
-            .unwrap_or_default()
-            .into_iter()
-            .map(|c| (c.user_hash, c))
-            .collect();
+        let known = persist::load_met(
+            &cfg.data_dir,
+            "known.met",
+            openmule_storage::known_met::parse,
+        );
+        let credits = persist::load_met(
+            &cfg.data_dir,
+            "clients.met",
+            openmule_storage::credits::parse,
+        )
+        .into_iter()
+        .map(|c| (c.user_hash, c))
+        .collect();
         let my_notes: HashMap<String, MyNote> =
             std::fs::read_to_string(cfg.data_dir.join("notes.toml"))
                 .ok()

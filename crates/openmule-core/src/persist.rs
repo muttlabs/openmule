@@ -44,6 +44,30 @@ fn worth_saving(s: &Source) -> Option<IpAddr> {
     }
 }
 
+/// Reads one of our `.met` lists. One that can't be used is set aside as `<name>.bak`: the
+/// next save would write an almost empty list over it.
+pub fn load_met<T, E: std::fmt::Display>(
+    dir: &Path,
+    name: &str,
+    parse: impl FnOnce(&[u8]) -> Result<Vec<T>, E>,
+) -> Vec<T> {
+    let path = dir.join(name);
+    let err = match std::fs::read(&path) {
+        Ok(data) => match parse(&data) {
+            Ok(list) => return list,
+            Err(e) => e.to_string(),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(e) => e.to_string(),
+    };
+    let bak = dir.join(format!("{name}.bak"));
+    match std::fs::rename(&path, &bak) {
+        Ok(()) => tracing::warn!("cannot use {name} ({err}); kept as {}", bak.display()),
+        Err(e) => tracing::warn!("cannot use {name} ({err}) nor set it aside: {e}"),
+    }
+    Vec::new()
+}
+
 /// The contents of `sources.json`.
 pub fn sources_json(downloads: &HashMap<Md4Hash, Download>) -> Vec<u8> {
     let rank = |s: &Source| match s.state {
@@ -202,6 +226,23 @@ pub fn load_cancelled(dir: &Path) -> std::collections::HashSet<Md4Hash> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_damaged_met_is_set_aside() {
+        let dir = std::env::temp_dir().join(format!("om-bak-{}", util::random_u32()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let load = || load_met(&dir, "known.met", openmule_storage::known_met::parse).len();
+        assert_eq!(load(), 0);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "a new install");
+        std::fs::write(dir.join("known.met"), b"damaged").unwrap();
+        assert_eq!(load(), 0);
+        assert!(!dir.join("known.met").exists());
+        assert_eq!(
+            std::fs::read(dir.join("known.met.bak")).unwrap(),
+            b"damaged"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn queue_roundtrip_keeps_wait() {

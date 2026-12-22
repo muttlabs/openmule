@@ -22,7 +22,6 @@ use tokio::time::{sleep_until, timeout};
 
 use crate::conn::{self, ConnReader, ConnWriter};
 use crate::download::{SourceState, Status};
-use crate::upload::SESSION_MAX_BYTES;
 use crate::{Engine, Event, SessionInfo};
 
 #[derive(Debug)]
@@ -48,6 +47,8 @@ const BUDDY_IDLE: Duration = Duration::from_secs(30 * 60);
 
 const CHUNK: usize = 10 * 1024;
 const IDLE: Duration = Duration::from_secs(120);
+/// How long a downloader may stay silent after repeating a block we already sent.
+const REPEAT_WAIT: Duration = Duration::from_secs(5);
 /// How long to wait before asking a source again (eMule uses ~29 min for UDP reasks).
 const REASK: Duration = Duration::from_secs(20 * 60);
 /// eMule MIN_REQUESTTIME: the shortest interval between two asks for the same file.
@@ -231,8 +232,10 @@ struct Session {
     up_pending: VecDeque<Range<u64>>,
     /// Blocks already queued in this session; downloaders may repeat them.
     up_seen: VecDeque<(u64, u64)>,
-    /// Bytes sent since `up_seen` was last cleared.
-    up_since: u64,
+    /// A repeated block was ignored since `up_seen` was last cleared.
+    up_repeat: bool,
+    /// Last time we sent a block or ignored one.
+    up_last: tokio::time::Instant,
     up_handle: Option<(PathBuf, File)>,
     deadline: tokio::time::Instant,
     buddy: Option<Buddy>,
@@ -275,7 +278,8 @@ impl Session {
             up_file: None,
             up_pending: VecDeque::new(),
             up_seen: VecDeque::new(),
-            up_since: 0,
+            up_repeat: false,
+            up_last: tokio::time::Instant::now(),
             up_handle: None,
             deadline: tokio::time::Instant::now() + IDLE,
             buddy: None,
@@ -460,6 +464,9 @@ impl Session {
                 _ = up_turn(&self.e, self.addr), if !self.up_pending.is_empty() => {
                     self.pump(wr).await?;
                     self.touch();
+                }
+                _ = sleep_until(self.up_last + REPEAT_WAIT), if self.up_repeat && self.up_pending.is_empty() => {
+                    self.restart_upload(wr).await?;
                 }
                 _ = ping.tick(), if self.buddy == Some(Buddy::Ours) => {
                     wr.send(&Packet::new(proto::EMULE, emule::BUDDYPING, Vec::new())).await?;
@@ -721,7 +728,10 @@ impl Session {
                 self.up_file = Some(req.hash);
                 for (s, end) in req.ranges {
                     let ok = s < end && end <= u.size && end - s <= PARTSIZE && !u.missing(s..end);
-                    if ok && !self.up_seen.contains(&(s, end)) {
+                    if ok && self.up_seen.contains(&(s, end)) {
+                        self.up_repeat = true;
+                        self.up_last = tokio::time::Instant::now();
+                    } else if ok {
                         self.up_seen.push_back((s, end));
                         if self.up_seen.len() > 64 {
                             self.up_seen.pop_front();
@@ -1461,6 +1471,9 @@ impl Session {
         };
         // Disk I/O and part hashing run off the engine lock.
         let mut checks = Vec::new();
+        // Blocks this packet completed. Noted before the check: a corrupt part is missing
+        // again after it, and its last block would seem to be still on its way.
+        let mut arrived = Vec::new();
         if let Some(path) = path {
             let data = part.data;
             let start = part.start;
@@ -1486,6 +1499,12 @@ impl Session {
                         checks.push((i, d.part_range(i), h));
                     }
                 }
+                arrived.extend(
+                    self.requested
+                        .iter()
+                        .filter(|r| !d.gaps.intersects(r))
+                        .cloned(),
+                );
             }
             // Every part gets its result before any error ends the session.
             let (mut corrupt, mut failed) = (false, None);
@@ -1519,7 +1538,7 @@ impl Session {
             let done: Vec<Range<u64>> = self
                 .requested
                 .iter()
-                .filter(|r| !d.gaps.intersects(r))
+                .filter(|r| arrived.contains(r) || !d.gaps.intersects(r))
                 .cloned()
                 .collect();
             for r in &done {
@@ -1653,7 +1672,7 @@ impl Session {
         }
         wr.send(&SendingPart { hash, start, data }.packet()).await?;
         let n = len as u64;
-        self.up_since += n;
+        self.up_last = tokio::time::Instant::now();
         let turn_over = {
             let mut st = self.e.state();
             st.totals.uploaded += n;
@@ -1678,14 +1697,20 @@ impl Session {
             self.e.grant_slots();
             self.up_pending.clear();
             self.up_seen.clear();
-            self.up_since = 0;
+            self.up_repeat = false;
             wr.send(&Packet::new(proto::EDONKEY, op::OUTOFPARTREQS, Vec::new()))
                 .await?;
-        } else if self.up_pending.is_empty() && self.up_since >= SESSION_MAX_BYTES {
-            // Nobody takes the slot, but the client may be asking again for a block that
-            // arrived damaged, which `up_seen` ignores: end its session and start another.
-            self.up_seen.clear();
-            self.up_since = 0;
+        }
+        Ok(())
+    }
+
+    /// The client asks for nothing new after repeating a block we ignored: it was not a
+    /// mere repetition but a block that arrived damaged. Ending its slot session and
+    /// starting another makes it ask again for all it lacks.
+    async fn restart_upload(&mut self, wr: &mut ConnWriter) -> io::Result<()> {
+        self.up_repeat = false;
+        self.up_seen.clear();
+        if self.e.state().uploads.is_active(self.sid) {
             for op in [op::OUTOFPARTREQS, op::ACCEPTUPLOADREQ] {
                 wr.send(&Packet::new(proto::EDONKEY, op, Vec::new()))
                     .await?;
