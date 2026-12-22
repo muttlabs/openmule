@@ -98,7 +98,7 @@
       <div class="table"><table class="list" style:min-width="{cols.minWidth}px">
         <ColumnHead {cols} />
         <tbody {@attach win.attach}>
-          {#if w.before}<tr class="spacer" aria-hidden="true"><td colspan={cols.visible.length + 1} style:height="{w.before}px"></td></tr>{/if}
+          {#if w.before}<tr class="spacer" aria-hidden="true"><td style:height="{w.before}px"></td></tr>{/if}
           {#each shown.slice(w.start, w.end) as f (f.hash)}
             <tr class:sel={selected === f.hash} onclick={() => (selected = f.hash)} oncontextmenu={(e) => rowMenu(e, f)}
               ondblclick={() => local && openFile(f.path).catch(fail)}>
@@ -118,7 +118,7 @@
               {#if cols.filler}<td class="filler"></td>{/if}
             </tr>
           {/each}
-          {#if w.after}<tr class="spacer" aria-hidden="true"><td colspan={cols.visible.length + 1} style:height="{w.after}px"></td></tr>{/if}
+          {#if w.after}<tr class="spacer" aria-hidden="true"><td style:height="{w.after}px"></td></tr>{/if}
         </tbody>
       </table></div>
     {/if}

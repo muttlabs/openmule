@@ -391,7 +391,7 @@
           <ColumnHead {cols} pick={{ all: picked.length > 0 && picked.length === results.filter((r) => !r.known).length, some: picked.length > 0,
             set: (on) => sel.all(on ? results.filter((r) => !r.known).map((r) => r.hash) : [], on) }} />
           <tbody {@attach win.attach}>
-            {#if w.before}<tr class="spacer" aria-hidden="true"><td colspan={cols.visible.length + 2} style:height="{w.before}px"></td></tr>{/if}
+            {#if w.before}<tr class="spacer" aria-hidden="true"><td style:height="{w.before}px"></td></tr>{/if}
             {#each results.slice(w.start, w.end) as r (r.hash)}
               {@const on = !r.known && sel.keys.has(r.hash)}
               <tr class:sel={on} aria-selected={on} oncontextmenu={(e) => rowMenu(e, r)} ondblclick={() => (r.known ? showKnown(r) : download(r))}
@@ -423,7 +423,7 @@
                 {#if cols.filler}<td class="filler"></td>{/if}
               </tr>
             {/each}
-            {#if w.after}<tr class="spacer" aria-hidden="true"><td colspan={cols.visible.length + 2} style:height="{w.after}px"></td></tr>{/if}
+            {#if w.after}<tr class="spacer" aria-hidden="true"><td style:height="{w.after}px"></td></tr>{/if}
           </tbody>
         </table></div>
       {/if}

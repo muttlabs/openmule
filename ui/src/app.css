@@ -236,6 +236,7 @@ a { color: var(--ed2k); }
 .icon-btn { cursor: pointer; }
 .table { overflow: auto; }
 .table tbody tr { cursor: default; }
+/* One cell, no colspan: spanning more columns than are shown makes the browser add an empty one. */
 table.list tr.spacer td { padding: 0; border: 0; }
 .table tbody tr.click { cursor: pointer; }
 .table tbody tr.click:hover td { background: var(--surface-2); }

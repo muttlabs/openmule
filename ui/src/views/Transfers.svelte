@@ -297,7 +297,7 @@
         <table class="list" style:min-width="{cols.minWidth + 36}px">
           <ColumnHead {cols} pick={{ all: picked.length > 0 && picked.length === rows.length, some: picked.length > 0, set: (on) => sel.all(hashes, on) }} />
           <tbody {@attach win.attach}>
-            {#if w.before}<tr class="spacer" aria-hidden="true"><td colspan={cols.visible.length + 2} style:height="{w.before}px"></td></tr>{/if}
+            {#if w.before}<tr class="spacer" aria-hidden="true"><td style:height="{w.before}px"></td></tr>{/if}
             {#each rows.slice(w.start, w.end) as d (d.hash)}
               {@const on = sel.keys.has(d.hash)}
               <tr data-key={d.hash} class:sel={on} onclick={(e) => sel.click(e, d.hash, hashes)} onmousedown={(e) => { if (e.shiftKey) e.preventDefault(); }}
@@ -308,7 +308,7 @@
                 {#if cols.filler}<td class="filler"></td>{/if}
               </tr>
             {/each}
-            {#if w.after}<tr class="spacer" aria-hidden="true"><td colspan={cols.visible.length + 2} style:height="{w.after}px"></td></tr>{/if}
+            {#if w.after}<tr class="spacer" aria-hidden="true"><td style:height="{w.after}px"></td></tr>{/if}
           </tbody>
         </table>
       </div>
