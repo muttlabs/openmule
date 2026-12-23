@@ -41,6 +41,7 @@ S ≤ 1 week, M ≤ 1 month, L > 1 month (one developer).
 | R4 | Compose/Helm examples (VPN sidecar, reverse proxy), Prometheus metrics, Grafana dashboard. The Docker image itself is core scope (ADR 0008) | Self-hosters — metrics and dashboard **done** | S |
 | R6 | AI assistant recipes on top of the MCP server (e.g. "find and queue the 1080p version", "why is this download stuck?") | Natural-language control | S |
 | R5 | aMule EC protocol compatibility shim (use amulegui / existing mobile apps) | Ecosystem reuse | M |
+| R7 | Work with Sonarr and Radarr, as an indexer and a download client ([plan](#r7-sonarr-and-radarr)) | Automatic libraries on a NAS | M |
 
 ## Privacy & safety
 | # | Feature | Value | Effort |
@@ -80,3 +81,25 @@ S ≤ 1 week, M ≤ 1 month, L > 1 month (one developer).
 | E8 | Part selection modes: rarest, spread, sequential | Swarm health or streaming — **done** | S |
 | E9 | Random ports at each start; chat spam filter | Harder to block; less spam — **done** (no chat captcha yet) | S |
 | E10 | NAT traversal between LowIDs (NAT-T over QUIC and uTP, as aMule speaks it) | LowID↔LowID transfers — **done**: the ed2k-server hole punch and wake keepalive, NAT callbacks through our server and the source's own (eserver, ed2k-server 0.9.86), the Kad buddy rendezvous with endpoint hints and refreshes, the direct type 6 request, the port sweep, failure frames and QUIC over IPv6 | L |
+
+## R7: Sonarr and Radarr
+
+Not started. Neither program knows eD2K, so openmule would offer two interfaces they already
+use: a **Torznab** indexer to search, and the **qBittorrent** Web API to download. Only the API:
+no BitTorrent inside. The eD2K hash travels in a magnet link, padded to the length of a
+BitTorrent hash.
+
+In this order:
+
+1. Remember finished downloads across restarts. Today they leave the list, so a program that
+   has not imported the file yet would lose track of it.
+2. Remove a finished download together with its file, in one step.
+3. The qBittorrent calls Sonarr and Radarr make: login, version, preferences, categories, and
+   listing, adding and removing downloads.
+4. Torznab search: turn "series, season 1, episode 2" into the usual spellings (`S01E02`,
+   `1x02`), answer in one request within 20–30 seconds, and leave out likely fakes.
+5. Torznab's list of recent releases, which Sonarr asks for when the indexer is added. eD2K has
+   none; saved searches could fill it.
+
+Before starting, measure how many real eD2K results Sonarr and Radarr recognise by name: that
+decides whether it is worth it. eD2K queues are slow, so it would complement other sources.
