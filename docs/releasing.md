@@ -42,7 +42,7 @@ workflow, so local builds don't need the key.
 
 All of these are optional. openmule's own releases are not signed with Apple or Windows
 certificates (macOS Gatekeeper and Windows SmartScreen ask users to confirm the first launch;
-see [install.md](install.md)), while forks that have certificates can add them here. The macOS
+see [the guide](guide/desktop.md)), while forks that have certificates can add them here. The macOS
 app is signed ad hoc, so Gatekeeper reports an unverified developer rather than a damaged app.
 
 | Secret | What |

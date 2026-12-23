@@ -4,5 +4,5 @@ contact_links:
     url: https://github.com/muttlabs/openmule/security/advisories/new
     about: Report security problems privately, not as a public issue.
   - name: Installing and using openmule
-    url: https://github.com/muttlabs/openmule/blob/main/docs/install.md
+    url: https://openmule.muttlabs.io/docs/
     about: First-launch warnings, ports, Docker and configuration.

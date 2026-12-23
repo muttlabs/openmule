@@ -84,7 +84,7 @@ S ≤ 1 week, M ≤ 1 month, L > 1 month (one developer).
 
 ## R7: Sonarr and Radarr
 
-Done; [install.md](install.md#sonarr-and-radarr) says how to set it up. Neither program knows
+Done; [the guide](guide/sonarr-radarr.md) says how to set it up. Neither program knows
 eD2K, so openmule offers two interfaces they already use: a **Torznab** indexer to search
 (`/torznab/api`), and the **aria2** remote control (XML-RPC, `/rpc/<program>`) to download. Only
 the interfaces: no BitTorrent inside. The eD2K hash travels in a magnet link, padded to the

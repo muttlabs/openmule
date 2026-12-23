@@ -6,7 +6,11 @@ documentation, built with [Astro](https://astro.build) and [Starlight](https://s
 The documentation pages are the repository's own [`docs/`](../docs) files, loaded by
 `src/repo-docs.mjs`: edit them there. Their links work on GitHub and are rewritten for the site.
 The sidebar is in `astro.config.mjs`; a new page in `docs/` needs an entry there (pages in
-`docs/adr/` and `docs/protocol/` are listed automatically).
+`docs/adr/` and `docs/protocol/` are listed automatically). Notes that only matter inside the
+repository stay off the site: see `REPO_ONLY` in `src/repo-docs.mjs`.
+
+The guide (`docs/README.md` and `docs/guide/`) is translated in `docs/i18n/<language>/`, with the
+same file names; the tests check that no page is missing. The rest is in English in every language.
 
 ```sh
 npm ci

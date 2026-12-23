@@ -59,7 +59,7 @@ telemetry.
 - **Tells you when it's done.** Messages to your phone through ntfy, Telegram or a webhook.
 - **Remote control and automation.** A REST API with scoped access tokens, and an
   [MCP](https://modelcontextprotocol.io) server so AI assistants can search and download
-  for you. [Sonarr and Radarr](docs/install.md#sonarr-and-radarr) can use it too.
+  for you. [Sonarr and Radarr](docs/guide/sonarr-radarr.md) can use it too.
 - **Everyday comforts.** Categories, priorities, in-order download for previews,
   bandwidth profiles, light and dark themes, 14 languages.
 
@@ -76,7 +76,7 @@ Builds for every platform are published on the
 | Headless (Linux, Windows, macOS; x64, Arm64, Armv7) | `openmuled` archive, or the Docker image below |
 
 The installers are not signed with paid Apple or Microsoft certificates, so your system
-asks for confirmation the first time; see [Installing](docs/install.md). Updates are
+asks for confirmation the first time; see [Desktop app](docs/guide/desktop.md). Updates are
 signed with openmule's own key and the desktop app installs them for you.
 
 ### Docker
@@ -100,7 +100,7 @@ Then open `http://<host>:4680` and sign in with the access token printed in the 
 3. Check the **Network** page: a High ID on eD2K and an open Kad mean others can reach
    you, which gives you more sources and faster downloads.
 
-Everything else is explained in [Installing and using openmule](docs/install.md).
+Everything else is explained in the [guide](docs/README.md).
 
 ## Build from source
 
@@ -121,8 +121,11 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for running the tests and the UI dev serv
 
 ## Documentation
 
-- [Installing and using openmule](docs/install.md)
-- [Configuration](docs/install.md#configuration): every setting is in `openmule.toml` and
+- [Guide](docs/README.md): installing, using and connecting openmule. Also in
+  [Español](docs/i18n/es/README.md), [Français](docs/i18n/fr/README.md),
+  [Deutsch](docs/i18n/de/README.md), [Italiano](docs/i18n/it/README.md),
+  [Português](docs/i18n/pt/README.md) and [简体中文](docs/i18n/zh/README.md)
+- [Configuration](docs/guide/configuration.md): every setting is in `openmule.toml` and
   can be set with an `OPENMULE_<KEY>` environment variable
 - [Architecture](docs/architecture.md) and [design decisions](docs/adr/README.md)
 - Protocol notes: [eD2K](docs/protocol/ed2k.md), [Kad](docs/protocol/kad.md),

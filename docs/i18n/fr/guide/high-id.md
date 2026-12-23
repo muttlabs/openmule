@@ -1,0 +1,32 @@
+# Obtenir un High ID
+
+Les autres ne peuvent se connecter à vous que si vos ports sont ouverts. Sur eD2K, cela s’appelle un
+**High ID** ; sur Kad, être **ouvert** plutôt que derrière un pare-feu. Avec un Low ID, vous
+téléchargez aussi, mais depuis moins de sources et plus lentement.
+
+La barre du bas et la page **Réseau** montrent lequel vous avez.
+
+## Que faire
+
+1. **Laissez openmule ouvrir les ports.** *Ouvrir automatiquement les ports du routeur* est activé par
+   défaut, dans **Réglages → Réseau et ports**. La plupart des box et routeurs le
+   permettent (UPnP, PCP ou NAT-PMP), mais il faut parfois y activer UPnP.
+2. **Ou ouvrez-les vous-même.** Dans la redirection de ports de votre routeur, envoyez **TCP 4662**
+   et **UDP 4672** vers l’ordinateur qui exécute openmule. **Réseau** montre les ports utilisés,
+   au cas où vous les auriez changés.
+3. **Autorisez openmule dans le pare-feu** de l’ordinateur.
+4. **Reconnectez-vous** au serveur : il décide de votre ID à la connexion.
+
+Avec Docker, voyez les notes de [sa page](docker.md).
+
+## Quand ce n’est pas possible
+
+Certains fournisseurs placent beaucoup de clients derrière une seule adresse (CGNAT), et aucun
+réglage du routeur n’y change rien. Vous pouvez demander à votre fournisseur une adresse IPv4
+publique, ou utiliser un VPN qui redirige des ports. En dehors de cela :
+
+- **IPv6** marche souvent quand IPv4 ne marche pas. Il est activé par défaut ; voyez
+  [Réseaux, VPN et vitesse](network.md).
+- **Relier les Low ID entre eux** permet à deux utilisateurs en Low ID de se joindre avec l’aide
+  d’un serveur ou de Kad. Il faut que Kad soit activé ; cela marche avec la plupart des routeurs
+  domestiques et avec les versions récentes d’autres clients.
