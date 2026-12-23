@@ -5,8 +5,10 @@
 //! Without a configured token the API only accepts loopback clients.
 
 mod archive;
+mod arr;
 mod links;
 mod media;
+mod release;
 mod zip;
 
 use std::convert::Infallible;
@@ -63,11 +65,13 @@ fn hash(s: &str) -> Result<Md4Hash, ApiError> {
 struct App {
     e: Engine,
     links: Arc<links::Links>,
+    jobs: Arc<arr::Jobs>,
 }
 
 pub fn router(e: Engine, web_dir: PathBuf) -> Router {
     let links = Arc::new(links::Links::load(e.cfg().data_dir.join("links.json")));
-    let app = App { e, links };
+    let jobs = Arc::new(arr::Jobs::load(e.cfg().data_dir.join("arr.json")));
+    let app = App { e, links, jobs };
     let api = Router::new()
         .route("/status", get(status))
         .route(
@@ -160,6 +164,10 @@ pub fn router(e: Engine, web_dir: PathBuf) -> Router {
         .layer(middleware::from_fn_with_state(app.clone(), auth))
         .route("/healthz", get(|| async { "ok" }))
         .route("/s/{token}/{name}", get(media::linked))
+        // For Sonarr and Radarr; they carry their token their own way.
+        .route("/torznab/api", get(arr::torznab))
+        .route("/rpc", post(arr::rpc))
+        .route("/rpc/{client}", post(arr::rpc))
         .fallback_service(web)
         // The web UI keeps its token in the page: no other site may frame it.
         .layer(SetResponseHeaderLayer::overriding(

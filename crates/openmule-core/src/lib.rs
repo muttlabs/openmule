@@ -226,6 +226,8 @@ pub struct Search {
     pub started: Instant,
     /// Results a saved search had not seen before.
     pub new: std::collections::HashSet<Md4Hash>,
+    /// Asked by another program: not shown among the user's searches.
+    pub hidden: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1558,6 +1560,22 @@ impl Engine {
 
     /// Starts a search; results arrive asynchronously (poll [`Engine::search`]).
     pub fn start_search(&self, query: SearchQuery, network: Network) -> Result<u32, String> {
+        let id = self.open_search(query, network, false)?;
+        self.emit(Event::SearchOpened { id });
+        Ok(id)
+    }
+
+    /// A search the user does not see. Whoever starts it reads and removes it.
+    pub fn start_hidden_search(&self, query: SearchQuery, network: Network) -> Result<u32, String> {
+        self.open_search(query, network, true)
+    }
+
+    fn open_search(
+        &self,
+        query: SearchQuery,
+        network: Network,
+        hidden: bool,
+    ) -> Result<u32, String> {
         if query.text.trim().is_empty() {
             return Err("type something to search for".into());
         }
@@ -1583,6 +1601,7 @@ impl Engine {
                     more: false,
                     started: Instant::now(),
                     new: Default::default(),
+                    hidden,
                 },
             );
             (id, server_ok, kad_ok, global_ok)
@@ -1598,7 +1617,6 @@ impl Engine {
         if kad_ok {
             let _ = self.kad_tx.send(kad::Cmd::Search(id, query));
         }
-        self.emit(Event::SearchOpened { id });
         Ok(id)
     }
 
@@ -1643,6 +1661,7 @@ impl Engine {
         let mut v: Vec<_> = st
             .searches
             .iter()
+            .filter(|(_, s)| !s.hidden)
             .map(|(id, s)| (*id, s.query.text.clone(), s.results.len()))
             .collect();
         v.sort_by_key(|x| x.0);
@@ -1650,11 +1669,11 @@ impl Engine {
     }
 
     pub fn remove_search(&self, id: u32) -> bool {
-        let gone = self.state().searches.remove(&id).is_some();
-        if gone {
+        let gone = self.state().searches.remove(&id);
+        if gone.as_ref().is_some_and(|s| !s.hidden) {
             self.emit(Event::SearchClosed { id });
         }
-        gone
+        gone.is_some()
     }
 
     /// Asks the server for more results of the current search.
@@ -1669,7 +1688,7 @@ impl Engine {
         entries: impl IntoIterator<Item = SearchResult>,
         done: bool,
     ) {
-        let (n, running) = {
+        let (n, running, hidden) = {
             let mut st = self.state();
             let Some(s) = st.searches.get_mut(&id) else {
                 return;
@@ -1696,13 +1715,15 @@ impl Engine {
                 s.pending = s.pending.saturating_sub(1);
                 s.running = s.pending > 0;
             }
-            (s.results.len(), s.running)
+            (s.results.len(), s.running, s.hidden)
         };
-        self.emit(Event::Search {
-            id,
-            results: n,
-            running,
-        });
+        if !hidden {
+            self.emit(Event::Search {
+                id,
+                results: n,
+                running,
+            });
+        }
     }
 
     // ------------------------------------------------------------ saved searches
@@ -4658,6 +4679,7 @@ mod tests {
                     more: false,
                     started: Instant::now(),
                     new: Default::default(),
+                    hidden: false,
                 },
             );
             st.watch_runs.entry(saved.key()).or_default().running = Some(id);

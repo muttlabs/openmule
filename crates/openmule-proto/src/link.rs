@@ -32,7 +32,7 @@ pub enum Ed2kLink {
     NodesList { url: String },
 }
 
-fn percent_decode(s: &str) -> String {
+pub fn percent_decode(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
@@ -54,7 +54,7 @@ fn percent_decode(s: &str) -> String {
     crate::tag::decode_str(&out)
 }
 
-fn percent_encode(s: &str) -> String {
+pub fn percent_encode(s: &str) -> String {
     s.bytes()
         .map(|c| match c {
             b'A'..=b'Z'
