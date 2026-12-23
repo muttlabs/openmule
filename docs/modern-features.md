@@ -41,7 +41,7 @@ S ≤ 1 week, M ≤ 1 month, L > 1 month (one developer).
 | R4 | Compose/Helm examples (VPN sidecar, reverse proxy), Prometheus metrics, Grafana dashboard. The Docker image itself is core scope (ADR 0008) | Self-hosters — metrics and dashboard **done** | S |
 | R6 | AI assistant recipes on top of the MCP server (e.g. "find and queue the 1080p version", "why is this download stuck?") | Natural-language control | S |
 | R5 | aMule EC protocol compatibility shim (use amulegui / existing mobile apps) | Ecosystem reuse | M |
-| R7 | Work with Sonarr and Radarr, as an indexer and a download client ([plan](#r7-sonarr-and-radarr)) | Automatic libraries on a NAS | M |
+| R7 | Work with Sonarr and Radarr, as an indexer and a download client ([how](#r7-sonarr-and-radarr)) | Automatic libraries on a NAS — **done** | M |
 
 ## Privacy & safety
 | # | Feature | Value | Effort |
@@ -84,9 +84,10 @@ S ≤ 1 week, M ≤ 1 month, L > 1 month (one developer).
 
 ## R7: Sonarr and Radarr
 
-Not started. Neither program knows eD2K, so openmule would offer two interfaces they already
-use: a **Torznab** indexer to search, and the **aria2** remote control (XML-RPC) to download.
-Only the interfaces: no BitTorrent inside. The eD2K hash travels in a magnet link, padded to the
+Done; [install.md](install.md#sonarr-and-radarr) says how to set it up. Neither program knows
+eD2K, so openmule offers two interfaces they already use: a **Torznab** indexer to search
+(`/torznab/api`), and the **aria2** remote control (XML-RPC, `/rpc/<program>`) to download. Only
+the interfaces: no BitTorrent inside. The eD2K hash travels in a magnet link, padded to the
 length of a BitTorrent hash.
 
 Why aria2, of the download clients both programs support:
@@ -96,36 +97,10 @@ Why aria2, of the download clients both programs support:
 | A download that fails is replaced by another release | Yes | No, only a warning | Yes |
 | The file stays shared after the import | Yes, hard link or copy | Yes, hard link or copy | No, it is moved |
 | Releases compared by number of sources | Yes | Yes | No, by age |
-| Calls to implement | 9, one address | About 15, with login | About 7 |
 
-This was tried with Sonarr 4.0.20 and Radarr 7.1.2 against a simulated openmule: search, download
-and import worked in both, and in Sonarr so did replacing a failed download.
+Tried on macOS with Sonarr 4.0.20 and Radarr 7.1.2, from the search to the import. Of the names
+real eD2K searches gave for one episode and three films, the programs recognised about three
+quarters for the episode and half for the films; most of the others lack the year.
 
-In this order:
-
-1. Remember the downloads these programs asked for across restarts, finished ones included. Today
-   a finished download leaves the list, so one not imported yet would be lost.
-2. The aria2 calls: `getVersion`, `getGlobalOption`, `addUri`, `tellStatus`, `tellActive`,
-   `tellWaiting`, `tellStopped`, `forceRemove` and `removeDownloadResult`. The secret token is an
-   openmule API token. Each program gets its own address (`/rpc/sonarr`, `/rpc/radarr`) and sees
-   only its own downloads, which go to a category of the same name.
-   - A finished download is reported as `active` at 100%: it is imported and stays shared.
-     Reporting `complete` makes the program delete openmule's copy, so that would be an option.
-   - A download with no progress for some days is reported as `error`, so another is searched for.
-     The programs do not remove failed downloads from aria2: openmule has to.
-3. Torznab search:
-   - Turn "series, season 1, episode 2" into the usual spellings (`S01E02`, `1x02`,
-     `Temporada 1 Capitulo 2`), and search for films also without the year.
-   - Answer in one request, with what was found in 30–45 seconds. The programs give up at 100.
-   - When a name clearly is the episode asked for but is written in a way the programs do not
-     understand, put `Title S01E02` in front. The file must be saved with that name too, or the
-     import stops with "Unable to parse file".
-   - Give the number of sources as seeders, and leave out likely fakes.
-4. Torznab's list of recent releases. It cannot be empty: the programs then refuse to add the
-   indexer. eD2K has no such list, so use the results of saved searches, or one placeholder entry
-   when there are none.
-5. A page in the guide. openmule and the programs must see the downloads folder at the same path,
-   on the same disk as the library; otherwise the import makes a second copy.
-
-Before starting, measure with real eD2K searches how many results the programs recognise by name:
-that decides whether it is worth it. eD2K queues are slow, so it would complement other sources.
+Not done: music and books (Lidarr, Readarr), a setting for how long a download may go without
+receiving anything, and offering films whose name has no year (they could be a remake).

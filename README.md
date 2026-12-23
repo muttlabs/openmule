@@ -59,7 +59,7 @@ telemetry.
 - **Tells you when it's done.** Messages to your phone through ntfy, Telegram or a webhook.
 - **Remote control and automation.** A REST API with scoped access tokens, and an
   [MCP](https://modelcontextprotocol.io) server so AI assistants can search and download
-  for you.
+  for you. [Sonarr and Radarr](docs/install.md#sonarr-and-radarr) can use it too.
 - **Everyday comforts.** Categories, priorities, in-order download for previews,
   bandwidth profiles, light and dark themes, 14 languages.
 

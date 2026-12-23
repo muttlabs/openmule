@@ -197,6 +197,54 @@ without a token for an hour, a day or a week: to open it in VLC or on a TV, or t
 someone. Whoever has the address can get that file, and nothing else, until it expires; it
 can't be withdrawn earlier except by removing the file.
 
+## Sonarr and Radarr
+
+[Sonarr](https://sonarr.tv) and [Radarr](https://radarr.video) can search eD2K and Kad through
+openmule and import what it downloads. openmule poses as two things they know: a Torznab
+indexer and the aria2 download client.
+
+First create a token under **Settings → Remote access**, with the rights *Use (download, search…)*.
+Then, in each program:
+
+1. **Settings → Download Clients → + → Aria2**
+
+   | Field | Value |
+   |---|---|
+   | Host, Port | where openmule is, `4680` |
+   | XML RPC Path | `/rpc/sonarr` in Sonarr, `/rpc/radarr` in Radarr |
+   | Secret Token | the token |
+
+2. **Settings → Indexers → + → Torznab**
+
+   | Field | Value |
+   |---|---|
+   | URL | `http://<openmule>:4680/torznab` |
+   | API Path | `/api` |
+   | API Key | the token |
+   | Download Client (advanced settings) | the one from step 1 |
+
+If you also use a torrent client, choose it as the *Download Client* of your other indexers:
+openmule refuses real torrents.
+
+**Folders.** The programs look for finished files at the path openmule gives, so with Docker
+mount openmule's *Incoming* folder in all of them at the same path (or add a *Remote Path
+Mapping*). If it is on the same disk as the library, and the program sees both inside one mounted
+folder, the import is a hard link that takes no extra space. Otherwise it is a second copy.
+
+What to expect:
+
+- A search takes up to 40 seconds for each title the series or film has. Results are kept for ten
+  minutes.
+- Names such as `Temporada 1 Capitulo 2` become `Title S01E02 …` when they clearly are the episode
+  asked for. Films without a year in their name are listed, but the programs do not take them.
+- Downloads go to a category named after the program, which you can give its own folder. They stay
+  shared after the import.
+- A download that receives nothing for three days, while openmule is connected, is given up: the
+  program looks for another. openmule cancels it if it had nothing, and pauses it otherwise.
+- eD2K has no list of new files. The results of your saved searches take its place, so new
+  episodes come from the programs' own searches unless you save one.
+- eD2K queues are slow: it works best next to other sources, and for old or rare titles.
+
 ## Configuration
 
 Settings are stored in `openmule.toml` in the data folder and can be changed in
