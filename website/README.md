@@ -1,6 +1,6 @@
 # openmule website
 
-The site at <https://openmule.muttlabs.io>: a landing page (`src/pages/index.astro`) and the
+The site at <https://openmule.muttlabs.io>: a landing page (`src/components/Landing.astro`, translated in `src/landing.mjs`) and the
 documentation, built with [Astro](https://astro.build) and [Starlight](https://starlight.astro.build).
 
 The documentation pages are the repository's own [`docs/`](../docs) files, loaded by

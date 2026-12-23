@@ -128,8 +128,9 @@ The UI uses the English text as the key. Each language is one file in
 The guide (`docs/README.md` and `docs/guide/`) is translated in `docs/i18n/<code>/`, with the same
 file names. When you change a page in English, update its translations too, or say in the pull
 request which ones you could not. Name buttons and settings exactly as the UI does in that
-language. A new language also goes in `LANGUAGES` in
-[`website/astro.config.mjs`](website/astro.config.mjs).
+language. A new language also goes in
+[`website/src/languages.mjs`](website/src/languages.mjs), the sidebar titles in
+`website/astro.config.mjs` and the landing page's texts in `website/src/landing.mjs`.
 
 ## License
 

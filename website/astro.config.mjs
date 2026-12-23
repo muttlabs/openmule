@@ -1,6 +1,7 @@
 import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
 import { readdirSync } from 'node:fs';
+import { LANGUAGES } from './src/languages.mjs';
 
 // The pages of a folder under the repository's docs/, its README aside, by file name.
 const docsIn = (dir) =>
@@ -10,16 +11,6 @@ const docsIn = (dir) =>
     .map((f) => `docs/${dir}/${f.slice(0, -3)}`);
 
 const BLOB = 'https://github.com/muttlabs/openmule/blob/main';
-
-// The guide's languages besides English: the folders of docs/i18n/.
-const LANGUAGES = {
-  es: { label: 'Español', lang: 'es' },
-  fr: { label: 'Français', lang: 'fr' },
-  de: { label: 'Deutsch', lang: 'de' },
-  it: { label: 'Italiano', lang: 'it' },
-  pt: { label: 'Português', lang: 'pt-BR' },
-  zh: { label: '简体中文', lang: 'zh-CN' },
-};
 
 // A sidebar text with its translations, in the order of LANGUAGES.
 const text = (label, translated) => ({
@@ -33,8 +24,6 @@ const guide = (...pages) => pages.map((p) => `docs/guide/${p}`);
 export default defineConfig({
   site: 'https://openmule.muttlabs.io',
   redirects: {
-    // The logo leads to the language's home page, and only English has a landing page.
-    ...Object.fromEntries(Object.keys(LANGUAGES).map((l) => [`/${l}`, `/${l}/docs/`])),
     // Pages that were on the site before.
     '/docs/install': '/docs/',
     ...Object.fromEntries(

@@ -1,0 +1,8 @@
+---
+import Landing from '../../components/Landing.astro';
+import { LANGUAGES } from '../../languages.mjs';
+
+export const getStaticPaths = () => Object.keys(LANGUAGES).map((lang) => ({ params: { lang } }));
+---
+
+<Landing lang={Astro.params.lang} />
