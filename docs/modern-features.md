@@ -85,21 +85,47 @@ S ≤ 1 week, M ≤ 1 month, L > 1 month (one developer).
 ## R7: Sonarr and Radarr
 
 Not started. Neither program knows eD2K, so openmule would offer two interfaces they already
-use: a **Torznab** indexer to search, and the **qBittorrent** Web API to download. Only the API:
-no BitTorrent inside. The eD2K hash travels in a magnet link, padded to the length of a
-BitTorrent hash.
+use: a **Torznab** indexer to search, and the **aria2** remote control (XML-RPC) to download.
+Only the interfaces: no BitTorrent inside. The eD2K hash travels in a magnet link, padded to the
+length of a BitTorrent hash.
+
+Why aria2, of the download clients both programs support:
+
+| | aria2 | qBittorrent | SABnzbd |
+| --- | --- | --- | --- |
+| A download that fails is replaced by another release | Yes | No, only a warning | Yes |
+| The file stays shared after the import | Yes, hard link or copy | Yes, hard link or copy | No, it is moved |
+| Releases compared by number of sources | Yes | Yes | No, by age |
+| Calls to implement | 9, one address | About 15, with login | About 7 |
+
+This was tried with Sonarr 4.0.20 and Radarr 7.1.2 against a simulated openmule: search, download
+and import worked in both, and in Sonarr so did replacing a failed download.
 
 In this order:
 
-1. Remember finished downloads across restarts. Today they leave the list, so a program that
-   has not imported the file yet would lose track of it.
-2. Remove a finished download together with its file, in one step.
-3. The qBittorrent calls Sonarr and Radarr make: login, version, preferences, categories, and
-   listing, adding and removing downloads.
-4. Torznab search: turn "series, season 1, episode 2" into the usual spellings (`S01E02`,
-   `1x02`), answer in one request within 20–30 seconds, and leave out likely fakes.
-5. Torznab's list of recent releases, which Sonarr asks for when the indexer is added. eD2K has
-   none; saved searches could fill it.
+1. Remember the downloads these programs asked for across restarts, finished ones included. Today
+   a finished download leaves the list, so one not imported yet would be lost.
+2. The aria2 calls: `getVersion`, `getGlobalOption`, `addUri`, `tellStatus`, `tellActive`,
+   `tellWaiting`, `tellStopped`, `forceRemove` and `removeDownloadResult`. The secret token is an
+   openmule API token. Each program gets its own address (`/rpc/sonarr`, `/rpc/radarr`) and sees
+   only its own downloads, which go to a category of the same name.
+   - A finished download is reported as `active` at 100%: it is imported and stays shared.
+     Reporting `complete` makes the program delete openmule's copy, so that would be an option.
+   - A download with no progress for some days is reported as `error`, so another is searched for.
+     The programs do not remove failed downloads from aria2: openmule has to.
+3. Torznab search:
+   - Turn "series, season 1, episode 2" into the usual spellings (`S01E02`, `1x02`,
+     `Temporada 1 Capitulo 2`), and search for films also without the year.
+   - Answer in one request, with what was found in 30–45 seconds. The programs give up at 100.
+   - When a name clearly is the episode asked for but is written in a way the programs do not
+     understand, put `Title S01E02` in front. The file must be saved with that name too, or the
+     import stops with "Unable to parse file".
+   - Give the number of sources as seeders, and leave out likely fakes.
+4. Torznab's list of recent releases. It cannot be empty: the programs then refuse to add the
+   indexer. eD2K has no such list, so use the results of saved searches, or one placeholder entry
+   when there are none.
+5. A page in the guide. openmule and the programs must see the downloads folder at the same path,
+   on the same disk as the library; otherwise the import makes a second copy.
 
-Before starting, measure how many real eD2K results Sonarr and Radarr recognise by name: that
-decides whether it is worth it. eD2K queues are slow, so it would complement other sources.
+Before starting, measure with real eD2K searches how many results the programs recognise by name:
+that decides whether it is worth it. eD2K queues are slow, so it would complement other sources.
