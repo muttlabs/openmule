@@ -25,8 +25,9 @@ Erstelle zuerst unter **Einstellungen → Fernzugriff** ein Token mit den Rechte
    | API Key | das Token |
    | Download Client (erweiterte Einstellungen) | der aus Schritt 1 |
 
-Wenn du auch einen Torrent-Client nutzt, wähle ihn bei deinen anderen Indexern als *Download Client*:
-openmule lehnt Torrents ab.
+**Lass *Download Client* nicht leer**, wenn du auch einen Torrent-Client nutzt. Für Sonarr und Radarr
+sind die Ergebnisse von openmule Torrents: Sie schicken sie womöglich an diesen Client, wo sie nie
+starten. Wähle auch bei deinen anderen Indexern den Torrent-Client, denn openmule lehnt Torrents ab.
 
 ## Ordner
 
@@ -51,3 +52,18 @@ Sonst ist es eine zweite Kopie.
   anderen. openmule bricht ihn ab, wenn er noch nichts hatte, und hält ihn sonst an.
 - eD2K hat keine Liste neuer Dateien. An ihre Stelle treten die Ergebnisse deiner
   [gespeicherten Suchen](searching.md).
+
+## Wenn etwas nicht klappt
+
+- **openmule fehlt in der interaktiven Suche.** Der Downloadclient allein reicht nicht: Füge auch den
+  Indexer hinzu (Schritt 2), mit aktiviertem *Enable Interactive Search*.
+- **Der Indexer ist da, findet aber nichts.** Prüfe, ob openmule verbunden ist, und suche in openmule nach
+  demselben Titel. Die Programme verwenden den Titel, den sie kennen, oft den englischen. Dateien, deren
+  Name die Folge nicht eindeutig nennt, werden ausgelassen, ebenso wahrscheinliche Fälschungen.
+- **Der Download ist nicht in openmule.** Sieh unter **Alle** nach: **Aktiv** zeigt nur, was gerade Daten
+  empfängt. Fehlt er auch dort, ging er wohl an deinen Torrent-Client: Wähle im Indexer den *Download
+  Client*, entferne den Download aus dem anderen Client und fordere ihn neu an.
+- **Ein in openmule gestarteter Download fehlt unter *Activity*.** Die Programme sehen nur, was sie selbst
+  angefordert haben. Nutze ihren *Manual Import*, wenn er fertig ist.
+- **Er wird fertig, aber nicht importiert.** Das Programm sieht die Datei unter diesem Pfad nicht: siehe
+  [Ordner](#ordner).

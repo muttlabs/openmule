@@ -25,8 +25,9 @@ Prima crea un token in **Impostazioni → Accesso remoto**, con i permessi *Uso 
    | API Key | il token |
    | Download Client (impostazioni avanzate) | quello del passo 1 |
 
-Se usi anche un client torrent, sceglilo come *Download Client* degli altri indexer: openmule rifiuta
-i torrent.
+**Non lasciare vuoto *Download Client*** se usi anche un client torrent. Per Sonarr e Radarr i risultati
+di openmule sono torrent: possono mandarli a quel client, dove non partono mai. Scegli il client torrent
+anche negli altri indexer, perché openmule rifiuta i torrent.
 
 ## Cartelle
 
@@ -50,3 +51,18 @@ seconda copia.
   openmule lo annulla se non aveva nulla, altrimenti lo mette in pausa.
 - eD2K non ha un elenco dei nuovi file. Al suo posto ci sono i risultati delle tue
   [ricerche salvate](searching.md).
+
+## Se qualcosa non funziona
+
+- **openmule non compare nella ricerca interattiva.** Il client di download da solo non basta: aggiungi
+  anche l’indexer (passo 2), con *Enable Interactive Search* attivo.
+- **L’indexer c’è, ma non trova nulla.** Controlla che openmule sia connesso e cerca lo stesso titolo in
+  openmule. I programmi usano il titolo che conoscono, spesso quello inglese. I file il cui nome non dice
+  chiaramente quale episodio sono vengono scartati, e così i probabili falsi.
+- **Il download non è in openmule.** Guarda in **Tutti**: **Attivi** mostra solo ciò che sta ricevendo dati
+  in quel momento. Se non c’è, probabilmente è andato al tuo client torrent: scegli il *Download Client*
+  nell’indexer, togli il download dall’altro client e richiedilo.
+- **Un download avviato in openmule non è in *Activity*.** I programmi vedono solo ciò che hanno chiesto
+  loro. Quando finisce, usa il loro *Manual Import*.
+- **Finisce ma non viene importato.** Il programma non vede il file in quel percorso: vedi
+  [Cartelle](#cartelle).

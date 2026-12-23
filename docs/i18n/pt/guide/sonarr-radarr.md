@@ -25,8 +25,9 @@ Primeiro crie um token em **Configurações → Acesso remoto**, com as permiss�
    | API Key | o token |
    | Download Client (configurações avançadas) | o do passo 1 |
 
-Se você também usa um cliente de torrent, escolha-o como *Download Client* dos seus outros indexadores: o
-openmule recusa torrents.
+**Não deixe *Download Client* vazio** se você também usa um cliente de torrent. Para o Sonarr e o Radarr,
+os resultados do openmule são torrents: eles podem mandá-los para esse cliente, onde nunca começam.
+Escolha também o cliente de torrent nos seus outros indexadores, porque o openmule recusa torrents.
 
 ## Pastas
 
@@ -49,3 +50,17 @@ montada, a importação não ocupa mais espaço (é um hard link). Caso contrár
   cancela se ele não tinha nada, e senão o pausa.
 - O eD2K não tem uma lista de arquivos novos. No lugar dela entram os resultados das suas
   [buscas salvas](searching.md).
+
+## Se algo não funcionar
+
+- **O openmule não aparece na busca interativa.** Só o cliente de download não basta: adicione também o
+  indexador (passo 2), com *Enable Interactive Search* ativado.
+- **O indexador está lá, mas não encontra nada.** Veja se o openmule está conectado e busque o mesmo título
+  no openmule. Os programas usam o título que conhecem, muitas vezes o inglês. Arquivos cujo nome não deixa
+  claro qual é o episódio ficam de fora, assim como os prováveis falsos.
+- **O download não está no openmule.** Olhe em **Todos**: **Ativos** só mostra o que está recebendo dados
+  naquele momento. Se não estiver lá, provavelmente foi para o seu cliente de torrent: escolha o *Download
+  Client* no indexador, remova o download do outro cliente e peça de novo.
+- **Um download iniciado no openmule não está em *Activity*.** Os programas só veem o que eles mesmos
+  pediram. Quando terminar, use o *Manual Import* deles.
+- **Termina, mas não é importado.** O programa não vê o arquivo nesse caminho: veja [Pastas](#pastas).

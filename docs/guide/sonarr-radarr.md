@@ -25,8 +25,9 @@ First create a token under **Settings → Remote access**, with the rights *Use 
    | API Key | the token |
    | Download Client (advanced settings) | the one from step 1 |
 
-If you also use a torrent client, choose it as the *Download Client* of your other indexers:
-openmule refuses torrents.
+**Don't leave *Download Client* empty** if you also use a torrent client. To Sonarr and Radarr,
+openmule's results are torrents: they may send them to that client, where they never start. Choose
+the torrent client in your other indexers too, because openmule refuses torrents.
 
 ## Folders
 
@@ -49,3 +50,17 @@ folder, the import takes no extra space (it is a hard link). Otherwise it is a s
   openmule cancels it if it had nothing, and pauses it otherwise.
 - eD2K has no list of new files. The results of your
   [saved searches](searching.md) take its place.
+
+## If something doesn't work
+
+- **openmule is not in the interactive search.** The download client alone is not enough: add the
+  indexer too (step 2), with *Enable Interactive Search* on.
+- **The indexer is there, but finds nothing.** Check that openmule is connected, and search for the
+  same title in openmule. The programs use the title they know, often the English one. Files whose
+  name doesn't clearly say which episode it is are left out, and so are likely fakes.
+- **The download is not in openmule.** Look under **All**: **Active** only shows what is receiving data
+  right now. If it is not there, it probably went to your torrent client: set *Download Client* in the
+  indexer, remove the download from the other client and ask for it again.
+- **A download started in openmule is not in *Activity*.** The programs only see what they asked for.
+  When it finishes, use their *Manual Import*.
+- **It finishes but is not imported.** The program can't see the file at that path: see [Folders](#folders).

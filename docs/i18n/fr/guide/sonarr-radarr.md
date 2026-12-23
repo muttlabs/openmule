@@ -25,8 +25,10 @@ Créez d’abord un jeton dans **Réglages → Accès à distance**, avec les dr
    | API Key | le jeton |
    | Download Client (réglages avancés) | celui de l’étape 1 |
 
-Si vous utilisez aussi un client torrent, choisissez-le comme *Download Client* de vos autres
-indexeurs : openmule refuse les torrents.
+**Ne laissez pas *Download Client* vide** si vous utilisez aussi un client torrent. Pour Sonarr et
+Radarr, les résultats d’openmule sont des torrents : ils peuvent les envoyer à ce client, où ils ne
+démarrent jamais. Choisissez aussi le client torrent dans vos autres indexeurs, car openmule refuse
+les torrents.
 
 ## Dossiers
 
@@ -52,3 +54,19 @@ une deuxième copie.
   un autre. openmule l’annule s’il n’avait rien, et le met en pause sinon.
 - eD2K n’a pas de liste des nouveaux fichiers. Les résultats de vos
   [recherches enregistrées](searching.md) la remplacent.
+
+## Si quelque chose ne marche pas
+
+- **openmule n’apparaît pas dans la recherche interactive.** Le client de téléchargement ne suffit pas :
+  ajoutez aussi l’indexeur (étape 2), avec *Enable Interactive Search* activé.
+- **L’indexeur est là, mais ne trouve rien.** Vérifiez qu’openmule est connecté et cherchez le même titre
+  dans openmule. Les programmes utilisent le titre qu’ils connaissent, souvent l’anglais. Les fichiers
+  dont le nom n’indique pas clairement l’épisode sont écartés, tout comme les faux probables.
+- **Le téléchargement n’est pas dans openmule.** Regardez dans **Tous** : **Actifs** ne montre que ce qui
+  reçoit des données à cet instant. S’il n’y est pas, il est sans doute parti vers votre client torrent :
+  choisissez le *Download Client* dans l’indexeur, retirez le téléchargement de l’autre client et
+  redemandez-le.
+- **Un téléchargement lancé dans openmule n’est pas dans *Activity*.** Les programmes ne voient que ce
+  qu’ils ont demandé. Une fois terminé, utilisez leur *Manual Import*.
+- **Il se termine mais n’est pas importé.** Le programme ne voit pas le fichier à ce chemin : voir
+  [Dossiers](#dossiers).
