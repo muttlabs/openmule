@@ -12,6 +12,7 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/muttlabs/openmule/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/muttlabs/openmule"></a>
   <a href="https://github.com/muttlabs/openmule/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/muttlabs/openmule/actions/workflows/ci.yml/badge.svg"></a>
   <a href="LICENSE"><img alt="License: GPL-3.0-or-later" src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue"></a>
   <img alt="Written in Rust" src="https://img.shields.io/badge/written%20in-Rust-orange">
@@ -72,7 +73,7 @@ Builds for every platform are published on the
 |---|---|
 | Windows 10 and 11 (x64, Arm64) | `.exe` installer (or `.msi` for x64) |
 | macOS (Apple silicon, Intel) | `.dmg` |
-| Linux (x64) | `.AppImage`, `.deb` or `.rpm` |
+| Linux (x64, Arm64) | `.AppImage`, `.deb` or `.rpm` |
 | Headless (Linux, Windows, macOS; x64, Arm64, Armv7) | `openmuled` archive, or the Docker image below |
 
 The installers are not signed with paid Apple or Microsoft certificates, so your system

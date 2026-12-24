@@ -73,6 +73,18 @@ const TEXTS = {
       "Control remoto",
     "A REST API with scoped tokens, and an MCP server so AI assistants can search and download for you.":
       "Una API REST con tokens de permisos limitados, y un servidor MCP para que los asistentes de IA busquen y descarguen por ti.",
+    "Watch while it downloads":
+      "Míralo mientras se descarga",
+    "Plays videos and music in the browser, with subtitles, and goes on to the next episode by itself.":
+      "Reproduce vídeos y música en el navegador, con subtítulos, y pasa solo al siguiente episodio.",
+    "Works with Sonarr and Radarr":
+      "Funciona con Sonarr y Radarr",
+    "They search both networks through openmule and import what it downloads.":
+      "Buscan en las dos redes a través de openmule e importan lo que descarga.",
+    "Tells you when it's done":
+      "Te avisa cuando termina",
+    "Messages to your phone through ntfy, Telegram or a webhook.":
+      "Mensajes a tu móvil por ntfy, Telegram o un webhook.",
     "Speaks your language":
       "Habla tu idioma",
     "14 languages, right to left included, plus light and dark themes.":
@@ -193,6 +205,18 @@ const TEXTS = {
       "Contrôle à distance",
     "A REST API with scoped tokens, and an MCP server so AI assistants can search and download for you.":
       "Une API REST avec des jetons aux droits limités, et un serveur MCP pour que les assistants IA cherchent et téléchargent pour vous.",
+    "Watch while it downloads":
+      "Regardez pendant le téléchargement",
+    "Plays videos and music in the browser, with subtitles, and goes on to the next episode by itself.":
+      "Lit les vidéos et la musique dans le navigateur, avec les sous-titres, et passe seul à l’épisode suivant.",
+    "Works with Sonarr and Radarr":
+      "Fonctionne avec Sonarr et Radarr",
+    "They search both networks through openmule and import what it downloads.":
+      "Ils cherchent sur les deux réseaux à travers openmule et importent ce qu’il télécharge.",
+    "Tells you when it's done":
+      "Vous prévient quand c’est fini",
+    "Messages to your phone through ntfy, Telegram or a webhook.":
+      "Des messages sur votre téléphone par ntfy, Telegram ou un webhook.",
     "Speaks your language":
       "Parle votre langue",
     "14 languages, right to left included, plus light and dark themes.":
@@ -313,6 +337,18 @@ const TEXTS = {
       "Fernsteuerung",
     "A REST API with scoped tokens, and an MCP server so AI assistants can search and download for you.":
       "Eine REST-API mit Tokens für begrenzte Rechte und ein MCP-Server, damit KI-Assistenten für dich suchen und laden.",
+    "Watch while it downloads":
+      "Ansehen, während es lädt",
+    "Plays videos and music in the browser, with subtitles, and goes on to the next episode by itself.":
+      "Spielt Videos und Musik im Browser ab, mit Untertiteln, und macht von selbst mit der nächsten Folge weiter.",
+    "Works with Sonarr and Radarr":
+      "Funktioniert mit Sonarr und Radarr",
+    "They search both networks through openmule and import what it downloads.":
+      "Sie suchen über openmule in beiden Netzwerken und importieren, was es lädt.",
+    "Tells you when it's done":
+      "Sagt Bescheid, wenn es fertig ist",
+    "Messages to your phone through ntfy, Telegram or a webhook.":
+      "Nachrichten auf dein Handy über ntfy, Telegram oder einen Webhook.",
     "Speaks your language":
       "Spricht deine Sprache",
     "14 languages, right to left included, plus light and dark themes.":
@@ -433,6 +469,18 @@ const TEXTS = {
       "Controllo remoto",
     "A REST API with scoped tokens, and an MCP server so AI assistants can search and download for you.":
       "Un’API REST con token dai permessi limitati, e un server MCP perché gli assistenti IA cerchino e scarichino per te.",
+    "Watch while it downloads":
+      "Guarda mentre scarica",
+    "Plays videos and music in the browser, with subtitles, and goes on to the next episode by itself.":
+      "Riproduce video e musica nel browser, con i sottotitoli, e passa da solo all’episodio successivo.",
+    "Works with Sonarr and Radarr":
+      "Funziona con Sonarr e Radarr",
+    "They search both networks through openmule and import what it downloads.":
+      "Cercano su entrambe le reti attraverso openmule e importano quello che scarica.",
+    "Tells you when it's done":
+      "Ti avvisa quando ha finito",
+    "Messages to your phone through ntfy, Telegram or a webhook.":
+      "Messaggi sul telefono con ntfy, Telegram o un webhook.",
     "Speaks your language":
       "Parla la tua lingua",
     "14 languages, right to left included, plus light and dark themes.":
@@ -553,6 +601,18 @@ const TEXTS = {
       "Controle remoto",
     "A REST API with scoped tokens, and an MCP server so AI assistants can search and download for you.":
       "Uma API REST com tokens de permissões limitadas, e um servidor MCP para que assistentes de IA busquem e baixem por você.",
+    "Watch while it downloads":
+      "Assista enquanto baixa",
+    "Plays videos and music in the browser, with subtitles, and goes on to the next episode by itself.":
+      "Reproduz vídeos e música no navegador, com legendas, e passa sozinho para o próximo episódio.",
+    "Works with Sonarr and Radarr":
+      "Funciona com Sonarr e Radarr",
+    "They search both networks through openmule and import what it downloads.":
+      "Eles buscam nas duas redes pelo openmule e importam o que ele baixa.",
+    "Tells you when it's done":
+      "Avisa quando termina",
+    "Messages to your phone through ntfy, Telegram or a webhook.":
+      "Mensagens no seu celular por ntfy, Telegram ou um webhook.",
     "Speaks your language":
       "Fala a sua língua",
     "14 languages, right to left included, plus light and dark themes.":
@@ -673,6 +733,18 @@ const TEXTS = {
       "远程控制",
     "A REST API with scoped tokens, and an MCP server so AI assistants can search and download for you.":
       "带有限权限令牌的 REST API，以及 MCP 服务器，让 AI 助手替你搜索和下载。",
+    "Watch while it downloads":
+      "边下载边观看",
+    "Plays videos and music in the browser, with subtitles, and goes on to the next episode by itself.":
+      "在浏览器中播放视频和音乐，支持字幕，并自动播放下一集。",
+    "Works with Sonarr and Radarr":
+      "支持 Sonarr 和 Radarr",
+    "They search both networks through openmule and import what it downloads.":
+      "它们通过 openmule 搜索两个网络，并导入它下载的内容。",
+    "Tells you when it's done":
+      "完成时通知你",
+    "Messages to your phone through ntfy, Telegram or a webhook.":
+      "通过 ntfy、Telegram 或 webhook 向你的手机发送消息。",
     "Speaks your language":
       "会说你的语言",
     "14 languages, right to left included, plus light and dark themes.":
