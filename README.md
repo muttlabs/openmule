@@ -32,8 +32,8 @@ Rust, with a clean interface, sensible defaults and no ads, bundled toolbars or
 telemetry.
 
 > [!NOTE]
-> **openmule is pre-release software.** It already downloads from and uploads to real
-> eMule and aMule users, but it has not reached 1.0 yet. Expect rough edges, and please
+> **openmule is young software.** It downloads from and uploads to real eMule and aMule
+> users, but it has not reached 1.0 yet. Expect rough edges, and please
 > [report what you find](https://github.com/muttlabs/openmule/issues).
 
 ## Features
