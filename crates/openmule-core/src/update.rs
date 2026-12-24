@@ -42,11 +42,16 @@ fn parse_version(tag: &str) -> Option<(u32, u32, u32, u32)> {
 }
 
 /// The newest release in GitHub's answer, if it is newer than `current`. Test versions are
-/// only offered to those already running one.
-fn newer(body: &[u8], current: &str) -> Option<UpdateInfo> {
-    let list: Vec<Release> = serde_json::from_slice(body).ok()?;
+/// only offered to those already running one. A cut or empty answer is an error, not "nothing new".
+fn newer(body: &[u8], current: &str) -> Result<Option<UpdateInfo>, String> {
+    let list: Vec<Release> =
+        serde_json::from_slice(body).map_err(|e| format!("{e} ({} bytes)", body.len()))?;
+    if list.is_empty() {
+        return Err("no releases in the answer".into());
+    }
     let tester = current.contains('-');
-    list.into_iter()
+    Ok(list
+        .into_iter()
         .filter(|r| !r.draft && (tester || !r.prerelease))
         .filter_map(|r| Some((parse_version(&r.tag_name)?, r)))
         .max_by_key(|(v, _)| *v)
@@ -54,7 +59,7 @@ fn newer(body: &[u8], current: &str) -> Option<UpdateInfo> {
         .map(|(_, r)| UpdateInfo {
             version: r.tag_name.trim_start_matches('v').to_owned(),
             url: r.html_url,
-        })
+        }))
 }
 
 pub(crate) async fn run(e: Engine) {
@@ -68,15 +73,22 @@ pub(crate) async fn run(e: Engine) {
         }
         wait = Duration::from_secs(24 * 3600);
         if e.cfg().check_updates {
-            match e.fetch(&format!("{API}?per_page=10")).await {
-                Ok(body) => {
-                    let found = newer(&body, &version_string());
-                    if let Some(u) = &found {
-                        tracing::info!("openmule {} is available: {}", u.version, u.url);
+            let answer = e.fetch(&format!("{API}?per_page=10")).await;
+            match answer
+                .map_err(|e| e.to_string())
+                .and_then(|body| newer(&body, &version_string()))
+            {
+                Ok(found) => {
+                    match &found {
+                        Some(u) => tracing::info!("openmule {} is available: {}", u.version, u.url),
+                        None => tracing::info!("update check: nothing newer"),
                     }
                     e.state().update = found;
                 }
-                Err(err) => tracing::debug!("update check: {err}"),
+                Err(err) => {
+                    tracing::warn!("update check failed, trying again in an hour: {err}");
+                    wait = Duration::from_secs(3600);
+                }
             }
         }
     }
@@ -102,7 +114,9 @@ mod tests {
                         "prerelease": t.contains('-') })
                 })
                 .collect();
-            newer(&serde_json::to_vec(&list).unwrap(), current).map(|u| u.version)
+            newer(&serde_json::to_vec(&list).unwrap(), current)
+                .unwrap()
+                .map(|u| u.version)
         };
         let rcs = ["v0.1.1-rc.9", "v0.1.1-rc.10", "v0.1.1-rc.11!"];
         assert_eq!(found(&rcs, "0.1.1-rc.2").as_deref(), Some("0.1.1-rc.10"));
@@ -113,6 +127,8 @@ mod tests {
             Some("0.1.1")
         );
         assert_eq!(found(&["v0.1.1"], "0.1.1"), None);
-        assert_eq!(newer(b"not found", "0.1.1"), None);
+        // A cut or empty answer must be asked again, not taken for "nothing new".
+        assert!(newer(br#"[{"tag_name":"v0.2.0","html"#, "0.1.1").is_err());
+        assert!(newer(b"[]", "0.1.1").is_err());
     }
 }
