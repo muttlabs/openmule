@@ -102,20 +102,21 @@ pub async fn request_via(
             .position(|w| w == b"\r\n\r\n")
             .ok_or_else(|| io::Error::other("bad HTTP response"))?;
         let head = String::from_utf8_lossy(&buf[..end]).into_owned();
+        let header = |name: &str| {
+            head.lines().find_map(|l| {
+                l.split_once(':')
+                    .filter(|(k, _)| k.eq_ignore_ascii_case(name))
+                    .map(|(_, v)| v.trim())
+            })
+        };
         let status: u16 = head
             .split_whitespace()
             .nth(1)
             .and_then(|s| s.parse().ok())
             .unwrap_or(0);
         if (300..400).contains(&status) {
-            let loc = head
-                .lines()
-                .find_map(|l| {
-                    l.split_once(':')
-                        .filter(|(k, _)| k.eq_ignore_ascii_case("location"))
-                        .map(|(_, v)| v.trim())
-                })
-                .ok_or_else(|| io::Error::other("redirect without location"))?;
+            let loc =
+                header("location").ok_or_else(|| io::Error::other("redirect without location"))?;
             url = if loc.starts_with('/') {
                 format!("{}://{host}{loc}", if tls { "https" } else { "http" })
             } else {
@@ -144,7 +145,19 @@ pub async fn request_via(
             };
             return Err(io::Error::other(format!("HTTP {status} for {url}{detail}")));
         }
-        return Ok(buf.split_off(end + 4));
+        let body = buf.split_off(end + 4);
+        // Connections do get cut halfway. Not checked for plain addresses: some routers (UPnP)
+        // announce a wrong length.
+        if name.parse::<std::net::IpAddr>().is_err()
+            && let Some(len) = header("content-length").and_then(|v| v.parse::<usize>().ok())
+            && body.len() < len
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                format!("only {} of {len} bytes came from {url}", body.len()),
+            ));
+        }
+        return Ok(body);
     }
     Err(io::Error::other("too many redirects"))
 }
@@ -160,7 +173,7 @@ async fn send_and_read<S: AsyncRead + AsyncWrite + Unpin>(
     s.flush().await?;
     let mut buf = Vec::new();
     match s.take(MAX_BODY as u64).read_to_end(&mut buf).await {
-        // Many servers close TLS without close_notify; the body is complete anyway.
+        // Many servers close TLS without close_notify; the caller checks the length.
         Err(e) if e.kind() == io::ErrorKind::UnexpectedEof && !buf.is_empty() => Ok(buf),
         r => r.map(|_| buf),
     }
@@ -191,12 +204,31 @@ fn tls_connector() -> tokio_rustls::TlsConnector {
 
 #[cfg(test)]
 mod tests {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
     /// Needs the Internet: `cargo test -p openmule-core https -- --ignored`.
     #[tokio::test]
     #[ignore]
     async fn https_download() {
         let body = super::get("https://www.rust-lang.org/").await.unwrap();
         assert!(String::from_utf8_lossy(&body).contains("Rust"));
+    }
+
+    #[tokio::test]
+    async fn cut_answers_are_errors() {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://localhost:{}/", l.local_addr().unwrap().port());
+        tokio::spawn(async move {
+            for len in [5, 9] {
+                let (mut s, _) = l.accept().await.unwrap();
+                let _ = s.read(&mut [0; 1024]).await;
+                let answer = format!("HTTP/1.1 200 OK\r\nContent-Length: {len}\r\n\r\nhello");
+                s.write_all(answer.as_bytes()).await.unwrap();
+            }
+        });
+        assert_eq!(super::get(&url).await.unwrap(), b"hello");
+        let e = super::get(&url).await.unwrap_err();
+        assert!(e.to_string().starts_with("only 5 of 9 bytes"), "{e}");
     }
 
     #[tokio::test]
