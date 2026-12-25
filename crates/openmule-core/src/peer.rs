@@ -982,11 +982,16 @@ impl Session {
                     st.shared
                         .get(&h)
                         .filter(|f| f.aich == Some(root))
-                        .and_then(|f| Some((f.size, st.aich_sets.get(&root)?.clone())))
+                        .and_then(|f| Some((f.size, *st.aich_sets.get(&root)?)))
                 };
-                // Built off the lock: a big file's tree takes a moment to walk.
+                let path = self.e.cfg().data_dir.join(crate::persist::AICH_SETS);
+                // Built off the lock: a big file's tree takes a moment to read and walk.
                 let rec = match data {
-                    Some((size, leaves)) => tokio::task::spawn_blocking(move || {
+                    Some((size, at)) => tokio::task::spawn_blocking(move || {
+                        let leaves = std::fs::File::open(path)
+                            .and_then(|f| openmule_storage::known2_met::read(f, at, &root))
+                            .inspect_err(|e| tracing::warn!("reading AICH hash set: {e}"))
+                            .ok()?;
                         aich::recovery_data(size, &leaves, part.into())
                     })
                     .await

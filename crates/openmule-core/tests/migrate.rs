@@ -7,8 +7,9 @@ use std::time::Duration;
 use openmule_core::download::Download;
 use openmule_core::migrate::ImportOptions;
 use openmule_core::{Config, Engine};
-use openmule_proto::Md4Hash;
+use openmule_proto::{AichHash, Md4Hash};
 use openmule_storage::credits::Credit;
+use openmule_storage::known2_met;
 use openmule_storage::server_met::ServerEntry;
 
 fn config(root: &Path) -> Config {
@@ -74,6 +75,17 @@ async fn imports_an_amule_profile() {
     .unwrap();
     let file = Md4Hash::digest(b"half done");
     Download::create(&temp, file, "movie.mkv", 20_000_000).unwrap();
+    std::fs::write(
+        am.join("known.met"),
+        openmule_storage::known_met::serialize(&[]).unwrap(),
+    )
+    .unwrap();
+    let sets = [1, 2].map(|n| (AichHash([n; 20]), vec![AichHash([n + 10; 20]); n as usize]));
+    let mut known2 = known2_met::header();
+    for (aich, leaves) in &sets {
+        known2.extend(known2_met::entry(aich, leaves));
+    }
+    std::fs::write(am.join("known2_64.met"), &known2).unwrap();
 
     let cfg = config(&root);
     let e = Engine::start(cfg.clone()).await.unwrap();
@@ -109,6 +121,11 @@ async fn imports_an_amule_profile() {
         "moved out of aMule's temp"
     );
     assert!(e.cfg().shared_dirs.contains(&share));
+    let ours = std::fs::File::open(cfg.data_dir.join("known2_64.met")).unwrap();
+    for (aich, leaves) in &sets {
+        let at = e.state().aich_sets[aich];
+        assert_eq!(&known2_met::read(&ours, at, aich).unwrap(), leaves);
+    }
     e.shutdown().await;
     tokio::time::sleep(Duration::from_millis(100)).await;
     let _ = std::fs::remove_dir_all(&root);

@@ -2,11 +2,15 @@
 //! upload queue with every client's earned wait (`upload_queue.json`).
 
 use std::collections::HashMap;
+use std::fs::File;
+use std::io::{ErrorKind, Seek, SeekFrom, Write};
 use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use openmule_proto::aich::AichHash;
 use openmule_proto::{Md4Hash, msg};
+use openmule_storage::known2_met;
 use serde::{Deserialize, Serialize};
 
 use crate::download::{Download, Source, SourceState};
@@ -42,6 +46,57 @@ fn worth_saving(s: &Source) -> Option<IpAddr> {
         None if !msg::is_low_id(s.client_id) => Some(msg::id_to_ip(s.client_id).into()),
         None => None,
     }
+}
+
+/// The AICH hash sets of our shared files.
+pub const AICH_SETS: &str = "known2_64.met";
+
+/// Where each AICH hash set is. What a write cut short left at the end is removed, or the
+/// sets added after it could not be found again.
+pub fn load_aich(path: &Path) -> HashMap<AichHash, u64> {
+    let load = || {
+        let f = File::options().read(true).write(true).open(path)?;
+        let (sets, end) = known2_met::index(&f)?;
+        if f.metadata()?.len() > end {
+            f.set_len(end)?;
+        }
+        Ok(sets.into_iter().collect())
+    };
+    load().unwrap_or_else(|e: std::io::Error| {
+        match e.kind() {
+            ErrorKind::NotFound => return HashMap::new(),
+            // Not ours to append to; the hashes are made again.
+            ErrorKind::InvalidData => {
+                let _ = std::fs::rename(path, path.with_extension("met.bak"));
+            }
+            _ => {}
+        }
+        tracing::warn!("reading {}: {e}", path.display());
+        HashMap::new()
+    })
+}
+
+/// Appends an AICH hash set (eMule's append-only format) and returns its offset.
+pub fn append_aich(path: &Path, root: &AichHash, leaves: &[AichHash]) -> std::io::Result<u64> {
+    // Not in append mode, where Windows refuses `set_len`.
+    let mut f = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)?;
+    let len = f.seek(SeekFrom::End(0))?;
+    let mut data = if len == 0 {
+        known2_met::header()
+    } else {
+        Vec::new()
+    };
+    let at = len + data.len() as u64;
+    data.extend(known2_met::entry(root, leaves));
+    // A full disk must not leave half a set before the next one.
+    f.write_all(&data).inspect_err(|_| {
+        let _ = f.set_len(len);
+    })?;
+    Ok(at)
 }
 
 /// Reads one of our `.met` lists. One that can't be used is set aside as `<name>.bak`: the
@@ -242,6 +297,28 @@ mod tests {
             b"damaged"
         );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn aich_sets_survive_a_write_cut_short() {
+        let path = std::env::temp_dir().join(format!("om-aich-{}.met", util::random_u32()));
+        let set = |n: u8| (AichHash([n; 20]), vec![AichHash([n + 100; 20]); 3]);
+        let add = |n| append_aich(&path, &set(n).0, &set(n).1).unwrap();
+        assert!(load_aich(&path).is_empty(), "a new install");
+        add(1);
+        add(2);
+        let f = File::options().write(true).open(&path).unwrap();
+        f.set_len(f.metadata().unwrap().len() - 7).unwrap();
+        assert_eq!(load_aich(&path).len(), 1);
+        let at = add(3);
+        let sets = load_aich(&path);
+        assert_eq!((sets.len(), sets[&set(3).0]), (2, at));
+        for n in [1, 3] {
+            let (root, leaves) = set(n);
+            let f = File::open(&path).unwrap();
+            assert_eq!(known2_met::read(f, sets[&root], &root).unwrap(), leaves);
+        }
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

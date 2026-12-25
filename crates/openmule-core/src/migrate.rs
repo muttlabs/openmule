@@ -6,6 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use openmule_proto::Md4Hash;
+use openmule_storage::known2_met;
 use serde::Serialize;
 
 use crate::Engine;
@@ -188,10 +189,8 @@ impl Engine {
         else {
             return;
         };
-        let sets = std::fs::read(dir.join("known2_64.met"))
-            .ok()
-            .and_then(|d| openmule_storage::known2_met::parse(&d).ok())
-            .unwrap_or_default();
+        let sets = std::fs::File::open(dir.join(crate::persist::AICH_SETS))
+            .and_then(|f| Ok((known2_met::index(&f)?.0, f)));
         let mut st = self.state();
         for k in list {
             if !st
@@ -203,10 +202,13 @@ impl Engine {
                 rep.known_files += 1;
             }
         }
-        for (root, leaves) in sets {
-            if let std::collections::hash_map::Entry::Vacant(v) = st.aich_sets.entry(root) {
-                self.store_aich(&root, &leaves);
-                v.insert(std::sync::Arc::new(leaves));
+        if let Ok((sets, file)) = sets {
+            for (root, at) in sets {
+                if !st.aich_sets.contains_key(&root)
+                    && let Ok(leaves) = known2_met::read(&file, at, &root)
+                {
+                    self.store_aich(&mut st, root, &leaves);
+                }
             }
         }
         drop(st);

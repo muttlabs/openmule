@@ -1,8 +1,9 @@
 //! Readers and writers for the data files eMule and aMule keep in their
 //! `config/` directory and temp folders.
 //!
-//! All functions are pure (`&[u8]` in, `Vec<u8>` out) so they are trivially
-//! testable; the engine owns file I/O and atomic replacement.
+//! Functions are pure (`&[u8]` in, `Vec<u8>` out) so they are trivially
+//! testable; the engine owns file I/O and atomic replacement. Only [`known2_met`]
+//! reads from an open file, as it can be too large to load whole.
 
 pub mod collection;
 pub mod credits;

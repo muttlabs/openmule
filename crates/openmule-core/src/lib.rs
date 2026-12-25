@@ -468,10 +468,8 @@ pub struct State {
     pub shared: HashMap<Md4Hash, SharedFile>,
     pub hashing: usize,
     pub known: Vec<KnownFile>,
-    /// AICH block hashes of shared files by master hash (from known2_64.met).
-    /// shortcut: all kept in memory (~110 KiB per shared GiB); load on demand
-    /// from the file if libraries in the terabytes become common.
-    pub aich_sets: HashMap<AichHash, std::sync::Arc<Vec<AichHash>>>,
+    /// Where the AICH block hashes of each master hash are in known2_64.met.
+    pub aich_sets: HashMap<AichHash, u64>,
     pub downloads: HashMap<Md4Hash, Download>,
     pub searches: HashMap<u32, Search>,
     pub next_search: u32,
@@ -910,13 +908,7 @@ impl Engine {
                 recover_at: None,
             })
             .collect();
-        let aich_sets = std::fs::read(cfg.data_dir.join("known2_64.met"))
-            .ok()
-            .and_then(|d| openmule_storage::known2_met::parse(&d).ok())
-            .unwrap_or_default()
-            .into_iter()
-            .map(|(root, leaves)| (root, std::sync::Arc::new(leaves)))
-            .collect();
+        let aich_sets = persist::load_aich(&cfg.data_dir.join(persist::AICH_SETS));
         let known = persist::load_met(
             &cfg.data_dir,
             "known.met",
@@ -2752,8 +2744,7 @@ impl Engine {
                         library::remember(&mut st.known, &mut f);
                     }
                     if let (Some(root), Some(leaves)) = (f.aich, leaves) {
-                        self.store_aich(&root, &leaves);
-                        st.aich_sets.insert(root, std::sync::Arc::new(leaves));
+                        self.store_aich(&mut st, root, &leaves);
                         sets.insert(root);
                     }
                     // A completed download shared before it was hashed may have changed.
@@ -2775,22 +2766,15 @@ impl Engine {
         let _ = self.kad_tx.send(kad::Cmd::Publish);
     }
 
-    /// Appends an AICH hash set to known2_64.met (eMule's append-only format).
-    fn store_aich(&self, root: &AichHash, leaves: &[AichHash]) {
-        use std::io::Write;
-        let path = self.cfg().data_dir.join("known2_64.met");
-        let res = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-            .and_then(|mut f| {
-                if f.metadata()?.len() == 0 {
-                    f.write_all(&openmule_storage::known2_met::header())?;
-                }
-                f.write_all(&openmule_storage::known2_met::entry(root, leaves))
-            });
-        if let Err(e) = res {
-            tracing::warn!("saving AICH hash set: {e}");
+    /// Saves an AICH hash set and remembers where. The caller's lock on the state keeps
+    /// two from being written at once.
+    fn store_aich(&self, st: &mut State, root: AichHash, leaves: &[AichHash]) {
+        let path = self.cfg().data_dir.join(persist::AICH_SETS);
+        match persist::append_aich(&path, &root, leaves) {
+            Ok(at) => {
+                st.aich_sets.insert(root, at);
+            }
+            Err(e) => tracing::warn!("saving AICH hash set: {e}"),
         }
     }
 
