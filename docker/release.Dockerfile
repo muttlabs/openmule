@@ -6,7 +6,7 @@ RUN mkdir -p /out/config /out/data/temp /out/data/incoming
 
 # Alpine for its ffmpeg: the web UI's player converts what browsers can't play.
 FROM alpine:3
-RUN apk add --no-cache ca-certificates ffmpeg
+RUN apk add --no-cache ca-certificates ffmpeg tzdata
 ARG TARGETARCH
 ARG TARGETVARIANT
 COPY --chmod=755 out/${TARGETARCH}${TARGETVARIANT}/openmuled /usr/bin/openmuled

@@ -18,6 +18,8 @@ services:
       # and printed in the log on first start).
       # OPENMULE_API_TOKEN: "change-me"
       OPENMULE_SHARED_DIRS: "/data/shared"
+      # Your time zone, for the hours of the speed schedule.
+      # TZ: "Europe/Madrid"
     volumes:
       - ./config:/config
       - ./temp:/data/temp
