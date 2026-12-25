@@ -1,7 +1,6 @@
 # Docker
 
-The image is `muttlabs/openmule` on Docker Hub and `ghcr.io/muttlabs/openmule` on GitHub, for
-amd64, arm64 and armv7. Tags: `latest`, `X.Y` and `X.Y.Z` for releases, `X.Y.Z-rc.N` for test
+The image is `muttlabs/openmule` on Docker Hub, for amd64, arm64 and armv7. Tags: `latest`, `X.Y` and `X.Y.Z` for releases, `X.Y.Z-rc.N` for test
 versions.
 
 ## Start it

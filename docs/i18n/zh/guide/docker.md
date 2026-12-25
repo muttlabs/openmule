@@ -1,6 +1,6 @@
 # Docker
 
-镜像在 Docker Hub 上是 `muttlabs/openmule`，在 GitHub 上是 `ghcr.io/muttlabs/openmule`，支持 amd64、arm64 和 armv7。标签：正式版为 `latest`、`X.Y` 和 `X.Y.Z`，测试版为 `X.Y.Z-rc.N`。
+镜像在 Docker Hub 上是 `muttlabs/openmule`，支持 amd64、arm64 和 armv7。标签：正式版为 `latest`、`X.Y` 和 `X.Y.Z`，测试版为 `X.Y.Z-rc.N`。
 
 ## 启动
 
