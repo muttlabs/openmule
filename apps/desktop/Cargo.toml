@@ -20,11 +20,13 @@ tauri-build = { version = "2", features = [] }
 openmule-core.workspace = true
 openmule-api.workspace = true
 tauri = { version = "2", features = ["tray-icon", "image-png", "image-ico"] }
+tauri-plugin-autostart = "2"
 tauri-plugin-deep-link = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
 tauri-plugin-updater = "2"
 tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
+keepawake = "0.6"
 serde_json.workspace = true
 sys-locale = "0.3"
 tokio.workspace = true

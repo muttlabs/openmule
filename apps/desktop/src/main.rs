@@ -9,12 +9,23 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use std::time::{Duration, Instant};
+
 use openmule_core::{Config, Engine};
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_deep_link::DeepLinkExt;
+
+/// Passed when the system opens openmule at sign-in: it starts in the tray.
+const HIDDEN: &str = "--hidden";
+
+/// Left before a restart the user asked for. The restarted app gets the same arguments, and
+/// without this one that began at sign-in would come back with no window.
+fn show_mark() -> std::path::PathBuf {
+    openmule_core::config::default_data_dir().join("show-window")
+}
 
 /// The engine this window controls, when it runs in-process.
 struct Local(Option<Engine>);
@@ -26,9 +37,15 @@ fn main() {
                 .unwrap_or_else(|_| "info".into()),
         )
         .init();
+    let restarted = std::fs::remove_file(show_mark()).is_ok();
+    let hidden = !restarted && std::env::args().any(|a| a == HIDDEN);
+
     let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
     let (engine, url) = rt.block_on(start_engine());
     tauri::async_runtime::set(rt.handle().clone());
+    if let Some(e) = engine.clone() {
+        std::thread::spawn(move || keep_awake(&e));
+    }
 
     tauri::Builder::default()
         // A second launch (e.g. a clicked ed2k:// link on Windows/Linux) hands its
@@ -39,11 +56,12 @@ fn main() {
             }
             show(app);
         }))
+        .plugin(tauri_plugin_autostart::Builder::new().arg(HIDDEN).build())
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .invoke_handler(tauri::generate_handler![install_update])
+        .invoke_handler(tauri::generate_handler![install_update, restart])
         .manage(Local(engine))
         .setup(move |app| {
             #[cfg(any(windows, target_os = "linux"))]
@@ -66,11 +84,15 @@ fn main() {
                 .title("openmule")
                 .inner_size(1280.0, 820.0)
                 .min_inner_size(380.0, 500.0)
+                .visible(!hidden)
                 .initialization_script(&init)
                 // Web pages (e.g. the release notes) open in the browser, not in the app;
                 // so do files saved from another openmule.
                 .on_navigation(|u| {
-                    if u.scheme() == "https" || u.path().contains("/api/v1/media/") {
+                    if u.scheme() == "https"
+                        || u.path().contains("/api/v1/media/")
+                        || u.path().ends_with("/api/v1/backup")
+                    {
                         open_in_browser(u.as_str());
                         return false;
                     }
@@ -95,6 +117,11 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("error while building openmule")
         .run(|app, event| {
+            // A click on the Dock icon brings the closed window back.
+            #[cfg(target_os = "macos")]
+            if let RunEvent::Reopen { .. } = event {
+                show(app);
+            }
             // Save part files and unmap router ports however the app ends.
             if let RunEvent::Exit = event
                 && let Some(e) = app.state::<Local>().0.clone()
@@ -137,8 +164,53 @@ async fn install_update(app: AppHandle) -> Result<bool, String> {
     if let Some(e) = engine {
         e.shutdown().await;
     }
+    let _ = std::fs::write(show_mark(), "");
     update.install(bytes).map_err(|e| e.to_string())?;
     app.restart()
+}
+
+/// Restarts the app, to put a restored backup in place.
+#[tauri::command]
+async fn restart(app: AppHandle) {
+    if let Some(e) = app.state::<Local>().0.clone() {
+        e.shutdown().await;
+    }
+    let _ = std::fs::write(show_mark(), "");
+    app.restart()
+}
+
+/// While the setting is on, keeps the computer from sleeping as long as files move, and two
+/// minutes more; the screen may turn off. It has its own thread because Windows ties the
+/// request to the thread that made it.
+fn keep_awake(e: &Engine) {
+    let mut awake = None;
+    let mut last = None;
+    loop {
+        std::thread::sleep(Duration::from_secs(5));
+        let moving = {
+            let t = &e.state().totals;
+            t.down_rate + t.up_rate > 0
+        };
+        if moving {
+            last = Some(Instant::now());
+        }
+        let wanted = e.cfg().keep_awake
+            && last.is_some_and(|t: Instant| t.elapsed() < Duration::from_secs(120));
+        if !wanted {
+            awake = None;
+        } else if awake.is_none() {
+            // An error (no desktop service, say) is not tried again until the next transfer.
+            awake = Some(
+                keepawake::Builder::default()
+                    .idle(true)
+                    .reason("Transferring files")
+                    .app_name("openmule")
+                    .app_reverse_domain("org.openmule.desktop")
+                    .create()
+                    .inspect_err(|err| tracing::warn!("cannot keep the computer awake: {err}")),
+            );
+        }
+    }
 }
 
 fn open_in_browser(url: &str) {
@@ -155,7 +227,7 @@ fn open_in_browser(url: &str) {
 
 /// Starts the engine and its API on loopback. Returns the API base URL for the UI.
 async fn start_engine() -> (Option<Engine>, String) {
-    let mut cfg = match Config::load(None) {
+    let mut cfg = match openmule_core::backup::load_config(None, Vec::new()) {
         Ok(c) => c,
         Err(e) => {
             tracing::error!("config error: {e}; using defaults");
