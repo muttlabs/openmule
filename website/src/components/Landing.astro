@@ -1,12 +1,12 @@
 ---
-import { Image } from 'astro:assets';
 import '@fontsource-variable/instrument-sans';
 import '@fontsource-variable/jetbrains-mono';
 import '@fontsource-variable/bricolage-grotesque';
 import wordmark from '../../../design/brand/svg/wordmark-dark.svg';
 import icon from '../../../design/brand/svg/icon-dark.svg';
 import social from '../../../design/brand/community/social.png';
-import screenshot from '../../../docs/images/transfers-dark.png';
+import demo from '../assets/demo.mp4';
+import poster from '../assets/demo.jpg';
 import { translator } from '../landing.mjs';
 import { LANGUAGES } from '../languages.mjs';
 
@@ -119,7 +119,7 @@ const parts = Array.from({ length: 48 }, (_, i) => (i === 17 ? 'repair' : i % 7 
         <div class="wrap shot">
           <div class="window">
             <div class="chrome" aria-hidden="true"><i></i><i></i><i></i></div>
-            <Image src={screenshot} widths={[800, 1200, 1600, 2400]} sizes="(min-width: 1264px) 1136px, 100vw" alt={t('openmule\'s transfers view: downloads with progress, speed and sources, and the details of the selected download')} loading="eager" />
+            <video id="demo" src={demo} poster={poster.src} width="1920" height="1200" controls muted playsinline preload="none" aria-label={t('openmule\'s transfers view: downloads with progress, speed and sources, and the details of the selected download')}></video>
           </div>
           <div class="float float-left">
             <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#5ae0cf" stroke-width="2"><path d="M12 3 4 6v6c0 4.5 3.4 8.3 8 9 4.6-.7 8-4.5 8-9V6l-8-3Z" /><path d="m8.5 12 2.5 2.5 4.5-5" /></svg>
@@ -279,6 +279,9 @@ const parts = Array.from({ length: 48 }, (_, i) => (i === 17 ? 'repair' : i % 7 
         main.textContent = main.dataset.label!.replace('{os}', names[os]);
         document.querySelector(`[data-os="${os}"]`)?.classList.add('current');
       }
+      // The floating notes would cover the video.
+      const demo = document.getElementById('demo')!;
+      demo.addEventListener('play', () => demo.classList.add('played'), { once: true });
       fetch('https://api.github.com/repos/muttlabs/openmule/releases/latest')
         .then((r) => (r.ok ? r.json() : null))
         .then((release) => {
@@ -362,13 +365,14 @@ const parts = Array.from({ length: 48 }, (_, i) => (i === 17 ? 'repair' : i % 7 
     border-radius: 16px; border: 1px solid #2e3a55; background: #121722; overflow: hidden;
     box-shadow: 0 50px 100px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(90, 224, 207, 0.08);
   }
-  .window img { width: 100%; height: auto; display: block; }
+  .window video { width: 100%; height: auto; display: block; }
   .chrome { display: flex; gap: 8px; align-items: center; padding: 12px 16px; border-bottom: 1px solid #222b3d; font-family: 'JetBrains Mono Variable', monospace; font-size: 12px; color: #7e8aa0; }
   .chrome i, .chrome span i { display: inline-block; width: 11px; height: 11px; border-radius: 50%; background: #3a465c; margin-right: 8px; }
   .float {
     position: absolute; display: flex; gap: 12px; align-items: center; background: #161c29; border: 1px solid #2e3a55;
     border-radius: 12px; padding: 14px 18px; box-shadow: 0 20px 40px rgba(0, 0, 0, 0.5); animation: om-float 4s ease-in-out infinite alternate;
   }
+  .shot:has(.played) .float { display: none; }
   .float div { display: flex; flex-direction: column; }
   .float strong { font-size: 14px; }
   .float span:not(.badge) { font-size: 12px; color: #9aa6ba; }

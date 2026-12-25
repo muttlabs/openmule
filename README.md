@@ -37,6 +37,10 @@ telemetry.
 > users, but it has not reached 1.0 yet. Expect rough edges, and please
 > [report what you find](https://github.com/muttlabs/openmule/issues).
 
+<p align="center">
+  <img alt="A tour of openmule: searching for Debian, downloading it, the connection check, the statistics and the light theme" src="docs/images/demo.gif" width="900">
+</p>
+
 ## Features
 
 - **Both networks at once.** eD2K servers and the serverless Kad network, searched and
