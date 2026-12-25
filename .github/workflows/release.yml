@@ -144,6 +144,9 @@ jobs:
           has=$(gh release view "$TAG" --json assets --jq 'any(.assets[]; .name == "latest.json")')
           [[ "$has" == true ]] || exit 0 # built without the update key
           gh release download "$TAG" -p latest.json
+          # The installers add themselves in parallel, and one can overwrite another. Run the missing
+          # installer's job again when this fails.
+          jq -e '.platforms | length == 17' latest.json || { jq '.platforms | keys' latest.json; exit 1; }
           sed -i "s#/releases/latest/download/#/releases/download/$TAG/#g" latest.json
           gh release upload "$TAG" latest.json --clobber
 
