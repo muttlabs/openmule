@@ -29,9 +29,12 @@ curl -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
 | `PUT /downloads/{hash}/priority` | `{"priority": "low"}`, `normal`, `high` ou `auto` |
 | `PUT /downloads/{hash}/category` | `{"category": "…"}` |
 | `GET /library`, `GET /uploads` | arquivos compartilhados; envios e fila |
+| `GET /stats` | totais, gráficos de velocidade, programas e países |
+| `GET /diagnosis`, `POST /diagnosis` | se os outros conseguem chegar a você e o que fazer; testar de novo |
 | `GET /servers`, `POST /servers/connect` | servidores |
 | `POST /profiles/{name}/use` | trocar o perfil de velocidade |
 | `GET /config`, `PUT /config` | configurações; mudá-las exige todas as permissões |
+| `GET /backup`, `POST /restore` | salvar e restaurar um backup (um ZIP); exige todos os direitos |
 | `GET /events` | eventos ao vivo (server-sent events) |
 
 Os erros vêm com um código 4xx e uma mensagem. Um arquivo que você já concluiu ou cancelou recebe um 409;

@@ -53,7 +53,7 @@ começar, e um raro, dias.
 | **Buscar** | buscas, uma por aba |
 | **Biblioteca** | os arquivos que você compartilha |
 | **Rede** | servidores, Kad, portas e registro |
-| **Estatísticas** | velocidade, totais e proporção de compartilhamento |
+| **Estatísticas** | totais desta sessão e de sempre, gráficos de velocidade, com quem você troca |
 | **Configurações** | todo o resto |
 
 O botão no alto à direita alterna entre claro e escuro. O idioma fica em

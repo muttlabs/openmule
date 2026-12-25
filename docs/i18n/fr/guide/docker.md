@@ -32,6 +32,7 @@ Ouvrez `http://<host>:4680` et saisissez le jeton.
 - `--user` décide à qui appartiennent les fichiers. Utilisez l’utilisateur et le groupe
   propriétaires des dossiers sur la machine, sinon openmule ne pourra pas y écrire.
 - Tout réglage peut être donné comme variable : voyez [Configuration](configuration.md).
+- L’horaire de vitesse suit l’horloge du conteneur. Indiquez votre fuseau avec `-e TZ=Europe/Paris`.
 
 ## High ID
 

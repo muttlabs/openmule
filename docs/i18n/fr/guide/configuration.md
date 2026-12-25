@@ -16,6 +16,7 @@ d’`openmule.toml`, pour les serveurs et les conteneurs.
 | `nick` | `openmule user` | votre nom sur le réseau |
 | `auto_connect` | `true` | se connecter au démarrage |
 | `check_updates` | `true` | chercher une nouvelle version une fois par jour |
+| `keep_awake` | `false` | garder l’ordinateur éveillé pendant les transferts (application de bureau) |
 | `countries` | `true` | montrer le pays de chaque utilisateur ; télécharge la liste gratuite de [DB-IP](https://db-ip.com) (CC BY 4.0) une fois par mois |
 
 ## Dossiers et partage
@@ -85,6 +86,12 @@ max_upload_kbps = 0
 max_download_kbps = 0
 upload_slots = 8
 max_connections = 400
+
+[[schedule]]
+profile = "Night"
+from = "23:00"
+to = "08:00"
+days = [1, 2, 3, 4, 5]  # 1 = lundi … 7 = dimanche ; sans cette ligne, tous les jours
 
 [[leecher_rules]]
 field = "software"    # ou "nick"

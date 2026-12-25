@@ -54,7 +54,7 @@ empezar, y uno raro, días.
 | **Buscar** | búsquedas, una por pestaña |
 | **Biblioteca** | los archivos que compartes |
 | **Red** | servidores, Kad, puertos y registro |
-| **Estadísticas** | velocidad, totales y proporción de subida |
+| **Estadísticas** | totales de esta sesión y de siempre, gráficas de velocidad y con quién intercambias |
 | **Ajustes** | todo lo demás |
 
 El botón de arriba a la derecha cambia entre claro y oscuro. El idioma está en

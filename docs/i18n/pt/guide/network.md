@@ -60,3 +60,7 @@ significa nenhum. Se a navegação ficar lenta com o openmule rodando, limite o 
 que a sua conexão dá.
 
 Salve os limites como perfil, por exemplo *Noite*, e troque de perfil pela barra de cima.
+
+Mais abaixo, **Horário** troca de perfil sozinho: *Noite* das 23:00 às 08:00, ou *Trabalho* nos dias
+úteis. No resto do tempo valem seus limites de sempre, e um perfil escolhido na barra de cima fica até a
+próxima mudança do horário.

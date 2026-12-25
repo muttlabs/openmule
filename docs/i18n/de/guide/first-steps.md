@@ -53,7 +53,7 @@ brauchen, bis sie startet, eine seltene Tage.
 | **Suchen** | Suchen, eine pro Tab |
 | **Bibliothek** | die Dateien, die du freigibst |
 | **Netzwerk** | Server, Kad, Ports und Protokoll |
-| **Statistik** | Tempo, Summen und Verhältnis beim Teilen |
+| **Statistik** | Summen dieser Sitzung und insgesamt, Tempokurven, mit wem du tauschst |
 | **Einstellungen** | alles andere |
 
 Der Knopf oben rechts wechselt zwischen hell und dunkel. Die Sprache findest du unter

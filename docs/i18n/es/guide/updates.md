@@ -28,9 +28,15 @@ las has movido.
 
 ## Copias de seguridad
 
-Cierra openmule y copia la carpeta entera. Lo que no se puede volver a crear es `userhash.dat` y
-`cryptkey.dat` (tu identidad) y `clients.met` (los créditos que otros se han ganado contigo). No los
-des a nadie: quien tenga tu identidad puede usar tus créditos.
+**Ajustes → General → Guardar una copia** te da un archivo ZIP con tu identidad, créditos, servidores,
+lista de archivos compartidos, estadísticas y ajustes. **Restaurar una copia**, en este ordenador o en
+uno nuevo, la pone en su sitio la próxima vez que arranque openmule; lo que sustituye se guarda en una
+carpeta `replaced-…` junto a tus datos.
+
+No incluye las descargas: para conservarlas también, cierra openmule y copia la carpeta de datos entera.
+
+No des tus copias a nadie: quien tenga tu identidad puede usar tus créditos, y los ajustes contienen tus
+tokens de acceso. No uses la misma identidad en dos ordenadores a la vez.
 
 ## Desinstalar
 

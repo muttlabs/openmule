@@ -47,8 +47,8 @@ telemetry.
 - **Downloads that repair themselves.** Corrupt data is caught by part hashes, pinned to
   the exact block with AICH and fetched again; peers that keep sending bad data are
   banned.
-- **Gets a High ID for you.** Opens its ports on the router with UPnP, PCP or NAT-PMP, and
-  explains in plain words what to do when that is not possible. Stuck with a Low ID, it
+- **Gets a High ID for you.** Opens its ports on the router with UPnP, PCP or NAT-PMP, checks
+  from outside that others can reach you, and explains in plain words what to do when they can't. Stuck with a Low ID, it
   still reaches other Low IDs over QUIC or uTP, through a server that coordinates a hole
   punch or through the other side's Kad buddy.
 - **Move over in one step.** Imports credits, servers, already hashed files, shared folders
@@ -61,8 +61,9 @@ telemetry.
 - **Remote control and automation.** A REST API with scoped access tokens, and an
   [MCP](https://modelcontextprotocol.io) server so AI assistants can search and download
   for you. [Sonarr and Radarr](docs/guide/sonarr-radarr.md) can use it too.
-- **Everyday comforts.** Categories, priorities, in-order download for previews,
-  bandwidth profiles, light and dark themes, 14 languages.
+- **Everyday comforts.** Categories, priorities, in-order download for previews, bandwidth
+  profiles on a schedule, all-time statistics, backup and restore, light and dark themes,
+  14 languages.
 
 ## Install
 
@@ -139,6 +140,12 @@ Bug reports, translations, ideas and code are all welcome. Read
 [CONTRIBUTING.md](CONTRIBUTING.md) to get started, and the
 [code of conduct](CODE_OF_CONDUCT.md). Security problems go through
 [SECURITY.md](SECURITY.md), not public issues.
+
+### How it is written
+
+openmule is built by a software engineer who uses AI (Claude) to write the code faster. The
+maintainer decides what goes in, reviews the code and checks how it behaves, and every change
+has to pass the automated tests.
 
 ## Credits
 

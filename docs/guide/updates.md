@@ -28,9 +28,14 @@ them.
 
 ## Backups
 
-Quit openmule and copy the whole folder. The files that can't be made again are `userhash.dat`
-and `cryptkey.dat` (your identity), and `clients.met` (the credits others earned with you). Keep them
-private: whoever has your identity can use your credits.
+**Settings → General → Save a backup** gives you a ZIP file with your identity, credits, servers, list
+of shared files, statistics and settings. **Restore a backup**, on this computer or a new one, puts it in
+place the next time openmule starts; what it replaces is kept in a `replaced-…` folder with your data.
+
+It doesn't hold the downloads: to keep those too, quit openmule and copy the whole data folder.
+
+Keep backups private: whoever has your identity can use your credits, and the settings hold your access
+tokens. Don't run the same identity on two computers at once.
 
 ## Uninstalling
 

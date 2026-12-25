@@ -53,4 +53,7 @@ die Downloads gehen weiter. Zum Beenden wähle **Quit** im Menü des Symbols.
 
 Nach dem ersten Start öffnen sich `ed2k://`-Links, die du im Browser anklickst, in openmule.
 
+Unter **Einstellungen → Allgemein** kannst du openmule beim Anmelden von selbst im Infobereich öffnen
+lassen und den Computer wach halten, solange Dateien übertragen werden.
+
 Weiter geht es mit [Erste Schritte](first-steps.md).

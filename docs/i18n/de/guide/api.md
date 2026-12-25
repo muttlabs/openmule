@@ -30,9 +30,12 @@ curl -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
 | `PUT /downloads/{hash}/priority` | `{"priority": "low"}`, `normal`, `high` oder `auto` |
 | `PUT /downloads/{hash}/category` | `{"category": "…"}` |
 | `GET /library`, `GET /uploads` | freigegebene Dateien; Uploads und Warteschlange |
+| `GET /stats` | Summen, Tempokurven, Programme und Länder |
+| `GET /diagnosis`, `POST /diagnosis` | ob andere dich erreichen und was zu tun ist; erneut prüfen |
 | `GET /servers`, `POST /servers/connect` | Server |
 | `POST /profiles/{name}/use` | Tempoprofil wechseln |
 | `GET /config`, `PUT /config` | Einstellungen; ändern braucht alle Rechte |
+| `GET /backup`, `POST /restore` | Sicherung (ZIP) speichern und wiederherstellen; braucht volle Rechte |
 | `GET /events` | Ereignisse live (Server-Sent Events) |
 
 Fehler kommen mit einem 4xx-Code und einer Meldung. Eine Datei, die du schon fertiggestellt oder

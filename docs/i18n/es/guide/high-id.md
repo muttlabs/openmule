@@ -19,6 +19,9 @@ La barra de abajo y la página **Red** muestran cuál tienes.
 
 Con Docker, mira las notas de [su página](docker.md).
 
+La página **Red** comprueba tu conexión y te dice qué hacer; **Probar otra vez** repite las pruebas. No
+hace falta ningún servicio externo: el servidor y otros usuarios de Kad intentan llegar a tus puertos.
+
 ## Cuando no se puede
 
 Algunos proveedores ponen a muchos clientes detrás de una sola dirección (CGNAT), y entonces no

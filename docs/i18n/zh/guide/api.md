@@ -27,9 +27,12 @@ curl -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
 | `PUT /downloads/{hash}/priority` | `{"priority": "low"}`、`normal`、`high` 或 `auto` |
 | `PUT /downloads/{hash}/category` | `{"category": "…"}` |
 | `GET /library`、`GET /uploads` | 共享的文件；上传和队列 |
+| `GET /stats` | 总量、速度图表、程序和国家 |
+| `GET /diagnosis`、`POST /diagnosis` | 别人能否连接到你以及该怎么做；重新测试 |
 | `GET /servers`、`POST /servers/connect` | 服务器 |
 | `POST /profiles/{name}/use` | 切换速度配置 |
 | `GET /config`、`PUT /config` | 设置；更改需要全部权限 |
+| `GET /backup`、`POST /restore` | 保存和恢复备份（ZIP）；需要完全权限 |
 | `GET /events` | 实时事件（server-sent events） |
 
 出错时返回 4xx 代码和一条消息。以前完成或取消过的文件会返回 409；发送 `"force": true` 即可继续。完整列表在[源代码](../../../../crates/openmule-api/src/lib.rs)中。

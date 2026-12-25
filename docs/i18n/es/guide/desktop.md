@@ -52,4 +52,7 @@ que las descargas continúan. Para pararlo, elige **Salir** en el menú de la ba
 
 Tras el primer arranque, los enlaces `ed2k://` que pulses en el navegador se abren en openmule.
 
+En **Ajustes → General** puedes hacer que openmule se abra solo al iniciar sesión, en la bandeja, y que
+el ordenador no se duerma mientras se transfieren archivos.
+
 Siguiente: [Primeros pasos](first-steps.md).

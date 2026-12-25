@@ -53,7 +53,7 @@ and a rare one can take days.
 | **Search** | searches, one per tab |
 | **Library** | the files you share |
 | **Network** | servers, Kad, ports and the log |
-| **Statistics** | speed, totals and share ratio |
+| **Statistics** | totals of this session and of all time, speed graphs, who you exchange with |
 | **Settings** | everything else |
 
 The button at the top right switches between light and dark. The language is under

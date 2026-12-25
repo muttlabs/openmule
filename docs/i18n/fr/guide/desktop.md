@@ -56,4 +56,7 @@ icône.
 Après le premier lancement, les liens `ed2k://` sur lesquels vous cliquez dans le navigateur
 s’ouvrent dans openmule.
 
+Dans **Réglages → Général**, openmule peut s’ouvrir tout seul à l’ouverture de session, dans la zone de
+notification, et garder l’ordinateur éveillé pendant les transferts.
+
 Ensuite : [Premiers pas](first-steps.md).

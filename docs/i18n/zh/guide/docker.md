@@ -28,6 +28,7 @@ docker logs openmule   # 显示第一次启动时生成的访问令牌
 - 要共享更多文件夹，请挂载它们，并写入 `OPENMULE_SHARED_DIRS`，用逗号分隔。
 - `--user` 决定文件归谁所有。请使用主机上这些文件夹的所有者和用户组，否则 openmule 无法写入。
 - 任何设置都可以用变量给出：请看[配置](configuration.md)。
+- 速度计划按容器的时钟运行。用 `-e TZ=Asia/Shanghai` 设置你的时区。
 
 ## 高 ID
 

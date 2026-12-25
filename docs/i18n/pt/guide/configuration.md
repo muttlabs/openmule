@@ -16,6 +16,7 @@ Quase tudo pode ser mudado em **Configurações**, que tem um campo de busca. Es
 | `nick` | `openmule user` | seu nome na rede |
 | `auto_connect` | `true` | conectar ao iniciar |
 | `check_updates` | `true` | procurar uma versão nova uma vez por dia |
+| `keep_awake` | `false` | manter o computador acordado durante as transferências (app de desktop) |
 | `countries` | `true` | mostrar o país de cada usuário; baixa a lista gratuita da [DB-IP](https://db-ip.com) (CC BY 4.0) uma vez por mês |
 
 ## Pastas e compartilhamento
@@ -85,6 +86,12 @@ max_upload_kbps = 0
 max_download_kbps = 0
 upload_slots = 8
 max_connections = 400
+
+[[schedule]]
+profile = "Night"
+from = "23:00"
+to = "08:00"
+days = [1, 2, 3, 4, 5]  # 1 = segunda … 7 = domingo; sem esta linha, todos os dias
 
 [[leecher_rules]]
 field = "software"    # ou "nick"

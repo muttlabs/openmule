@@ -28,9 +28,15 @@ as moveu.
 
 ## Cópias de segurança
 
-Feche o openmule e copie a pasta inteira. O que não pode ser refeito é `userhash.dat` e `cryptkey.dat`
-(sua identidade) e `clients.met` (os créditos que outros ganharam com você). Não os passe a ninguém:
-quem tem sua identidade pode usar seus créditos.
+**Configurações → Geral → Salvar um backup** gera um arquivo ZIP com sua identidade, créditos, servidores,
+lista de arquivos compartilhados, estatísticas e configurações. **Restaurar um backup**, neste computador
+ou em um novo, coloca tudo no lugar na próxima vez que o openmule iniciar; o que for substituído fica em
+uma pasta `replaced-…` junto dos seus dados.
+
+Ele não inclui os downloads: para guardá-los também, feche o openmule e copie a pasta de dados inteira.
+
+Não passe seus backups a ninguém: quem tem sua identidade pode usar seus créditos, e as configurações
+contêm seus tokens de acesso. Não use a mesma identidade em dois computadores ao mesmo tempo.
 
 ## Desinstalar
 

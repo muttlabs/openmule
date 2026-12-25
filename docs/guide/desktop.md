@@ -52,4 +52,7 @@ on. Choose **Quit** in the tray menu to stop it.
 
 After the first start, `ed2k://` links you click in the browser open in openmule.
 
+Under **Settings → General** you can have openmule open by itself when you sign in, in the tray, and
+keep the computer awake while files are moving.
+
 Next: [First steps](first-steps.md).

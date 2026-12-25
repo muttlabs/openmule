@@ -61,3 +61,7 @@ was deine Leitung schafft.
 
 Speichere die Limits als Profil, zum Beispiel *Nacht*, und wechsle oben in der Leiste zwischen den
 Profilen.
+
+Weiter unten wechselt der **Zeitplan** das Profil von selbst: *Nacht* von 23:00 bis 08:00 oder *Arbeit*
+an Werktagen. Sonst gelten deine üblichen Limits, und ein Profil, das du oben in der Leiste wählst,
+bleibt, bis der Zeitplan wieder wechselt.

@@ -60,3 +60,7 @@ nessuno. Se la navigazione rallenta mentre openmule è attivo, limita l’invio 
 che dà la tua connessione.
 
 Salva i limiti come profilo, per esempio *Notte*, e passa da un profilo all’altro dalla barra in alto.
+
+Più in basso, **Orario** cambia profilo da solo: *Notte* dalle 23:00 alle 08:00, o *Lavoro* nei giorni
+feriali. Il resto del tempo valgono i tuoi limiti di sempre, e un profilo scelto dalla barra in alto
+resta fino al prossimo cambio dell’orario.

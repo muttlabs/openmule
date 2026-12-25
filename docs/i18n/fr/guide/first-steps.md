@@ -53,7 +53,7 @@ des minutes à démarrer, et un fichier rare des jours.
 | **Rechercher** | recherches, une par onglet |
 | **Bibliothèque** | les fichiers que vous partagez |
 | **Réseau** | serveurs, Kad, ports et journal |
-| **Statistiques** | vitesse, totaux et ratio de partage |
+| **Statistiques** | totaux de cette session et depuis toujours, courbes de vitesse, avec qui vous échangez |
 | **Réglages** | tout le reste |
 
 Le bouton en haut à droite passe du clair au sombre. La langue se trouve dans

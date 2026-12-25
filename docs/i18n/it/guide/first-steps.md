@@ -53,7 +53,7 @@ e uno raro giorni.
 | **Cerca** | ricerche, una per scheda |
 | **Libreria** | i file che condividi |
 | **Rete** | server, Kad, porte e registro |
-| **Statistiche** | velocità, totali e rapporto di condivisione |
+| **Statistiche** | totali di questa sessione e di sempre, grafici di velocità, con chi scambi |
 | **Impostazioni** | tutto il resto |
 
 Il pulsante in alto a destra passa da chiaro a scuro. La lingua è in

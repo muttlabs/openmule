@@ -32,6 +32,7 @@ Open `http://<host>:4680` and enter the token.
 - `--user` decides who owns the files. Use the user and group that own the folders on the host,
   or openmule can't write in them.
 - Any setting can be given as a variable: see [Configuration](configuration.md).
+- The speed schedule goes by the container's clock. Set your time zone with `-e TZ=Europe/Madrid`.
 
 ## High ID
 

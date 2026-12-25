@@ -28,9 +28,16 @@ aussi si vous ne les avez pas déplacés.
 
 ## Sauvegardes
 
-Quittez openmule et copiez tout le dossier. Ce qui ne peut pas être recréé : `userhash.dat` et
-`cryptkey.dat` (votre identité), et `clients.met` (les crédits que d’autres ont gagnés chez vous).
-Gardez-les pour vous : qui a votre identité peut utiliser vos crédits.
+**Réglages → Général → Enregistrer une sauvegarde** vous donne un fichier ZIP avec votre identité, vos
+crédits, vos serveurs, la liste des fichiers partagés, vos statistiques et vos réglages. **Restaurer une
+sauvegarde**, sur cet ordinateur ou un nouveau, la met en place au prochain démarrage d’openmule ; ce
+qu’elle remplace est gardé dans un dossier `replaced-…` avec vos données.
+
+Elle ne contient pas les téléchargements : pour les garder aussi, quittez openmule et copiez tout le
+dossier de données.
+
+Gardez vos sauvegardes pour vous : qui a votre identité peut utiliser vos crédits, et les réglages
+contiennent vos jetons d’accès. N’utilisez pas la même identité sur deux ordinateurs à la fois.
 
 ## Désinstaller
 

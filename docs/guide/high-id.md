@@ -19,6 +19,9 @@ The bar at the bottom and the **Network** page show which one you have.
 
 With Docker, see the notes on [its page](docker.md).
 
+The **Network** page checks your connection and says what to do; **Test again** repeats the tests.
+No outside service is needed: the server and other Kad users try to reach your ports.
+
 ## When it is not possible
 
 Some providers put many customers behind one address (CGNAT), and then no router setting helps.

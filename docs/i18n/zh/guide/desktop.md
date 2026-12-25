@@ -42,4 +42,6 @@ xattr -dr com.apple.quarantine /Applications/openmule.app
 
 第一次启动之后，在浏览器中点击的 `ed2k://` 链接会在 openmule 中打开。
 
+在 **设置 → 常规** 中，可以让 openmule 在登录时自动在托盘中打开，并在传输文件时让电脑保持唤醒。
+
 接下来：[第一步](first-steps.md)。

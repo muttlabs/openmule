@@ -32,6 +32,8 @@ docker logs openmule   # zeigt das beim ersten Start erzeugte Zugriffstoken
 - `--user` legt fest, wem die Dateien gehören. Nimm den Benutzer und die Gruppe, denen die Ordner auf
   dem Gerät gehören, sonst kann openmule dort nicht schreiben.
 - Jede Einstellung lässt sich als Variable angeben: siehe [Konfiguration](configuration.md).
+- Der Zeitplan fürs Tempo richtet sich nach der Uhr des Containers. Deine Zeitzone setzt du mit
+  `-e TZ=Europe/Berlin`.
 
 ## High ID
 

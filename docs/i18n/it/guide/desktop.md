@@ -53,4 +53,7 @@ download continuano. Per fermarlo, scegli **Quit** nel menu della sua icona.
 
 Dopo il primo avvio, i link `ed2k://` su cui fai clic nel browser si aprono in openmule.
 
+In **Impostazioni → Generale** puoi far aprire openmule da solo quando accedi, nell’area di notifica, e
+tenere sveglio il computer durante i trasferimenti.
+
 Prosegui con [Primi passi](first-steps.md).

@@ -31,6 +31,8 @@ Abre `http://<host>:4680` y escribe el token.
 - `--user` decide de quién son los archivos. Usa el usuario y el grupo dueños de las carpetas en
   el equipo, o openmule no podrá escribir en ellas.
 - Cualquier ajuste se puede dar como variable: mira [Configuración](configuration.md).
+- El horario de velocidad va con el reloj del contenedor. Pon tu zona horaria con
+  `-e TZ=Europe/Madrid`.
 
 ## ID alta
 

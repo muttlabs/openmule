@@ -28,9 +28,16 @@ sie nicht verschoben hast.
 
 ## Sicherungen
 
-Beende openmule und kopiere den ganzen Ordner. Nicht neu erzeugen lassen sich `userhash.dat` und
-`cryptkey.dat` (deine Identität) sowie `clients.met` (die Credits, die andere bei dir haben). Halte
-sie geheim: Wer deine Identität hat, kann deine Credits nutzen.
+**Einstellungen → Allgemein → Sicherung speichern** gibt dir eine ZIP-Datei mit Identität, Credits,
+Servern, der Liste der freigegebenen Dateien, Statistiken und Einstellungen. **Sicherung
+wiederherstellen**, auf diesem oder einem neuen Computer, setzt sie beim nächsten Start von openmule ein;
+was sie ersetzt, bleibt in einem Ordner `replaced-…` bei deinen Daten.
+
+Die Downloads sind nicht dabei: Um auch sie zu behalten, beende openmule und kopiere den ganzen
+Datenordner.
+
+Halte Sicherungen geheim: Wer deine Identität hat, kann deine Credits nutzen, und die Einstellungen
+enthalten deine Zugriffstokens. Verwende dieselbe Identität nicht auf zwei Computern gleichzeitig.
 
 ## Deinstallieren
 

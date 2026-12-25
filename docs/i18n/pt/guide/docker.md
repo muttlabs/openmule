@@ -32,6 +32,8 @@ Abra `http://<host>:4680` e digite o token.
 - `--user` decide de quem são os arquivos. Use o usuário e o grupo donos das pastas na máquina, ou o
   openmule não conseguirá gravar nelas.
 - Qualquer configuração pode ser dada como variável: veja [Configuração](configuration.md).
+- O horário de velocidade segue o relógio do contêiner. Defina seu fuso com
+  `-e TZ=America/Sao_Paulo`.
 
 ## High ID
 

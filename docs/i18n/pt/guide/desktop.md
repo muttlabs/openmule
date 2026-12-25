@@ -53,4 +53,7 @@ downloads seguem. Para pará-lo, escolha **Quit** no menu do ícone.
 
 Depois da primeira abertura, os links `ed2k://` em que você clicar no navegador abrem no openmule.
 
+Em **Configurações → Geral** você pode fazer o openmule abrir sozinho ao iniciar a sessão, na bandeja, e
+manter o computador acordado durante as transferências.
+
 A seguir: [Primeiros passos](first-steps.md).

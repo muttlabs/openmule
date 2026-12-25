@@ -13,6 +13,7 @@
 | `nick` | `openmule user` | 你在网络上的名称 |
 | `auto_connect` | `true` | 启动时连接 |
 | `check_updates` | `true` | 每天检查一次新版本 |
+| `keep_awake` | `false` | 传输文件时让电脑保持唤醒（桌面应用） |
 | `countries` | `true` | 显示每个用户的国家/地区；每月下载一次 [DB-IP](https://db-ip.com) 的免费列表（CC BY 4.0） |
 
 ## 文件夹与共享
@@ -82,6 +83,12 @@ max_upload_kbps = 0
 max_download_kbps = 0
 upload_slots = 8
 max_connections = 400
+
+[[schedule]]
+profile = "Night"
+from = "23:00"
+to = "08:00"
+days = [1, 2, 3, 4, 5]  # 1 = 星期一 … 7 = 星期日；不写则为每天
 
 [[leecher_rules]]
 field = "software"    # 或 "nick"

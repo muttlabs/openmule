@@ -63,3 +63,7 @@ signifie aucune. Si la navigation devient lente quand openmule tourne, limitez l
 
 Enregistrez les limites comme profil, par exemple *Nuit*, et changez de profil depuis la barre du
 haut.
+
+Plus bas, **Horaire** change de profil tout seul : *Nuit* de 23:00 à 08:00, ou *Travail* en semaine. Le
+reste du temps, vos limites habituelles s’appliquent, et un profil choisi dans la barre du haut reste
+jusqu’au prochain changement de l’horaire.

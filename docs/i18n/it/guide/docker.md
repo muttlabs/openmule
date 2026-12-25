@@ -31,6 +31,7 @@ Apri `http://<host>:4680` e inserisci il token.
 - `--user` decide di chi sono i file. Usa l’utente e il gruppo proprietari delle cartelle sulla
   macchina, altrimenti openmule non può scriverci.
 - Qualsiasi impostazione si può dare come variabile: vedi [Configurazione](configuration.md).
+- L’orario della velocità segue l’orologio del container. Imposta il tuo fuso con `-e TZ=Europe/Rome`.
 
 ## High ID
 

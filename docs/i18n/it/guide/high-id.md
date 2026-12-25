@@ -18,6 +18,9 @@ La barra in basso e la pagina **Rete** mostrano quale hai.
 
 Con Docker, vedi le note nella [sua pagina](docker.md).
 
+La pagina **Rete** controlla la tua connessione e dice cosa fare; **Prova di nuovo** ripete le prove. Non
+serve nessun servizio esterno: il server e altri utenti di Kad provano a raggiungere le tue porte.
+
 ## Quando non è possibile
 
 Alcuni operatori mettono molti clienti dietro un solo indirizzo (CGNAT), e allora nessuna

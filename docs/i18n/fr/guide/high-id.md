@@ -19,6 +19,10 @@ La barre du bas et la page **Réseau** montrent lequel vous avez.
 
 Avec Docker, voyez les notes de [sa page](docker.md).
 
+La page **Réseau** vérifie votre connexion et dit quoi faire ; **Tester à nouveau** refait les tests.
+Aucun service extérieur n’est nécessaire : le serveur et d’autres utilisateurs de Kad essaient de joindre
+vos ports.
+
 ## Quand ce n’est pas possible
 
 Certains fournisseurs placent beaucoup de clients derrière une seule adresse (CGNAT), et aucun

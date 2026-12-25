@@ -59,3 +59,7 @@ If browsing gets slow while openmule runs, limit the upload to about 80 % of wha
 gives.
 
 Save the limits as a profile, for example *Night*, and switch between profiles from the top bar.
+
+At the bottom, **Schedule** switches profiles by itself: *Night* from 23:00 to 08:00, or *Work* on
+weekdays. The rest of the time your usual limits apply, and a profile you pick from the top bar stays
+until the schedule changes again.

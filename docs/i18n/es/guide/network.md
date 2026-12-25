@@ -61,3 +61,7 @@ significa sin límite. Si la navegación va lenta con openmule en marcha, limita
 de lo que da tu conexión.
 
 Guarda los límites como perfil, por ejemplo *Noche*, y cambia de perfil desde la barra de arriba.
+
+Más abajo, **Horario** cambia de perfil por sí solo: *Noche* de 23:00 a 08:00, o *Trabajo* los días
+laborables. El resto del tiempo valen tus límites de siempre, y un perfil que elijas en la barra de
+arriba se mantiene hasta el siguiente cambio del horario.

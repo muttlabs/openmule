@@ -29,9 +29,12 @@ curl -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
 | `PUT /downloads/{hash}/priority` | `{"priority": "low"}`, `normal`, `high` o `auto` |
 | `PUT /downloads/{hash}/category` | `{"category": "…"}` |
 | `GET /library`, `GET /uploads` | file condivisi; invii e coda |
+| `GET /stats` | totali, grafici di velocità, programmi e paesi |
+| `GET /diagnosis`, `POST /diagnosis` | se gli altri possono raggiungerti e cosa fare; prova di nuovo |
 | `GET /servers`, `POST /servers/connect` | server |
 | `POST /profiles/{name}/use` | cambiare il profilo di velocità |
 | `GET /config`, `PUT /config` | impostazioni; cambiarle richiede tutti i permessi |
+| `GET /backup`, `POST /restore` | salvare e ripristinare un backup (uno ZIP); servono tutti i diritti |
 | `GET /events` | eventi in diretta (server-sent events) |
 
 Gli errori arrivano con un codice 4xx e un messaggio. Un file che avevi già completato o annullato

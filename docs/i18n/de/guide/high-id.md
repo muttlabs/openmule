@@ -19,6 +19,10 @@ Die Leiste unten und die Seite **Netzwerk** zeigen, welche du hast.
 
 Bei Docker beachte die Hinweise auf [dessen Seite](docker.md).
 
+Die Seite **Netzwerk** prüft deine Verbindung und sagt, was zu tun ist; **Erneut prüfen** wiederholt die
+Tests. Kein fremder Dienst ist nötig: Der Server und andere Kad-Nutzer versuchen, deine Ports zu
+erreichen.
+
 ## Wenn es nicht geht
 
 Manche Anbieter stecken viele Kunden hinter eine Adresse (CGNAT); dann hilft keine Einstellung am
