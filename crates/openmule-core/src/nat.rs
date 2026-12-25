@@ -41,7 +41,10 @@ pub async fn map_ports(e: Engine) {
     loop {
         if !e.cfg().upnp {
             close_ports(gw.take(), pcp_gw.take(), pinholes.take(), tcp, udp).await;
-            e.state().port_mapped = None;
+            {
+                let mut st = e.state();
+                (st.port_mapped, st.router_ip) = (None, None);
+            }
             tokio::select! {
                 _ = e.upnp_changed.notified() => continue,
                 _ = shutdown.changed() => return,
@@ -83,13 +86,17 @@ pub async fn map_ports(e: Engine) {
                 }
             },
         };
+        let router_ip = match &gw {
+            Some(g) => external_ip(g).await,
+            None => pcp_ip.filter(|_| ok),
+        };
+        e.state().router_ip = router_ip;
         // Also when a later try succeeds, so a server login done meanwhile is repeated.
         let changed = e.state().port_mapped.replace(ok) != Some(ok);
         if changed {
             match (&gw, ok) {
-                (Some(g), true) => {
-                    let ext = external_ip(g)
-                        .await
+                (Some(_), true) => {
+                    let ext = router_ip
                         .map(|ip| format!(", public IP {ip}"))
                         .unwrap_or_default();
                     e.log(
@@ -329,7 +336,7 @@ fn between<'a>(s: &'a str, a: &str, b: &str) -> Option<&'a str> {
 }
 
 /// The address of the interface that routes to `router`.
-async fn local_ip_towards(router: Ipv4Addr) -> Option<Ipv4Addr> {
+pub(crate) async fn local_ip_towards(router: Ipv4Addr) -> Option<Ipv4Addr> {
     let s = UdpSocket::bind("0.0.0.0:0").await.ok()?;
     s.connect((router, 1900)).await.ok()?;
     match s.local_addr().ok()? {

@@ -39,6 +39,11 @@ pub struct KadStatus {
     pub udp_firewalled: bool,
     pub contacts: usize,
     pub alive: usize,
+    /// Whether other nodes reached our ports when last tested; `None` until it is known.
+    #[serde(skip)]
+    pub tcp_test: Option<bool>,
+    #[serde(skip)]
+    pub udp_test: Option<bool>,
 }
 
 #[derive(Debug)]
@@ -52,6 +57,8 @@ pub enum Cmd {
     Publish,
     Bootstrap(Vec<u8>),
     Save,
+    /// Test both ports again now.
+    TestPorts,
     /// A node we asked for a TCP firewall check reached us (`OP_KAD_FWTCPCHECK_ACK`).
     FwAck(Ipv4Addr),
     /// A client asked us over TCP to probe its UDP port (`OP_FWCHECKUDPREQ`).
@@ -1340,6 +1347,12 @@ impl Node {
                 self.bootstrap().await;
             }
             Cmd::Save => self.save(),
+            Cmd::TestPorts => {
+                if self.table.alive() >= 3 {
+                    self.check_firewall().await;
+                    self.update_status();
+                }
+            }
             Cmd::FwAck(ip) => self.fw_ack(ip),
             Cmd::BuddyUp => {
                 if let OwnBuddy::Connecting(_, udp) = self.buddy {
@@ -1527,6 +1540,11 @@ impl Node {
     fn update_status(&mut self) {
         let (contacts, alive) = (self.table.len(), self.table.alive());
         let firewalled = self.firewalled();
+        // Without enough answers, a test has failed only once it had its time.
+        let over = self
+            .fw_started
+            .is_some_and(|t| t.elapsed() > crate::diagnosis::TEST_TIME);
+        let test = |acks| (acks >= FW_OPEN || over).then_some(acks >= FW_OPEN);
         let changed = {
             let mut st = self.e.state();
             let was = st.kad.connected;
@@ -1537,6 +1555,8 @@ impl Node {
                 udp_firewalled: !self.udp_open(),
                 contacts,
                 alive,
+                tcp_test: test(self.fw_acks.len()),
+                udp_test: test(self.udp_acks.len()),
             };
             was != (alive >= 3)
         };

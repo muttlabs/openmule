@@ -80,7 +80,7 @@ fn init_logging() {
 
 async fn run(config: Option<PathBuf>, extra: Vec<(String, String)>) -> i32 {
     init_logging();
-    let mut cfg = match Config::load_with(config.as_deref(), extra) {
+    let mut cfg = match openmule_core::backup::load_config(config.as_deref(), extra) {
         Ok(c) => c,
         Err(e) => {
             tracing::error!("config error: {e}");

@@ -85,7 +85,8 @@ fn text(b: &[u8]) -> String {
     )
 }
 
-fn zip<R: Read + Seek>(mut f: R) -> Result<Listing> {
+/// The central directory of a ZIP: a header for each file.
+fn directory<R: Read + Seek>(mut f: R) -> Result<Vec<u8>> {
     let len = f.seek(SeekFrom::End(0))?;
     // The end record is last, before a comment of up to 64 KiB.
     let from = len.saturating_sub(22 + 0xffff + 20);
@@ -110,7 +111,52 @@ fn zip<R: Read + Seek>(mut f: R) -> Result<Listing> {
         b.take(40)?;
         (size, at) = (b.le(8)?, b.le(8)?);
     }
-    let dir = read_at(&mut f, at, size)?;
+    read_at(&mut f, at, size)
+}
+
+/// The files of a small ZIP kept in memory (a backup), checked; `max` bytes in all.
+pub fn unzip(data: &[u8], max: u64) -> Result<Vec<(String, Vec<u8>)>> {
+    let dir = directory(std::io::Cursor::new(data))?;
+    let mut b = Bytes(&dir);
+    let (mut out, mut left) = (Vec::new(), max);
+    while b.0.starts_with(b"PK\x01\x02") {
+        b.take(10)?;
+        let method = b.le(2)?;
+        b.take(4)?;
+        let (crc, packed, size) = (b.le(4)?, b.le(4)?, b.le(4)?);
+        let (name, extra, comment) = (b.le(2)?, b.le(2)?, b.le(2)?);
+        b.take(8)?;
+        let at = b.le(4)?;
+        let name = text(b.take(name as usize)?);
+        b.take((extra + comment) as usize)?;
+        left = left.checked_sub(size).ok_or_else(bad)?;
+        let mut f = Bytes(data.get(at as usize..).ok_or_else(bad)?);
+        f.take(26)?;
+        let skip = f.le(2)? + f.le(2)?;
+        f.take(skip as usize)?;
+        let packed = f.take(packed as usize)?;
+        let mut file = Vec::new();
+        match method {
+            0 => file.extend(packed),
+            8 => {
+                flate2::read::DeflateDecoder::new(packed)
+                    .take(size + 1)
+                    .read_to_end(&mut file)?;
+            }
+            _ => return Err(bad()),
+        }
+        let mut sum = flate2::Crc::new();
+        sum.update(&file);
+        if file.len() as u64 != size || u64::from(sum.sum()) != crc {
+            return Err(bad());
+        }
+        out.push((name, file));
+    }
+    Ok(out)
+}
+
+fn zip<R: Read + Seek>(f: R) -> Result<Listing> {
+    let dir = directory(f)?;
     let mut b = Bytes(&dir);
     let mut out = Listing::default();
     while !b.0.is_empty() {

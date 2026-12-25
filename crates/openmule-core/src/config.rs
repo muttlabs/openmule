@@ -62,6 +62,11 @@ pub struct Config {
     pub categories: Vec<Category>,
     /// Named bandwidth/connection settings to switch between, e.g. "Night".
     pub profiles: Vec<Profile>,
+    /// When to use which profile; the first rule that applies wins, and the limits above
+    /// apply the rest of the time.
+    pub schedule: Vec<crate::schedule::Rule>,
+    /// Keep the computer from sleeping while files are moving (desktop app only).
+    pub keep_awake: bool,
     /// Extra API tokens with limited rights, e.g. read-only for a dashboard.
     pub api_tokens: Vec<ApiToken>,
     /// Searches repeated in the background; new results are announced.
@@ -196,6 +201,17 @@ impl Config {
         self.bind_address.trim().parse().ok()
     }
 
+    /// The limits set here, as an unnamed profile.
+    pub fn limits(&self) -> Profile {
+        Profile {
+            name: String::new(),
+            max_upload_kbps: self.max_upload_kbps,
+            max_download_kbps: self.max_download_kbps,
+            upload_slots: self.upload_slots,
+            max_connections: self.max_connections,
+        }
+    }
+
     /// Where finished downloads of `category` go.
     pub fn incoming_for(&self, category: &str) -> PathBuf {
         self.categories
@@ -238,6 +254,8 @@ impl Default for Config {
             categories: Vec::new(),
             api_tokens: Vec::new(),
             profiles: Vec::new(),
+            schedule: Vec::new(),
+            keep_awake: false,
             saved_searches: Vec::new(),
             check_updates: true,
             notify: Default::default(),
@@ -299,6 +317,11 @@ impl Config {
             Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
         };
         Self::from_sources(&text, &env)
+    }
+
+    /// The settings in `text`, on their own.
+    pub(crate) fn parse(text: &str) -> Result<Self, String> {
+        Self::from_sources(text, &[])
     }
 
     fn from_sources(text: &str, env: &[(String, String)]) -> Result<Self, String> {

@@ -427,6 +427,11 @@ pub async fn zip(State(a): State<App>, Query(q): Query<ZipQuery>) -> ApiResult {
         });
     }
     crate::zip::unique_names(&mut files);
+    Ok(zipped(files, "openmule.zip"))
+}
+
+/// The answer that sends `files` as a ZIP called `name`.
+pub fn zipped(files: Vec<crate::zip::File>, name: &str) -> axum::response::Response {
     let len = crate::zip::len(&files);
     let (tx, rx) = tokio::sync::mpsc::channel(4);
     tokio::spawn(crate::zip::write(files, tx));
@@ -437,9 +442,9 @@ pub async fn zip(State(a): State<App>, Query(q): Query<ZipQuery>) -> ApiResult {
             HeaderValue::from_static("application/zip"),
         ),
         (header::CONTENT_LENGTH, HeaderValue::from(len)),
-        (header::CONTENT_DISPOSITION, attachment("openmule.zip")),
+        (header::CONTENT_DISPOSITION, attachment(name)),
     ];
-    Ok((head, Body::from_stream(body)).into_response())
+    (head, Body::from_stream(body)).into_response()
 }
 
 #[derive(Deserialize)]

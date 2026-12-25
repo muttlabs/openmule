@@ -3,8 +3,10 @@
 //! Front-ends (the REST/SSE API, MCP, the desktop app) call the task-level
 //! methods on [`Engine`] and subscribe to [`Event`]s; they never touch sockets.
 
+pub mod backup;
 pub mod config;
 pub mod conn;
+pub mod diagnosis;
 pub mod download;
 pub mod geo;
 pub mod http;
@@ -25,8 +27,10 @@ pub mod priority;
 pub mod protect;
 pub mod proxy;
 pub mod reask;
+pub mod schedule;
 pub mod server;
 pub mod server_udp;
+pub mod stats;
 pub mod sui;
 pub mod trust;
 pub mod update;
@@ -339,6 +343,10 @@ pub struct StatusView {
     /// Bytes left where downloads go: the fuller of the temp and finished folders' disks.
     pub disk_free: Option<u64>,
     pub ipv6: Ipv6Status,
+    /// The profile the schedule has in force now.
+    pub scheduled: Option<String>,
+    /// The time the schedule goes by, "HH:MM".
+    pub clock: String,
 }
 
 /// IPv6 as shown in the UI.
@@ -445,16 +453,6 @@ pub struct UploadsView {
     pub waiting: Vec<UploadView>,
 }
 
-#[derive(Default)]
-pub struct Totals {
-    pub uploaded: u64,
-    pub downloaded: u64,
-    pub up_window: u64,
-    pub down_window: u64,
-    pub up_rate: u64,
-    pub down_rate: u64,
-}
-
 /// How long a client that sent corrupt data stays banned.
 pub const BAN_TIME: Duration = Duration::from_secs(2 * 3600);
 
@@ -496,11 +494,17 @@ pub struct State {
     /// Firewalled Kad sources asked to call us through their buddy:
     /// user hash -> (file, source key ID).
     pub kad_callbacks: HashMap<Md4Hash, (Md4Hash, u32, Instant)>,
-    pub totals: Totals,
+    pub totals: stats::Totals,
+    /// The profile the schedule asked for last, and the one in force: a profile picked by
+    /// hand puts it aside until the schedule changes again.
+    pub schedule_due: Option<config::Profile>,
+    pub scheduled: Option<config::Profile>,
     pub ip_filter: IpFilter,
     pub log: VecDeque<LogEntry>,
     pub kad: kad::KadStatus,
     pub port_mapped: Option<bool>,
+    /// The address our router says it has on the Internet side.
+    pub router_ip: Option<Ipv4Addr>,
     /// Secure identification results by user hash: `false` = pending or failed.
     pub ident: HashMap<Md4Hash, bool>,
     /// Our public IP as Kad nodes report it.
@@ -726,6 +730,12 @@ impl State {
         self.server.as_ref().map_or(0, |s| s.client_id)
     }
 
+    /// Adds traffic with a peer to the statistics.
+    pub fn count(&mut self, peer: IpAddr, software: &str, down: u64, up: u64) {
+        let country = self.countries.as_ref().and_then(|c| c.lookup(peer));
+        self.totals.count(software, country.as_deref(), down, up);
+    }
+
     /// Our public IPv4 address, if a server (high ID) or Kad told us.
     pub fn public_ip(&self) -> Option<Ipv4Addr> {
         let id = self.our_id();
@@ -947,6 +957,7 @@ impl Engine {
             }
         }
         let cancelled = persist::load_cancelled(&cfg.data_dir);
+        let totals = stats::Totals::load(&cfg.data_dir);
         let mut uploads = UploadQueue::default();
         persist::load_queue(&cfg.data_dir, &mut uploads);
         let restored = persist::load_sources(&cfg.data_dir, &mut downloads);
@@ -999,7 +1010,9 @@ impl Engine {
                 sessions: HashMap::new(),
                 callbacks: HashMap::new(),
                 kad_callbacks: HashMap::new(),
-                totals: Totals::default(),
+                totals,
+                schedule_due: None,
+                scheduled: None,
                 ip_filter,
                 log: VecDeque::new(),
                 kad: kad::KadStatus::default(),
@@ -1018,6 +1031,7 @@ impl Engine {
                 banned: HashMap::new(),
                 update: None,
                 port_mapped: None,
+                router_ip: None,
                 watch_runs: HashMap::new(),
                 watch_seen: None,
                 vpn_down: false,
@@ -1445,8 +1459,8 @@ impl Engine {
             kad: st.kad.clone(),
             download_rate: st.totals.down_rate,
             upload_rate: st.totals.up_rate,
-            downloaded_total: st.totals.downloaded,
-            uploaded_total: st.totals.uploaded,
+            downloaded_total: st.totals.session.downloaded,
+            uploaded_total: st.totals.session.uploaded,
             shared_files: st.shared.len(),
             downloads: st.downloads.len(),
             connections: st.sessions.len(),
@@ -1458,6 +1472,8 @@ impl Engine {
                 advertised: st.ipv6.advertised(cfg.ipv6_advertise).is_some(),
                 state: st.ipv6.state(cfg.ipv6_advertise),
             },
+            scheduled: st.scheduled.as_ref().map(|p| p.name.clone()),
+            clock: schedule::clock(),
         }
     }
 
@@ -2542,7 +2558,6 @@ impl Engine {
         Ok(())
     }
 
-    /// Puts a download in a category ("" = none); it must exist in the config.
     /// Switch to a connection profile: copy its limits into the config and save.
     pub fn use_profile(&self, name: &str) -> Result<(), String> {
         let mut c = self.cfg().clone();
@@ -2556,9 +2571,13 @@ impl Engine {
         c.max_download_kbps = p.max_download_kbps;
         c.upload_slots = p.upload_slots;
         c.max_connections = p.max_connections;
-        self.update_config(c).map(|_| ()).map_err(|e| e.to_string())
+        self.update_config(c).map_err(|e| e.to_string())?;
+        self.state().scheduled = None;
+        self.apply_limits();
+        Ok(())
     }
 
+    /// Puts a download in a category ("" = none); it must exist in the config.
     pub fn set_category(&self, hash: &Md4Hash, category: &str) -> Result<(), String> {
         if !category.is_empty() && !self.cfg().categories.iter().any(|c| c.name == category) {
             return Err(format!("no category named {category:?}"));
@@ -2881,6 +2900,13 @@ impl Engine {
                 "profile names must be unique and not empty",
             ));
         }
+        if !new.schedule.iter().all(schedule::Rule::valid) {
+            return Err(std::io::Error::other(
+                "schedule times must be like 23:00, and days from 1 (Monday) to 7",
+            ));
+        }
+        new.schedule
+            .retain(|r| new.profiles.iter().any(|p| p.name == r.profile));
         // Downloads in a removed category fall back to none.
         {
             let mut st = self.state();
@@ -2901,10 +2927,11 @@ impl Engine {
                 self.upnp_changed.notify_one();
             }
             *c = new;
-            self.up_limit.set_rate(u64::from(c.max_upload_kbps) * 1024);
-            self.down_limit
-                .set_rate(u64::from(c.max_download_kbps) * 1024);
-            c.save()?;
+            let saved = c.save();
+            drop(c);
+            self.follow_schedule();
+            self.apply_limits();
+            saved?;
             restart
         };
         tokio::spawn(self.clone().rescan());
@@ -2953,6 +2980,7 @@ impl Engine {
         if let Ok(data) = openmule_storage::credits::serialize(&credits) {
             let _ = util::write_atomic(&dir.join("clients.met"), &data);
         }
+        self.save_stats(&dir);
         self.save_servers();
     }
 
@@ -2983,6 +3011,9 @@ impl Engine {
             n += 1;
             if n.is_multiple_of(3) {
                 self.watch_bind_address();
+            }
+            if n % 5 == 1 {
+                self.follow_schedule();
             }
             self.update_rates();
             if n.is_multiple_of(2) {
@@ -3089,13 +3120,8 @@ impl Engine {
     fn update_rates(&self) {
         let (down, up) = {
             let mut st = self.state();
-            let t = &mut st.totals;
-            // Exponential smoothing over ~5 s.
-            t.down_rate = (t.down_rate * 4 + t.down_window) / 5;
-            t.up_rate = (t.up_rate * 4 + t.up_window) / 5;
-            t.down_window = 0;
-            t.up_window = 0;
-            let (down, up) = (t.down_rate, t.up_rate);
+            st.totals.tick();
+            let (down, up) = (st.totals.down_rate, st.totals.up_rate);
             for d in st.downloads.values_mut() {
                 d.rate = (d.rate * 4 + d.rate_bytes) / 5;
                 d.rate_bytes = 0;
@@ -3177,7 +3203,7 @@ impl Engine {
     }
 
     fn connect_sources(&self) {
-        let max = self.cfg().max_connections;
+        let max = self.limits().max_connections;
         let (obfuscation, required) = {
             let c = self.cfg();
             (
@@ -3460,10 +3486,8 @@ impl Engine {
     }
 
     fn grant_slots(&self) {
-        let (slots, auto) = {
-            let c = self.cfg();
-            (c.upload_slots, c.powershare_auto)
-        };
+        let slots = self.limits().upload_slots;
+        let auto = self.cfg().powershare_auto;
         let mut st = self.state();
         st.uploads.power = st.power_files(auto);
         st.uploads.power_slots = (slots / 2).max(1);
@@ -3582,6 +3606,7 @@ impl Engine {
                     mtime: library::mtime(&dest),
                 };
                 st.shared.insert(*hash, file);
+                st.totals.session.completed += 1;
                 drop(st);
                 self.log("info", format!("Download complete: {name}"));
                 self.emit(Event::DownloadCompleted { hash: *hash, name });

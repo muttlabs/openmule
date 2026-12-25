@@ -75,6 +75,19 @@ pub fn router(e: Engine, web_dir: PathBuf) -> Router {
     let api = Router::new()
         .route("/status", get(status))
         .route(
+            "/diagnosis",
+            get(|State(a): State<App>| async move { ok(a.e.diagnosis().await) }).post(
+                |State(a): State<App>| async move {
+                    a.e.test_connection();
+                    ok(a.e.diagnosis().await)
+                },
+            ),
+        )
+        .route(
+            "/stats",
+            get(|State(a): State<App>| async move { ok(a.e.stats()) }),
+        )
+        .route(
             "/logs",
             get(|State(a): State<App>| async move { ok(a.e.logs()) }),
         )
@@ -150,6 +163,11 @@ pub fn router(e: Engine, web_dir: PathBuf) -> Router {
             get(|State(a): State<App>| async move { ok(a.e.uploads()) }),
         )
         .route("/config", get(get_config).put(put_config))
+        .route("/backup", get(backup))
+        .route(
+            "/restore",
+            post(restore).layer(axum::extract::DefaultBodyLimit::max(MAX_BACKUP)),
+        )
         .route("/tokens", get(list_tokens).post(create_token))
         .route("/tokens/{name}", axum::routing::delete(delete_token))
         .route("/events", get(events));
@@ -265,6 +283,8 @@ fn needed(method: &axum::http::Method, path: &str) -> Scope {
     // Importing reads folders on the daemon's machine and replaces our identity.
     let admin = path.starts_with("/api/v1/tokens")
         || path.starts_with("/api/v1/import")
+        || path.starts_with("/api/v1/backup")
+        || path.starts_with("/api/v1/restore")
         // The whole disk's folders, the user's own files, and requests to anywhere.
         || path.starts_with("/api/v1/folders")
         || path.starts_with("/api/v1/notify")
@@ -627,6 +647,7 @@ async fn metrics(State(a): State<App>) -> Response {
     use std::fmt::Write;
     let s = a.e.status();
     let up = a.e.uploads();
+    let all = a.e.state().totals.all();
     let mut by_status = std::collections::BTreeMap::<String, usize>::new();
     for d in a.e.downloads() {
         let k = serde_json::to_value(d.status)
@@ -669,13 +690,13 @@ async fn metrics(State(a): State<App>) -> Response {
         "downloaded_bytes_total",
         "counter",
         "Bytes downloaded, all time.",
-        &[("", s.downloaded_total as f64)],
+        &[("", all.downloaded as f64)],
     );
     m(
         "uploaded_bytes_total",
         "counter",
         "Bytes uploaded, all time.",
-        &[("", s.uploaded_total as f64)],
+        &[("", all.uploaded as f64)],
     );
     m(
         "connections",
@@ -903,6 +924,38 @@ async fn put_config(State(a): State<App>, Json(mut c): Json<Config>) -> ApiResul
     ok(json!({ "restart_required": restart }))
 }
 
+const MAX_BACKUP: usize = 256 << 20;
+
+/// Identity, credits and settings as a ZIP (see [`openmule_core::backup`]).
+async fn backup(State(a): State<App>) -> ApiResult {
+    let e = a.e.clone();
+    let files = tokio::task::spawn_blocking(move || {
+        e.prepare_backup()?;
+        let dir = e.cfg().data_dir.clone();
+        let files = openmule_core::backup::FILES.into_iter().filter_map(|name| {
+            let path = dir.join(name);
+            let size = path.metadata().ok()?.len();
+            let name = name.to_owned();
+            Some(zip::File { path, name, size })
+        });
+        Ok::<_, std::io::Error>(files.collect())
+    });
+    let files = files.await.map_err(|e| bad(e.to_string()))?;
+    let files = files.map_err(|e| bad(e.to_string()))?;
+    Ok(media::zipped(files, "openmule-backup.zip"))
+}
+
+/// Takes a backup's ZIP; it is put in place at the next start.
+async fn restore(State(a): State<App>, body: axum::body::Bytes) -> ApiResult {
+    let done = tokio::task::spawn_blocking(move || {
+        let files = archive::unzip(&body, MAX_BACKUP as u64)
+            .map_err(|_| "this is not an openmule backup".to_owned())?;
+        a.e.stage_restore(files)
+    });
+    done.await.map_err(|e| bad(e.to_string()))?.map_err(bad)?;
+    ok(json!({ "restart_required": true }))
+}
+
 /// Sends a test message to the target in the body, before it is saved.
 async fn notify(State(a): State<App>, Json(t): Json<openmule_core::notify::Target>) -> ApiResult {
     a.e.notify(&t, "test", "👋 openmule").await.map_err(bad)?;
@@ -1095,6 +1148,8 @@ mod tests {
             "/api/v1/folders",
             "/api/v1/library/00/file",
             "/api/v1/notify",
+            "/api/v1/backup",
+            "/api/v1/restore",
         ] {
             assert_eq!(needed(&Method::DELETE, path), Scope::Admin);
             assert_eq!(needed(&Method::GET, path), Scope::Admin);

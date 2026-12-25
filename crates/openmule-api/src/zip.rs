@@ -211,8 +211,14 @@ mod tests {
         }
         let _ = std::fs::remove_file(&path);
         assert_eq!(all.len() as u64, want);
-        let l = crate::archive::list(std::io::Cursor::new(all)).unwrap();
+        let l = crate::archive::list(std::io::Cursor::new(&all)).unwrap();
         assert_eq!(l.entries.len(), 3);
+        let out = crate::archive::unzip(&all, 15).unwrap();
+        assert_eq!(out[1], ("A (2).txt".into(), b"hello".to_vec()));
+        assert!(crate::archive::unzip(&all, 14).is_err(), "too big");
+        let i = all.windows(5).position(|w| w == b"hello").unwrap();
+        all[i] = b'j';
+        assert!(crate::archive::unzip(&all, 15).is_err(), "damaged");
         // Past 4 GB everything needs its long form.
         let mut big = [file("a"), file("b")];
         big[0].size = 5 << 30;

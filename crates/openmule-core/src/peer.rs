@@ -68,15 +68,13 @@ pub async fn listen(e: Engine, l: TcpListener) {
             },
             _ = shutdown.changed() => return,
         };
+        let max = e.limits().max_connections;
         let (blocked, full) = {
             let mut st = e.state();
             if let (SocketAddr::V6(from), Ok(SocketAddr::V6(to))) = (addr, s.local_addr()) {
                 st.ipv6.inbound(from.ip(), to.ip());
             }
-            (
-                st.blocked_addr(&addr),
-                st.sessions.len() >= e.cfg().max_connections + 20,
-            )
+            (st.blocked_addr(&addr), st.sessions.len() >= max + 20)
         };
         if blocked || full {
             continue;
@@ -663,7 +661,7 @@ impl Session {
                 if self.e.refuse_upload(self.addr.ip(), self.peer.user_hash) {
                     return Err(io::Error::other("refused by protection rules"));
                 }
-                let slots = self.e.cfg().upload_slots;
+                let slots = self.e.limits().upload_slots;
                 let res = {
                     let mut st = self.e.state();
                     if let Some(f) = st.shared.get_mut(&hash) {
@@ -1452,8 +1450,7 @@ impl Session {
         let end = part.start + n;
         let path = {
             let mut st = self.e.state();
-            st.totals.downloaded += n;
-            st.totals.down_window += n;
+            st.count(self.addr.ip(), &self.peer.software(), n, 0);
             st.credit(self.peer.user_hash).downloaded += n;
             let Some(d) = st.downloads.get_mut(&part.hash) else {
                 return Ok(());
@@ -1675,8 +1672,7 @@ impl Session {
         self.up_last = tokio::time::Instant::now();
         let turn_over = {
             let mut st = self.e.state();
-            st.totals.uploaded += n;
-            st.totals.up_window += n;
+            st.count(self.addr.ip(), &self.peer.software(), 0, n);
             st.credit(self.peer.user_hash).uploaded += n;
             if let Some(f) = st.shared.get_mut(&hash) {
                 f.uploaded += n;

@@ -30,8 +30,9 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
  && mkdir -p /out/config /out/data/temp /out/data/incoming
 
 # Alpine for its ffmpeg: the web UI's player converts what browsers can't play.
+# tzdata so that TZ sets the hours of the speed schedule.
 FROM alpine:3
-RUN apk add --no-cache ca-certificates ffmpeg
+RUN apk add --no-cache ca-certificates ffmpeg tzdata
 COPY --from=build /openmuled /usr/bin/openmuled
 # Volume mount points owned by the image's non-root user (65532), so named volumes are writable.
 COPY --from=build --chown=65532:65532 /out/ /
