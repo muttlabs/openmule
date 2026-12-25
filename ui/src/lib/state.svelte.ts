@@ -32,8 +32,6 @@ export const app = $state({
   authorized: null as boolean | null,
   offline: false,
   toasts: [] as Toast[],
-  /** Last two minutes of transfer rates, one sample per second. */
-  history: [] as { down: number; up: number }[],
   /** A search typed into the top bar, handed to the Search view. */
   pendingSearch: "",
   /** Downloads and uploads, shared by the sidebar counts and the Transfers view. */
@@ -160,10 +158,7 @@ function onEvent(e: EngineEvent) {
       app.downloads = e.downloads;
       app.uploads = e.uploads;
       return;
-    // Every second, hidden or not: the rate graph has no gaps and needs no polling.
     case "stats":
-      app.history.push({ down: e.download_rate, up: e.upload_rate });
-      if (app.history.length > 120) app.history.shift();
       if (app.status) { app.status.download_rate = e.download_rate; app.status.upload_rate = e.upload_rate; }
       return;
     // Searches report every batch of results: only the Search view cares, and it needs

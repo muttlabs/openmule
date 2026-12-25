@@ -86,6 +86,7 @@
   // The profile whose limits are in use now, if any.
   const profile = $derived(cfg?.profiles.find((p) => p.max_upload_kbps === cfg!.max_upload_kbps && p.max_download_kbps === cfg!.max_download_kbps
     && p.upload_slots === cfg!.upload_slots && p.max_connections === cfg!.max_connections)?.name ?? "");
+  const inForce = $derived(app.status?.scheduled || profile);
   async function useProfile(name: string) {
     if (await act(() => post(`/profiles/${encodeURIComponent(name)}/use`), t("Using “{name}”", { name }))) cfg = await get<Config>("/config");
   }
@@ -197,9 +198,9 @@
         <div class="right">
           {#if cfg?.profiles.length}
             <label class="sr-only" for="profile">{t("Connection profile")}</label>
-            <select id="profile" class="input hide-sm" style="width:auto" title={t("Connection profile")} value={profile}
+            <select id="profile" class="input hide-sm" style="width:auto" title={t("Connection profile")} value={inForce}
               onchange={(e) => useProfile(e.currentTarget.value)}>
-              {#if !profile}<option value="" disabled>{t("Custom limits")}</option>{/if}
+              {#if !inForce}<option value="" disabled>{t("Custom limits")}</option>{/if}
               {#each cfg.profiles as p (p.name)}<option value={p.name}>{p.name}</option>{/each}
             </select>
           {/if}
@@ -229,7 +230,7 @@
         {#if s?.disk_free != null}<span class="num" class:low={s.issues.some((i) => i.code === "disk_low")} title={t("Free disk space for downloads")}>{t("{n} free", { n: bytes(s.disk_free) })}</span>{/if}
         <span class="num" title={t("Download speed")}>↓ {rate(s?.download_rate ?? 0)}</span>
         <span class="num" title={t("Upload speed")}>↑ {rate(s?.upload_rate ?? 0)}</span>
-        {#if profile}<span class="hide-sm">{t("Profile: {name}", { name: profile })}</span>{/if}
+        {#if inForce}<span class="hide-sm" title={app.status?.scheduled ? t("Set by the schedule") : undefined}>{t("Profile: {name}", { name: inForce })}</span>{/if}
         <span class="keys hide-sm"><kbd>⌘K</kbd> {t("add or search")} <kbd>↑↓</kbd> {t("select")} <kbd>P</kbd> {t("pause")}</span>
       </footer>
     </div>

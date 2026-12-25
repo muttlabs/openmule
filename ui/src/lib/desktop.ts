@@ -33,4 +33,10 @@ export async function openFile(path: string) {
 }
 /** Installs the latest release and restarts; `false` when there is nothing newer. */
 export const installUpdate = () => invoke("install_update", {}) as Promise<boolean>;
+/** Whether the system opens openmule (in the tray) when the user signs in. */
+export const atSignIn = {
+  get: () => invoke("plugin:autostart|is_enabled", {}) as Promise<boolean>,
+  set: (on: boolean) => invoke(`plugin:autostart|${on ? "enable" : "disable"}`, {}),
+};
+export const restart = () => invoke("restart", {});
 export const reveal = (path: string) => invoke("plugin:opener|reveal_item_in_dir", { paths: [path] });

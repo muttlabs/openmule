@@ -15,7 +15,17 @@ export interface Status {
   /** Bytes left where downloads go. */
   disk_free: number | null;
   ipv6: { address: string | null; advertised: boolean; state: Ipv6State };
+  /** The profile the schedule has in force, and the time it goes by ("HH:MM"). */
+  scheduled: string | null; clock: string;
 }
+/** Traffic as [downloaded, uploaded] by program and by country code. */
+export interface Counters {
+  downloaded: number; uploaded: number; completed: number; seconds: number; peak_down: number; peak_up: number;
+  clients: Record<string, [number, number]>; countries: Record<string, [number, number]>;
+}
+export interface Stats { since: number; session: Counters; all: Counters; graphs: { every: number; points: [number, number][] }[] }
+export type Outcome = "ok" | "bad" | "unknown";
+export interface Diagnosis { verdict: string; outcome: Outcome; checks: { name: string; outcome: Outcome; detail: string }[]; fixes: string[] }
 export type Ipv6State = "off" | "no_address" | "never" | "always" | "unreachable" | "verified_by_server" | "verified_by_peer" | "waiting" | "unverified";
 export type DlStatus = "downloading" | "paused" | "completing" | "complete" | "error";
 export type SourceState = "idle" | "connecting" | "asking" | "queued" | "downloading" | "no_needed_parts" | "failed";
@@ -68,11 +78,13 @@ export interface Config {
   powershare_auto: boolean; chunk_selection: "rarest" | "spread" | "sequential"; countries: boolean; random_ports: boolean;
   message_filter: boolean; protection: boolean; leecher_rules: LeecherRule[]; download_validator: boolean; nat_traversal: boolean;
   server_met_url: string; nodes_dat_url: string; api_bind: string; api_token: string; web_dir: string; proxy: string; bind_address: string;
-  categories: Category[]; setup_done: boolean; profiles: Profile[]; check_updates: boolean; saved_searches: SavedSearch[]; notify: Notify;
+  categories: Category[]; setup_done: boolean; profiles: Profile[]; schedule: ScheduleRule[]; keep_awake: boolean; check_updates: boolean; saved_searches: SavedSearch[]; notify: Notify;
 }
 export interface Notify { kind: "off" | "ntfy" | "telegram" | "webhook"; url: string; token: string; chat: string }
 export interface LeecherRule { field: "nick" | "software"; pattern: string; action: "ban" | "no_upload" | "low_score" }
 export interface Profile { name: string; max_upload_kbps: number; max_download_kbps: number; upload_slots: number; max_connections: number }
+/** Days from 1 (Monday) to 7; none is every day. */
+export interface ScheduleRule { profile: string; days: number[]; from: string; to: string }
 export interface Category { name: string; incoming_dir: string }
 export type EngineEvent =
   | { type: "transfers"; downloads: Download[]; uploads: Uploads }

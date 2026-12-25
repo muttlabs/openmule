@@ -3,6 +3,7 @@
   import { del, get, post } from "../lib/api";
   import { act, app, poll } from "../lib/state.svelte";
   import type { Ipv6State, LogEntry, Server } from "../lib/types";
+  import Diagnosis from "../lib/Diagnosis.svelte";
   import ColumnHead from "../lib/ColumnHead.svelte";
   import { byNum, byText, Columns } from "../lib/columns.svelte";
   import { openMenu } from "../lib/menu.svelte";
@@ -75,13 +76,7 @@
       <div><h1>{t("Network")}</h1><p>{t("openmule uses eD2K servers and the serverless Kad network together.")}</p></div>
     </div>
 
-    {#if s?.issues.length}
-      <div class="issues">
-        {#each s.issues as i (i.code)}
-          <div class="issue"><div><strong>{t(i.message)}</strong><p>{t(i.fix)}</p></div></div>
-        {/each}
-      </div>
-    {/if}
+    <Diagnosis />
 
     <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(280px,1fr))">
       <div class="panel">

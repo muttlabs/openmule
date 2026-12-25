@@ -1,14 +1,15 @@
 <script lang="ts">
-  import { conn, del, get, post, put } from "../lib/api";
+  import { conn, del, get, mediaUrl, post, put } from "../lib/api";
   import { copy } from "../lib/format";
   import { act, app, fail, toast } from "../lib/state.svelte";
   import Switch from "../lib/Switch.svelte";
   import Wizard from "../lib/Wizard.svelte";
   import { confirmIt } from "../lib/ask.svelte";
   import FolderButton from "../lib/FolderButton.svelte";
+  import { atSignIn, local, restart as restartApp } from "../lib/desktop";
   import Icon from "../lib/Icon.svelte";
   import { lang, languages, setLanguage, t } from "../lib/i18n";
-  import type { Config } from "../lib/types";
+  import type { Config, ScheduleRule } from "../lib/types";
 
   let cfg = $state<Config | null>(null);
   // Requiring obfuscation means using it (the engine does the same).
@@ -52,6 +53,45 @@
     loadTokens();
   };
   const unsaved = t("Nothing changes until you save.");
+  // Only in the desktop app; changed at once, as it is the system's setting and not openmule's.
+  let signIn = $state(false);
+  let signInNow = false;
+  if (local) atSignIn.get().then((on) => (signIn = signInNow = on), () => {});
+  $effect(() => {
+    if (signIn === signInNow) return;
+    signInNow = signIn;
+    atSignIn.set(signIn).catch((e) => { signIn = signInNow = !signInNow; fail(e); });
+  });
+
+  function backup() {
+    const a = document.createElement("a");
+    a.href = mediaUrl("/backup");
+    a.click();
+  }
+  async function restore(e: Event & { currentTarget: HTMLInputElement }) {
+    const picker = e.currentTarget;
+    const file = picker.files?.[0];
+    if (!file) return;
+    const yes = await confirmIt({ title: t("Restore this backup?"), ok: t("Restore"),
+      body: t("Your identity, credits, statistics and settings here are replaced when openmule starts again. Downloads stay as they are, and what is replaced is kept in the data folder.") });
+    if (yes && (await act(() => post("/restore", file)))) {
+      if (local && (await confirmIt({ title: t("Restart openmule now?"), danger: false, ok: t("Restart"), no: t("Later"), body: t("The backup is put in place when openmule starts again.") })))
+        await act(restartApp);
+      else toast(t("Restart openmule to finish restoring."));
+    }
+    picker.value = "";
+  }
+
+  // Monday to Sunday in the user's language (5 January 1970 was a Monday).
+  const DAYS = [1, 2, 3, 4, 5, 6, 7].map((n) => [n, new Date((n + 3) * 864e5)] as const)
+    .map(([n, d]) => ({ n, short: d.toLocaleDateString(lang, { weekday: "short", timeZone: "UTC" }), long: d.toLocaleDateString(lang, { weekday: "long", timeZone: "UTC" }) }));
+  const toggleDay = (r: ScheduleRule, n: number) => {
+    // No days means every day: taking one out leaves the other six.
+    const days = r.days.length ? r.days : DAYS.map((d) => d.n);
+    const next = days.includes(n) ? days.filter((d) => d !== n) : [...days, n].sort();
+    if (next.length) r.days = next.length === 7 ? [] : next;
+  };
+
   const removeAt = async (list: { name: string }[], i: number, what: "category" | "profile") => {
     const name = list[i].name || t("(no name)");
     if (await confirmIt({ title: t(what === "category" ? "Remove the category “{name}”?" : "Remove the profile “{name}”?", { name }), body: unsaved, ok: t("Remove") }))
@@ -87,10 +127,10 @@
   // Sections, like the system's settings app: one at a time, found by name or by any setting in them.
   type Sec = "general" | "connections" | "folders" | "speed" | "network" | "protection" | "remote" | "advanced";
   const SECTIONS: { id: Sec; icon: string; label: string; keys: string[] }[] = [
-    { id: "general", icon: "settings", label: "General", keys: ["Your name on the network", "Language", "Connect on start", "Tell me when a new version is out", "Show where people are from", "Import from eMule or aMule…", "Version", "Messages to your phone", "Telegram", "ntfy", "Webhook"] },
+    { id: "general", icon: "settings", label: "General", keys: ["Your name on the network", "Language", "Connect on start", "Tell me when a new version is out", "Show where people are from", "Import from eMule or aMule…", "Version", ...(local ? ["Open openmule when I sign in", "Keep the computer awake while files are moving"] : []), "Backup", "Messages to your phone", "Telegram", "ntfy", "Webhook"] },
     { id: "connections", icon: "swap", label: "Connections", keys: ["This computer", "Another openmule…", "Remember this connection"] },
     { id: "folders", icon: "folder", label: "Sharing and folders", keys: ["Shared folders", "Finished downloads (Incoming)", "Downloads in progress (Temp)", "Categories", "Serve rare files first", "Which parts to download first"] },
-    { id: "speed", icon: "gauge", label: "Bandwidth", keys: ["Download limit (KB/s, 0 = none)", "Upload limit (KB/s, 0 = none)", "Upload slots", "Max connections", "Profiles"] },
+    { id: "speed", icon: "gauge", label: "Bandwidth", keys: ["Download limit (KB/s, 0 = none)", "Upload limit (KB/s, 0 = none)", "Upload slots", "Max connections", "Profiles", "Schedule"] },
     { id: "network", icon: "plug", label: "Network and ports", keys: ["Connection", "Open ports on the router automatically", "Hide my traffic from simple filters", "Only talk to clients that hide their traffic", "Use the Kad network", "Use IPv6", "Share my IPv6 address", "Find openmule on my local network", "TCP port", "UDP port", "New random ports at every start", "Proxy", "Network address to use"] },
     { id: "protection", icon: "shield", label: "Protection", keys: ["Protect me from leechers", "Rules", "Filter spam messages", "Ask before downloading a file again"] },
     { id: "remote", icon: "key", label: "Remote access", keys: ["Remote access address", "Access tokens"] },
@@ -181,10 +221,17 @@
           </div>
           <div class="group-title">{t("When openmule starts")}</div>
           <div class="group">
+            {#if local}<div class="srow"><Switch bind:checked={signIn} label={t("Open openmule when I sign in")} hint={t("It starts in the tray, without a window.")} /></div>{/if}
             <div class="srow"><Switch bind:checked={cfg.auto_connect} label={t("Connect on start")} hint={t("Log in to an eD2K server and join Kad when openmule starts.")} /></div>
             <div class="srow"><Switch bind:checked={cfg.check_updates} label={t("Tell me when a new version is out")} hint={t("Checks openmule's release page once a day. Nothing is installed without you.")} /></div>
             <div class="srow"><Switch bind:checked={cfg.countries} label={t("Show where people are from")} hint={t("A flag next to each source and upload. Downloads a free country list from DB-IP once a month.")} restart /></div>
           </div>
+          {#if local}
+            <div class="group-title">{t("While it runs")}</div>
+            <div class="group">
+              <div class="srow"><Switch bind:checked={cfg.keep_awake} label={t("Keep the computer awake while files are moving")} hint={t("The screen can still turn off, and the computer sleeps as usual once nothing moves.")} /></div>
+            </div>
+          {/if}
           <div class="group-title">{t("Messages to your phone")}</div>
           <div class="group">
             <label class="srow"><span class="lab">{t("Send them with")}<small>{t("When a download finishes, a saved search finds something or the disk is almost full.")}</small></span>
@@ -210,6 +257,13 @@
           <div class="group">
             <div class="srow"><span class="lab grow">{t("Import from eMule or aMule…")}<small>{t("Credits, servers, hashed files, shared folders and unfinished downloads.")}</small></span>
               <button type="button" class="btn" onclick={() => (importing = true)}>{t("Import…")}</button></div>
+          </div>
+          <div class="group-title">{t("Backup")}</div>
+          <div class="group">
+            <div class="srow"><span class="lab grow">{t("Save a backup")}<small>{t("Your identity, credits, servers, statistics and settings, without the downloads. Keep it safe: whoever has it can pass for you and read your tokens.")}</small></span>
+              <button type="button" class="btn" onclick={backup}>{t("Save…")}</button></div>
+            <div class="srow"><span class="lab grow">{t("Restore a backup")}<small>{t("On this computer or a new one. Don't use the same identity on two computers at once.")}</small></span>
+              <label class="btn">{t("Choose…")}<input class="sr-only" type="file" accept=".zip,application/zip" onchange={restore} /></label></div>
           </div>
           <div class="group-title">openmule</div>
           <div class="group">
@@ -319,6 +373,31 @@
             </div>
           </div>
           <p class="sec-hint">{t("Save these limits under a name, then switch from the top bar (for example “Night” or “Gaming”).")}</p>
+          <div class="group-title">{t("Schedule")}</div>
+          <div class="group">
+            {#each cfg.schedule as r, i (i)}
+              <div class="srow rule">
+                <select class="input" aria-label={t("Profile")} bind:value={r.profile}>
+                  {#each cfg.profiles as p (p.name)}<option value={p.name}>{p.name}</option>{/each}
+                </select>
+                <input class="input" type="time" required aria-label={t("From")} bind:value={r.from} />
+                <span class="muted">–</span>
+                <input class="input" type="time" required aria-label={t("Until")} bind:value={r.to} />
+                <span class="days">
+                  {#each DAYS as d (d.n)}
+                    {@const on = !r.days.length || r.days.includes(d.n)}
+                    <button type="button" class="chip" class:on aria-pressed={on} aria-label={d.long} onclick={() => toggleDay(r, d.n)}>{d.short}</button>
+                  {/each}
+                </span>
+                <button type="button" class="icon-btn small" aria-label={t("Remove rule")} onclick={() => cfg!.schedule.splice(i, 1)}><Icon name="close" /></button>
+              </div>
+            {/each}
+            <div class="srow foot"><button type="button" class="btn" disabled={!cfg.profiles.length}
+                onclick={() => cfg!.schedule.push({ profile: cfg!.profiles[0].name, days: [], from: "23:00", to: "08:00" })}>{t("Add a time")}</button>
+              <small>{cfg.profiles.length ? t("Uses a profile at those hours and the limits above the rest of the time. If two overlap, the first one counts.") : t("Save a profile first: the schedule switches between them.")}</small></div>
+          </div>
+          <p class="sec-hint">{t("openmule's clock says {time}.", { time: app.status?.clock ?? "–" })}
+            {#if app.status?.scheduled}{t("The schedule is using “{name}” now.", { name: app.status.scheduled })}{/if}</p>
 
         {:else if section === "network"}
           <div class="group">
