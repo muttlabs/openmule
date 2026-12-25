@@ -1,6 +1,6 @@
 # Docker
 
-A imagem é `muttlabs/openmule` no Docker Hub, para amd64,
+A imagem é `muttlabs/openmule` no Docker Hub e `ghcr.io/muttlabs/openmule` no GitHub, para amd64,
 arm64 e armv7. Tags: `latest`, `X.Y` e `X.Y.Z` para as versões normais, `X.Y.Z-rc.N` para as de
 teste.
 

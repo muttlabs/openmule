@@ -1,6 +1,7 @@
 # Docker
 
-L’image est `muttlabs/openmule` sur Docker Hub, pour amd64, arm64 et armv7. Étiquettes : `latest`, `X.Y` et `X.Y.Z` pour les versions normales,
+L’image est `muttlabs/openmule` sur Docker Hub et `ghcr.io/muttlabs/openmule` sur GitHub, pour
+amd64, arm64 et armv7. Étiquettes : `latest`, `X.Y` et `X.Y.Z` pour les versions normales,
 `X.Y.Z-rc.N` pour les versions de test.
 
 ## Le lancer
