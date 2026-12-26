@@ -87,7 +87,8 @@ export default {
   "Move my unfinished downloads here": "Mover meus downloads incompletos para cá",
   "No eMule or aMule profile found on this computer.": "Nenhum perfil do eMule ou aMule encontrado neste computador.",
   "Imported {credits} credits, {servers} servers, {known} known files, {dirs} shared folders and {downloads} downloads.": "Importados {credits} créditos, {servers} servidores, {known} arquivos conhecidos, {dirs} pastas compartilhadas e {downloads} downloads.",
-  "Restart openmule when you finish to use your old identity.": "Reinicie o openmule ao terminar para usar sua identidade antiga.",
+  "Use the same name, ports and speed limits": "Usar o mesmo nome, portas e limites de velocidade",
+  "Restart openmule when you finish, to use all of it.": "Reinicie o openmule ao terminar para usar tudo.",
   "Your folders": "Suas pastas",
   "Finished downloads go to": "Downloads concluídos vão para",
   "Folders to share (one per line, optional)": "Pastas para compartilhar (uma por linha, opcional)",
@@ -827,4 +828,7 @@ export default {
   "the backup is damaged: {name}": "o backup está danificado: {name}",
   "Schedule: using the profile {name}": "Horário: usando o perfil {name}",
   "Schedule: back to the usual limits": "Horário: de volta aos limites de sempre",
+  "Close all searches": "Fechar todas as buscas",
+  "Ready to play without cuts": "Pronto para reproduzir sem cortes",
+  "Can play without cuts in {time}": "Poderá ser reproduzido sem cortes em {time}",
 } satisfies Record<string, string>;

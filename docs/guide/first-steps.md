@@ -19,6 +19,7 @@ openmule can bring over:
 - the credits: who uploaded to you, so that you keep serving them sooner
 - your servers and shared folders
 - the files that were already hashed, so they are not read again
+- your name, ports and speed limits (the ports need a restart)
 - your unfinished downloads, which are **moved** to openmule's temporary folder
 - your identity, so that you keep the credits you earned with others (needs a restart)
 

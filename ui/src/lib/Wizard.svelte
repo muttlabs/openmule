@@ -17,22 +17,31 @@
   let profiles = $state<Profile[]>([]);
   let identity = $state(true);
   let downloads = $state(true);
+  let settings = $state(true);
   let report = $state<Report | null>(null);
   let busy = $state(false);
 
-  get<Config>("/config").then((c) => { cfg = c; shared = c.shared_dirs.join("\n"); });
+  let nick = "";
+  const lines = (text: string) => text.split("\n").map((l) => l.trim()).filter(Boolean);
+
+  get<Config>("/config").then((c) => { cfg = c; nick = c.nick; shared = c.shared_dirs.join("\n"); });
   get<Profile[]>("/import/profiles").then((p) => (profiles = p), () => {});
 
   async function importProfile(p: Profile) {
     busy = true;
-    report = (await act(() => post<Report>("/import", { path: p.path, identity, downloads }))) ?? null;
+    report = (await act(() => post<Report>("/import", { path: p.path, identity, downloads, settings }))) ?? null;
     busy = false;
-    if (report) cfg = await get<Config>("/config");
+    if (!report || !cfg) return;
+    const c = await get<Config>("/config");
+    // What was typed in the assistant stays; the folders are the imported ones and those.
+    if (cfg.nick !== nick) c.nick = cfg.nick;
+    shared = [...new Set([...lines(shared), ...c.shared_dirs])].join("\n");
+    cfg = c;
   }
 
   async function finish() {
     if (!cfg) return;
-    const body = { ...cfg, shared_dirs: shared.split("\n").map((l) => l.trim()).filter(Boolean), setup_done: true };
+    const body = { ...cfg, shared_dirs: lines(shared), setup_done: true };
     if (await act(() => put("/config", body), t("All set"))) done();
   }
   const s = $derived(app.status);
@@ -52,6 +61,7 @@
       <p>{t("Bring your credits, servers, already hashed files, shared folders and unfinished downloads. Close the other client first.")}</p>
       <label><input type="checkbox" bind:checked={identity} /> {t("Keep my identity (others keep the credits they gave me; needs a restart)")}</label>
       <label><input type="checkbox" bind:checked={downloads} /> {t("Move my unfinished downloads here")}</label>
+      <label><input type="checkbox" bind:checked={settings} /> {t("Use the same name, ports and speed limits")}</label>
       {#if !profiles.length}<p class="muted">{t("No eMule or aMule profile found on this computer.")}</p>{/if}
       {#each profiles as p (p.path)}
         <div class="row" style="gap:8px"><span style="flex:1"><b>{p.client}</b> <span class="muted">{p.path}</span></span>
@@ -59,7 +69,7 @@
       {/each}
       {#if report}
         <p>{t("Imported {credits} credits, {servers} servers, {known} known files, {dirs} shared folders and {downloads} downloads.", { credits: report.credits, servers: report.servers, known: report.known_files, dirs: report.shared_dirs, downloads: report.downloads })}
-          {#if report.restart_required}<b>{t("Restart openmule when you finish to use your old identity.")}</b>{/if}</p>
+          {#if report.restart_required}<b>{t("Restart openmule when you finish, to use all of it.")}</b>{/if}</p>
         {#each report.notes as n (n)}<small class="muted">{n}</small>{/each}
       {/if}
       <div class="row"><button class="btn ghost" onclick={() => (step = 0)}>{t("Back")}</button><span style="flex:1"></span><button class="btn primary" onclick={() => (step = 2)}>{t(report ? "Next" : "Skip")}</button></div>
@@ -68,7 +78,7 @@
       <label class="field"><span>{t("Finished downloads go to")}</span><input class="input" bind:value={cfg.incoming_dir} /></label>
       <label class="field"><span>{t("Folders to share (one per line, optional)")}</span><textarea class="input" rows="3" bind:value={shared} placeholder="/home/me/Shared"></textarea>
         <small>{t("Sharing earns credits, so others let you download sooner. Avoid sharing your whole home folder.")}</small></label>
-      <div><FolderButton label={t("Add a folder…")} onpick={(p) => (shared = [...shared.split("\n").map((l) => l.trim()).filter(Boolean), p].join("\n"))} /></div>
+      <div><FolderButton label={t("Add a folder…")} onpick={(p) => (shared = [...lines(shared), p].join("\n"))} /></div>
       <div class="row"><button class="btn ghost" onclick={() => (step = profiles.length ? 1 : 0)}>{t("Back")}</button><span style="flex:1"></span><button class="btn primary" onclick={() => (step = 3)}>{t("Next")}</button></div>
     {:else}
       <h1 id="wiz-title">{t("Reachability")}</h1>

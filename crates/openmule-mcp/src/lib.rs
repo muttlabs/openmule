@@ -169,8 +169,8 @@ pub fn tools() -> Vec<Value> {
         ),
         tool(
             "import_emule",
-            "Import an eMule or aMule profile from this machine: credits, servers, known files, shared folders; optionally the identity (user hash + key, needs a restart) and unfinished downloads (moved). Without path, the first profile found.",
-            json!({ "path": { "type": "string" }, "identity": { "type": "boolean" }, "downloads": { "type": "boolean" } }),
+            "Import an eMule or aMule profile from this machine: credits, servers, known files, shared folders; optionally the identity (user hash + key, needs a restart), unfinished downloads (moved) and settings (name, ports, speed limits). Without path, the first profile found.",
+            json!({ "path": { "type": "string" }, "identity": { "type": "boolean" }, "downloads": { "type": "boolean" }, "settings": { "type": "boolean" } }),
             &[],
         ),
         tool(
@@ -272,6 +272,7 @@ pub async fn call(e: &Engine, name: &str, a: &Value) -> Result<Value, String> {
             let opts = openmule_core::migrate::ImportOptions {
                 identity: flag("identity"),
                 downloads: flag("downloads"),
+                settings: flag("settings"),
             };
             Ok(to_value(e.import_profile(&path, opts).await?))
         }

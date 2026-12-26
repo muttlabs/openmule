@@ -87,7 +87,8 @@ export default {
   "Move my unfinished downloads here": "완료되지 않은 다운로드를 여기로 옮기기",
   "No eMule or aMule profile found on this computer.": "이 컴퓨터에서 eMule 또는 aMule 프로필을 찾지 못했습니다.",
   "Imported {credits} credits, {servers} servers, {known} known files, {dirs} shared folders and {downloads} downloads.": "크레딧 {credits}개, 서버 {servers}개, 알려진 파일 {known}개, 공유 폴더 {dirs}개, 다운로드 {downloads}개를 가져왔습니다.",
-  "Restart openmule when you finish to use your old identity.": "완료한 뒤 openmule을 재시작하면 예전 ID를 사용합니다.",
+  "Use the same name, ports and speed limits": "같은 이름, 포트, 속도 제한 사용",
+  "Restart openmule when you finish, to use all of it.": "완료한 뒤 openmule을 재시작하면 모두 적용됩니다.",
   "Your folders": "폴더",
   "Finished downloads go to": "완료된 다운로드 저장 위치",
   "Folders to share (one per line, optional)": "공유할 폴더(한 줄에 하나, 선택)",
@@ -827,4 +828,7 @@ export default {
   "the backup is damaged: {name}": "백업이 손상되었습니다: {name}",
   "Schedule: using the profile {name}": "일정: 프로필 {name} 사용",
   "Schedule: back to the usual limits": "일정: 평소 제한으로 돌아감",
+  "Close all searches": "모든 검색 닫기",
+  "Ready to play without cuts": "끊김 없이 재생할 수 있음",
+  "Can play without cuts in {time}": "{time} 후 끊김 없이 재생 가능",
 } satisfies Record<string, string>;

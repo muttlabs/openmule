@@ -87,7 +87,8 @@ export default {
   "Move my unfinished downloads here": "Перенести сюда незавершённые загрузки",
   "No eMule or aMule profile found on this computer.": "Профиль eMule или aMule на этом компьютере не найден.",
   "Imported {credits} credits, {servers} servers, {known} known files, {dirs} shared folders and {downloads} downloads.": "Импортировано: кредитов {credits}, серверов {servers}, известных файлов {known}, общих папок {dirs}, загрузок {downloads}.",
-  "Restart openmule when you finish to use your old identity.": "Перезапустите openmule после завершения, чтобы использовать прежнюю личность.",
+  "Use the same name, ports and speed limits": "Использовать те же имя, порты и ограничения скорости",
+  "Restart openmule when you finish, to use all of it.": "Перезапустите openmule после завершения, чтобы всё вступило в силу.",
   "Your folders": "Ваши папки",
   "Finished downloads go to": "Завершённые загрузки сохраняются в",
   "Folders to share (one per line, optional)": "Папки для общего доступа (по одной в строке, необязательно)",
@@ -827,4 +828,7 @@ export default {
   "the backup is damaged: {name}": "копия повреждена: {name}",
   "Schedule: using the profile {name}": "Расписание: действует профиль {name}",
   "Schedule: back to the usual limits": "Расписание: снова обычные лимиты",
+  "Close all searches": "Закрыть все поиски",
+  "Ready to play without cuts": "Можно смотреть без остановок",
+  "Can play without cuts in {time}": "Без остановок можно будет смотреть через {time}",
 } satisfies Record<string, string>;

@@ -87,7 +87,8 @@ export default {
   "Move my unfinished downloads here": "Pindahkan unduhan saya yang belum selesai ke sini",
   "No eMule or aMule profile found on this computer.": "Tidak ada profil eMule atau aMule di komputer ini.",
   "Imported {credits} credits, {servers} servers, {known} known files, {dirs} shared folders and {downloads} downloads.": "Mengimpor {credits} kredit, {servers} server, {known} file dikenal, {dirs} folder bersama, dan {downloads} unduhan.",
-  "Restart openmule when you finish to use your old identity.": "Mulai ulang openmule setelah selesai untuk memakai identitas lama Anda.",
+  "Use the same name, ports and speed limits": "Pakai nama, port, dan batas kecepatan yang sama",
+  "Restart openmule when you finish, to use all of it.": "Mulai ulang openmule setelah selesai untuk memakai semuanya.",
   "Your folders": "Folder Anda",
   "Finished downloads go to": "Unduhan selesai disimpan ke",
   "Folders to share (one per line, optional)": "Folder untuk dibagikan (satu per baris, opsional)",
@@ -827,4 +828,7 @@ export default {
   "the backup is damaged: {name}": "cadangan rusak: {name}",
   "Schedule: using the profile {name}": "Jadwal: memakai profil {name}",
   "Schedule: back to the usual limits": "Jadwal: kembali ke batas biasa",
+  "Close all searches": "Tutup semua pencarian",
+  "Ready to play without cuts": "Siap diputar tanpa terputus",
+  "Can play without cuts in {time}": "Bisa diputar tanpa terputus dalam {time}",
 } satisfies Record<string, string>;

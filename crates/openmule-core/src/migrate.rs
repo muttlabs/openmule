@@ -58,6 +58,9 @@ pub struct ImportOptions {
     /// Move unfinished downloads into our temp folder.
     #[serde(default)]
     pub downloads: bool,
+    /// Take over the name, the ports (after a restart) and the speed limits.
+    #[serde(default)]
+    pub settings: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -168,6 +171,9 @@ impl Engine {
             self.save_servers();
         }
 
+        if opts.settings {
+            self.import_settings(&ini, &mut rep);
+        }
         self.import_known(dir, &mut rep);
         self.import_shared_dirs(dir, &ini, &mut rep)?;
         if opts.downloads {
@@ -213,6 +219,28 @@ impl Engine {
         }
         drop(st);
         self.save_known();
+    }
+
+    /// The name, ports and speed limits; [`Self::import_shared_dirs`] saves them.
+    fn import_settings(&self, ini: &str, rep: &mut ImportReport) {
+        let mut c = self.cfg();
+        // Both clients use their web address as the name until the user picks one.
+        if let Some(nick) = ini_value(ini, "Nick").filter(|n| !n.starts_with("http")) {
+            c.nick = nick;
+        }
+        let port = |key| ini_value(ini, key).and_then(|v| v.parse::<u16>().ok().filter(|p| *p > 0));
+        c.tcp_port = port("Port").unwrap_or(c.tcp_port);
+        c.udp_port = port("UDPPort").unwrap_or(c.udp_port);
+        // KiB/s like ours; "no limit" is 0, 65535, 4294967295 or -1.
+        let limit = |key| {
+            let v = ini_value(ini, key)?.parse::<i64>().ok()?;
+            Some(u32::try_from(v).ok().filter(|v| *v < 65_535).unwrap_or(0))
+        };
+        c.max_upload_kbps = limit("MaxUpload").unwrap_or(c.max_upload_kbps);
+        c.max_download_kbps = limit("MaxDownload").unwrap_or(c.max_download_kbps);
+        rep.restart_required |= c.tcp_port != self.tcp_port || c.udp_port != self.udp_port;
+        drop(c);
+        self.apply_limits();
     }
 
     fn import_shared_dirs(

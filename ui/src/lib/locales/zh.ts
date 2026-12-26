@@ -87,7 +87,8 @@ export default {
   "Move my unfinished downloads here": "把未完成的下载移到这里",
   "No eMule or aMule profile found on this computer.": "在本机上未找到 eMule 或 aMule 配置。",
   "Imported {credits} credits, {servers} servers, {known} known files, {dirs} shared folders and {downloads} downloads.": "已导入 {credits} 条积分、{servers} 个服务器、{known} 个已知文件、{dirs} 个共享文件夹和 {downloads} 个下载。",
-  "Restart openmule when you finish to use your old identity.": "完成后重启 openmule 以使用旧身份。",
+  "Use the same name, ports and speed limits": "使用相同的名称、端口和速度限制",
+  "Restart openmule when you finish, to use all of it.": "完成后重启 openmule 以全部生效。",
   "Your folders": "你的文件夹",
   "Finished downloads go to": "完成的下载保存到",
   "Folders to share (one per line, optional)": "要共享的文件夹（每行一个，可选）",
@@ -827,4 +828,7 @@ export default {
   "the backup is damaged: {name}": "备份已损坏：{name}",
   "Schedule: using the profile {name}": "计划：使用配置 {name}",
   "Schedule: back to the usual limits": "计划：恢复平常的限制",
+  "Close all searches": "关闭所有搜索",
+  "Ready to play without cuts": "可以流畅播放",
+  "Can play without cuts in {time}": "{time}后可流畅播放",
 } satisfies Record<string, string>;

@@ -42,7 +42,10 @@ async fn imports_an_amule_profile() {
     std::fs::write(am.join("preferences.dat"), &prefs).unwrap();
     std::fs::write(
         am.join("amule.conf"),
-        format!("[eMule]\nNick=old\nTempDir={}\n", temp.display()),
+        format!(
+            "[eMule]\nNick=old\nPort=5001\nUDPPort=5002\nMaxUpload=300\nMaxDownload=-1\nTempDir={}\n",
+            temp.display()
+        ),
     )
     .unwrap();
     std::fs::write(
@@ -95,6 +98,7 @@ async fn imports_an_amule_profile() {
             ImportOptions {
                 identity: true,
                 downloads: true,
+                settings: true,
             },
         )
         .await
@@ -121,6 +125,12 @@ async fn imports_an_amule_profile() {
         "moved out of aMule's temp"
     );
     assert!(e.cfg().shared_dirs.contains(&share));
+    let c = e.cfg().clone();
+    assert_eq!(
+        (c.nick.as_str(), c.tcp_port, c.udp_port),
+        ("old", 5001, 5002)
+    );
+    assert_eq!((c.max_upload_kbps, c.max_download_kbps), (300, 0));
     let ours = std::fs::File::open(cfg.data_dir.join("known2_64.met")).unwrap();
     for (aich, leaves) in &sets {
         let at = e.state().aich_sets[aich];

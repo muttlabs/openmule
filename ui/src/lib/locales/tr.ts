@@ -87,7 +87,8 @@ export default {
   "Move my unfinished downloads here": "Yarım kalan indirmelerimi buraya taşı",
   "No eMule or aMule profile found on this computer.": "Bu bilgisayarda eMule veya aMule profili bulunamadı.",
   "Imported {credits} credits, {servers} servers, {known} known files, {dirs} shared folders and {downloads} downloads.": "{credits} kredi, {servers} sunucu, {known} bilinen dosya, {dirs} paylaşılan klasör ve {downloads} indirme içe aktarıldı.",
-  "Restart openmule when you finish to use your old identity.": "Eski kimliğinizi kullanmak için bitirdiğinizde openmule'ı yeniden başlatın.",
+  "Use the same name, ports and speed limits": "Aynı adı, portları ve hız sınırlarını kullan",
+  "Restart openmule when you finish, to use all of it.": "Hepsini kullanmak için bitirdiğinizde openmule'ı yeniden başlatın.",
   "Your folders": "Klasörleriniz",
   "Finished downloads go to": "Tamamlanan indirmelerin gideceği yer",
   "Folders to share (one per line, optional)": "Paylaşılacak klasörler (satır başına bir tane, isteğe bağlı)",
@@ -827,4 +828,7 @@ export default {
   "the backup is damaged: {name}": "yedek bozuk: {name}",
   "Schedule: using the profile {name}": "Zamanlama: {name} profili kullanılıyor",
   "Schedule: back to the usual limits": "Zamanlama: olağan sınırlara dönüldü",
+  "Close all searches": "Tüm aramaları kapat",
+  "Ready to play without cuts": "Kesintisiz oynatmaya hazır",
+  "Can play without cuts in {time}": "{time} içinde kesintisiz oynatılabilir",
 } satisfies Record<string, string>;

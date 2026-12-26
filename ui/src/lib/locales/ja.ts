@@ -87,7 +87,8 @@ export default {
   "Move my unfinished downloads here": "未完了のダウンロードをここに移動",
   "No eMule or aMule profile found on this computer.": "このコンピューターに eMule または aMule のプロファイルが見つかりません。",
   "Imported {credits} credits, {servers} servers, {known} known files, {dirs} shared folders and {downloads} downloads.": "クレジット {credits} 件、サーバー {servers} 件、既知ファイル {known} 件、共有フォルダー {dirs} 件、ダウンロード {downloads} 件をインポートしました。",
-  "Restart openmule when you finish to use your old identity.": "完了後に openmule を再起動すると、以前の ID が使われます。",
+  "Use the same name, ports and speed limits": "同じ名前、ポート、速度制限を使う",
+  "Restart openmule when you finish, to use all of it.": "完了後に openmule を再起動すると、すべて反映されます。",
   "Your folders": "フォルダー",
   "Finished downloads go to": "完了したダウンロードの保存先",
   "Folders to share (one per line, optional)": "共有するフォルダー（1 行に 1 つ、任意）",
@@ -827,4 +828,7 @@ export default {
   "the backup is damaged: {name}": "バックアップが壊れています: {name}",
   "Schedule: using the profile {name}": "スケジュール: プロファイル {name} を使用",
   "Schedule: back to the usual limits": "スケジュール: 通常の制限に戻りました",
+  "Close all searches": "すべての検索を閉じる",
+  "Ready to play without cuts": "途切れずに再生できます",
+  "Can play without cuts in {time}": "{time}後に途切れずに再生できます",
 } satisfies Record<string, string>;
