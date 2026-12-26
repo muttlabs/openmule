@@ -128,8 +128,8 @@ impl Engine {
         if opts.identity {
             match std::fs::read(dir.join("preferences.dat")) {
                 Ok(p) if p.len() >= 17 => {
-                    std::fs::write(ours.join("userhash.dat"), &p[1..17])
-                        .map_err(|e| e.to_string())?;
+                    let hash = crate::marked(p[1..17].try_into().expect("16 bytes"));
+                    std::fs::write(ours.join("userhash.dat"), hash).map_err(|e| e.to_string())?;
                     if dir.join("cryptkey.dat").is_file() {
                         std::fs::copy(dir.join("cryptkey.dat"), ours.join("cryptkey.dat"))
                             .map_err(|e| e.to_string())?;

@@ -114,9 +114,12 @@ async fn imports_an_amule_profile() {
         1,
         "the missing folder is reported: {rep:?}"
     );
+    // As aMule shows it to others.
+    let mut marked = user;
+    (marked.0[5], marked.0[14]) = (14, 111);
     assert_eq!(
         std::fs::read(cfg.data_dir.join("userhash.dat")).unwrap(),
-        user.0
+        marked.0
     );
     assert_eq!(e.state().credits[&peer].downloaded, 7_000_000);
     assert!(e.state().downloads.contains_key(&file));

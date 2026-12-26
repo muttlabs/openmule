@@ -824,6 +824,13 @@ fn ipv6_udp(port: u16) -> std::io::Result<tokio::net::UdpSocket> {
     tokio::net::UdpSocket::from_std(ipv6_socket(socket2::Type::DGRAM, port)?.into())
 }
 
+/// eMule marks its user hashes. aMule only does it on loading them, not in its file.
+fn marked(mut user_hash: [u8; 16]) -> [u8; 16] {
+    user_hash[5] = 14;
+    user_hash[14] = 111;
+    user_hash
+}
+
 fn load_or_create_user_hash(dir: &std::path::Path) -> std::io::Result<Md4Hash> {
     let p = dir.join("userhash.dat");
     match std::fs::read(&p) {
@@ -839,10 +846,7 @@ fn load_or_create_user_hash(dir: &std::path::Path) -> std::io::Result<Md4Hash> {
             return Err(std::io::Error::new(e.kind(), msg));
         }
     }
-    // eMule marks its hashes: byte 5 = 14 and byte 14 = 111.
-    let mut h: [u8; 16] = util::random_bytes();
-    h[5] = 14;
-    h[14] = 111;
+    let h = marked(util::random_bytes());
     let _ = util::write_atomic(&p, &h);
     Ok(Md4Hash(h))
 }
