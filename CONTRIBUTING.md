@@ -79,6 +79,10 @@ cargo test --workspace
 cd ui && npm run check && npm test
 ```
 
+`crates/openmule-core/tests/robustness.rs` feeds mutated input to every parser and to a running engine.
+Add new parsers there. CI repeats it every night with other inputs and many more rounds; the log gives
+the `OPENMULE_FUZZ_SEED` and `OPENMULE_FUZZ_ROUNDS` to reproduce a failure.
+
 `scripts/interop-amule.sh` transfers files both ways between openmule and a real aMule
 in Docker. Run it when you change the protocol code.
 
