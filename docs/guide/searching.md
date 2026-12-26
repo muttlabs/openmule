@@ -16,7 +16,7 @@ narrow the list you already got.
 ## Tabs
 
 Each search opens in its own tab. Searching for the same thing again refreshes its tab. Close
-one with its **×**, a middle click or the Delete key. Past twelve tabs, the oldest close by
+one with its **×**, a middle click or the Delete key, or all with *Close all searches*. Past twelve tabs, the oldest close by
 themselves. All windows connected to the same openmule show the same tabs.
 
 ## Likely fakes

@@ -388,7 +388,7 @@
               <span style="--c:var(--part-active);--b:var(--part-done)">{t("Partly downloaded")}</span>
               <span style="--c:var(--part-none)">{t("Still missing")}</span>
             </div>
-            {#if playable(d.name) && (d.path || (d.status !== "complete" && d.completed > 0))}{#key d.hash}<Inside hash={d.hash} partial={d.status !== "complete"} />{/key}{/if}
+            {#if playable(d.name) && (d.path || (d.status !== "complete" && d.completed > 0))}{#key d.hash}<Inside hash={d.hash} download={d.status === "complete" ? undefined : d} />{/key}{/if}
           </div>
           <dl class="kv4">
             <dt>{t("Progress")}</dt><dd>{(d.progress * 100).toLocaleString(lang, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} % · {t("{done} of {size}", { done: bytes(d.completed), size: bytes(d.size) })}</dd>

@@ -102,6 +102,13 @@
     else { search = null; asked = null; showing = -1; }
   }
 
+  function closeAll() {
+    search = null; // so that closing one doesn't load the next
+    clearTimeout(timer);
+    for (const x of [...tabs]) closeTab(x.id);
+    asked = null; showing = -1;
+  }
+
   function tabKeys(e: KeyboardEvent, i: number) {
     const to = e.key === "ArrowRight" ? i + 1 : e.key === "ArrowLeft" ? i - 1 : -2;
     if (e.key === "Delete") closeTab(tabs[i].id);
@@ -358,6 +365,7 @@
             <button class="close" aria-label={t("Close {name}", { name: x.text })} onclick={() => closeTab(x.id)}>×</button>
           </span>
         {/each}
+        {#if tabs.length > 1}<button class="btn small ghost" style="align-self:center;flex:none" onclick={closeAll}>{t("Close all searches")}</button>{/if}
       </div>
     {/if}
     {#if search}

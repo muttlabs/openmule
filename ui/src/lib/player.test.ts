@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { follows, kindOf, playable, position, setPosition, siblings, ways, type MediaInfo } from "./player";
+import { follows, kindOf, playable, playableIn, position, setPosition, siblings, ways, type MediaInfo } from "./player";
 
 const yes = () => true;
 // A Chrome without HEVC: no AC-3 anywhere.
@@ -59,5 +59,25 @@ describe("what comes next", () => {
   });
   it("knows what it can show", () => {
     expect(["a.JPG", "b.pdf", "c.nfo", "d.rar", "e.svg", "f.exe", "g"].map(kindOf)).toEqual(["image", "pdf", "text", "archive", null, null, null]);
+  });
+});
+
+describe("playing while it downloads", () => {
+  const PART = 9_728_000;
+  const of = (parts: string, rate: number, preview = true) => ({ size: parts.length * PART, parts, rate, preview });
+  it("waits until the rest arrives in time", () => {
+    // 10 s per part to play; at this speed (after the margin) also 10 s per part to arrive.
+    const rate = PART / 10 / 0.8;
+    expect(playableIn(of("##        #", rate), 110)).toBe(0);
+    expect(playableIn(of("          #", rate), 110)).toBeCloseTo(10);
+    // Twice as slow: the eight missing parts take 160 s, and the last is needed at 90 s.
+    expect(playableIn(of("##        #", rate / 2), 110)).toBeCloseTo(70);
+    // Parts further on don't help the hole before them.
+    expect(playableIn(of("#  ########", rate / 4), 110)).toBeCloseTo(60);
+  });
+  it("says nothing when it can't tell", () => {
+    expect(playableIn(of("##  ", 0), 60)).toBeNull();
+    expect(playableIn(of("##  ", 1e6, false), 60)).toBeNull();
+    expect(playableIn(of("##  ", 1e6), 0)).toBeNull();
   });
 });

@@ -1,6 +1,7 @@
 // How to play a file in this browser: as it is when it can, else converted by the server.
 import { ftype } from "./format";
 import { lang, t } from "./i18n";
+import type { Download } from "./types";
 
 export interface MediaInfo {
   /** Whether the server has ffmpeg; without it nothing else is known. */
@@ -14,6 +15,25 @@ export interface MediaInfo {
 }
 /** One way to play it: the file itself, or the server's stream of the given type. */
 export type Step = { file: true } | { file: false; type: string; copy: "" | "h264" | "hevc" };
+
+const PART = 9_728_000;
+/** Seconds until a file of `duration` seconds plays to the end without waiting for data, if it
+ * keeps arriving in order at this speed. Null when that can't be told. */
+export function playableIn(d: Pick<Download, "size" | "parts" | "rate" | "preview">, duration: number): number | null {
+  if (!d.preview || !(d.rate > 0) || !(duration > 0)) return null;
+  const rate = d.rate * 0.8; // some room for dips
+  const last = d.parts.length - 1;
+  const bytes = (i: number) => (i === last ? d.size - last * PART : PART);
+  let missing = 0, wait = 0;
+  // The first and last parts come first: players need both to start.
+  for (const i of new Set([0, last, ...d.parts.split("").keys()])) {
+    if (d.parts[i] === "#") continue;
+    missing += bytes(i); // a part half here counts whole: it can't be used yet
+    const needed = i === last ? 0 : (i * PART / d.size) * duration;
+    wait = Math.max(wait, missing / rate - needed);
+  }
+  return wait;
+}
 
 export type Kind = "video" | "audio" | "image" | "pdf" | "text" | "archive";
 const OTHER: Record<string, Kind> = { pdf: "pdf" };

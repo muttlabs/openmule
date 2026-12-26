@@ -7,7 +7,8 @@ programs.
 ## Videos and music
 
 Choose **Play** on a file in **Library** or **Transfers**. It works while the file
-downloads: turn on *In order, for preview* so that the beginning arrives first.
+downloads: turn on *In order, for preview* so that the beginning arrives first. The details of the
+download then tell you when it can play to the end without cuts at the current speed.
 
 - What your browser can play is sent as it is. The rest (AVI, WMV, MKV with AC-3 or DTS sound…)
   is converted on the fly with `ffmpeg`. The Docker image includes it; with the daemon, install
