@@ -8,7 +8,7 @@
 <p align="center">
   A modern, open-source client for the <b>eD2K</b> and <b>Kad</b> file-sharing networks.<br>
   Desktop app for Windows, macOS and Linux, a headless daemon, and a web UI for any browser.
-  <br><a href="https://openmule.muttlabs.io"><b>openmule.muttlabs.io</b></a>
+  <br><a href="https://openmule.net"><b>openmule.net</b></a>
 </p>
 
 <p align="center">

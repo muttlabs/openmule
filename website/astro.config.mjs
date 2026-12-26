@@ -22,7 +22,7 @@ const text = (label, translated) => ({
 const guide = (...pages) => pages.map((p) => `docs/guide/${p}`);
 
 export default defineConfig({
-  site: 'https://openmule.muttlabs.io',
+  site: 'https://openmule.net',
   redirects: {
     // Pages that were on the site before.
     '/docs/install': '/docs/',
