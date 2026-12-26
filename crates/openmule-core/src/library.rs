@@ -57,7 +57,20 @@ pub(crate) fn mtime_of(m: &std::fs::Metadata) -> u32 {
         .unwrap_or(0)
 }
 
-/// Regular, non-hidden files under `dirs` (recursively), skipping `exclude`.
+/// Folders that systems and NAS boxes keep in the root of a disk or share: recycle bins,
+/// thumbnails and the like. The user shares a disk, not what they deleted from it.
+const SYSTEM_DIRS: [&str; 7] = [
+    "$RECYCLE.BIN",
+    "RECYCLER",
+    "System Volume Information",
+    "lost+found",
+    "#recycle",
+    "@Recycle",
+    "@eaDir",
+];
+
+/// Regular, non-hidden files under `dirs` (recursively), skipping `exclude`, system folders
+/// and the unfinished downloads of other clients.
 pub fn list_files(dirs: &[PathBuf], exclude: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut stack: Vec<PathBuf> = dirs.to_vec();
@@ -70,7 +83,15 @@ pub fn list_files(dirs: &[PathBuf], exclude: &Path) -> Vec<PathBuf> {
         };
         for e in rd.flatten() {
             let p = e.path();
-            if e.file_name().to_string_lossy().starts_with('.') {
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with('.') || SYSTEM_DIRS.iter().any(|s| name.eq_ignore_ascii_case(s)) {
+                continue;
+            }
+            let part = name.strip_suffix(".bak").unwrap_or(&name);
+            if part.ends_with(".part.met")
+                || (part.ends_with(".part") && d.join(format!("{part}.met")).exists())
+            {
                 continue;
             }
             match e.file_type() {
@@ -231,7 +252,13 @@ mod tests {
         let root = std::env::temp_dir().join(format!("om-lib-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let temp = root.join("temp");
-        for d in [root.join("a/b"), root.join(".hidden"), temp.clone()] {
+        for d in [
+            root.join("a/b"),
+            root.join(".hidden"),
+            root.join("$Recycle.Bin/S-1"),
+            root.join("emule"),
+            temp.clone(),
+        ] {
             std::fs::create_dir_all(d).unwrap();
         }
         for f in [
@@ -240,11 +267,19 @@ mod tests {
             ".dot",
             ".hidden/x.txt",
             "temp/001.part",
+            "$Recycle.Bin/S-1/deleted.txt",
+            "emule/002.part",
+            "emule/002.part.met",
+            "emule/002.part.met.bak",
+            "emule/mine.part",
         ] {
             std::fs::write(root.join(f), b"x").unwrap();
         }
         let got = list_files(&[root.clone(), root.clone()], &temp);
         let _ = std::fs::remove_dir_all(&root);
-        assert_eq!(got, vec![root.join("a/b/two.txt"), root.join("one.txt")]);
+        assert_eq!(
+            got,
+            ["a/b/two.txt", "emule/mine.part", "one.txt"].map(|f| root.join(f))
+        );
     }
 }

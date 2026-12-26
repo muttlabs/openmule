@@ -7,6 +7,9 @@ for changes now.
 The first time, openmule reads every file completely to compute its hash. With a large folder
 this takes a while, and files appear as they are ready.
 
+You can share a whole disk: hidden files, recycle bins, system folders and the unfinished downloads
+of other clients are left out.
+
 Others can see and download what is in those folders. Don't share folders with personal files.
 
 ## Who gets your files
