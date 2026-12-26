@@ -14,7 +14,8 @@ equipos de tu red local no se les castiga nunca.
 
 ## Mensajes no deseados
 
-*Filtrar mensajes de spam* descarta los mensajes que llevan enlaces web o que llegan en avalancha.
+*Filtrar mensajes de spam* descarta los mensajes de desconocidos que llevan enlaces web y los que
+llegan en avalancha. *Solo mensajes de amigos* descarta todos los demás.
 
 ## Bloquear direcciones
 

@@ -196,23 +196,25 @@ pub struct HelloInfo {
     pub natt: bool,
     /// We take NAT callbacks and wakes from servers (login opt-in).
     pub nat_callback: bool,
+    /// Nobody may see the list of our shared files.
+    pub hide_shares: bool,
 }
 
 impl HelloInfo {
     fn tags(&self) -> Vec<Tag> {
         let udp = u32::from(self.kad_udp_port) << 16 | u32::from(self.udp_port);
-        // MiscOptions1: AICH, unicode, comments v1, shared files hidden, and UDP reasks
+        // MiscOptions1: AICH, unicode, comments v1, shared files hidden or not, and UDP reasks
         // (version 4) when we have a UDP port. Everything else (compression, SX1,
         // extended requests, multipacket) is announced as unsupported so peers fall back
         // to the plain request sequence.
         let udp_ver = if self.udp_port != 0 { 4 << 24 } else { 0 };
         let sui = if self.secure_ident { 3 << 16 } else { 0 };
         // AICH (version 1) lets peers repair our corrupt parts and us theirs.
-        let misc1 = 1 << 29 | 1 << 28 | udp_ver | sui | 1 << 4 | 1 << 2;
-        // MiscOptions2: SX2, crypt layer supported + requested (+ required), large files,
-        // Kad version.
+        let misc1 = 1 << 29 | 1 << 28 | udp_ver | sui | 1 << 4 | u32::from(self.hide_shares) << 2;
+        // MiscOptions2: chat captchas, SX2, crypt layer supported + requested (+ required),
+        // large files, Kad version.
         let required = if self.crypt_required { 1 << 9 } else { 0 };
-        let misc2 = 1 << 10 | required | 1 << 8 | 1 << 7 | 1 << 4 | 0x0A;
+        let misc2 = 1 << 11 | 1 << 10 | required | 1 << 8 | 1 << 7 | 1 << 4 | 0x0A;
         let (ma, mi, up) = self.version;
         let ver = OPENMULE_CLIENT_ID << 24 | ma << 17 | mi << 10 | up << 7;
         let mut tags = vec![
@@ -1061,6 +1063,103 @@ pub fn decode_part_status(r: &mut Reader<'_>) -> Result<Option<Vec<bool>>> {
 }
 
 /// Builds a client packet carrying just a file hash (+ optional extra bytes).
+/// `OP_MESSAGE`: a chat message.
+pub fn message(text: &str) -> Packet {
+    let mut w = Writer::new();
+    w.str16(text.as_bytes()).expect("short text");
+    Packet::new(proto::EDONKEY, client::MESSAGE, w.into_inner())
+}
+
+/// `OP_ASKSHAREDDIRSANS`: the names of our shared folders.
+pub fn shared_dirs(dirs: &[String]) -> Packet {
+    let mut w = Writer::new();
+    w.u32(dirs.len() as u32);
+    for d in dirs {
+        w.str16(d.as_bytes()).expect("folder names are short");
+    }
+    Packet::new(proto::EDONKEY, client::ASKSHAREDDIRSANS, w.into_inner())
+}
+
+/// Folder names as the peer wrote them: it wants them back unchanged.
+pub fn decode_shared_dirs(payload: &[u8]) -> Result<Vec<Vec<u8>>> {
+    let mut r = Reader::new(payload);
+    let n = r.u32()?;
+    if n as usize > r.remaining() / 2 {
+        return Err(Error::Invalid("folder count exceeds data"));
+    }
+    (0..n).map(|_| Ok(r.str16()?.to_vec())).collect()
+}
+
+/// `OP_ASKSHAREDFILESDIR`: asks for the files of one shared folder.
+pub fn ask_shared_dir(dir: &[u8]) -> Packet {
+    let mut w = Writer::new();
+    w.str16(dir).expect("it came with a 16-bit length");
+    Packet::new(proto::EDONKEY, client::ASKSHAREDFILESDIR, w.into_inner())
+}
+
+/// Our shared files for another client: all, or those of the folder it asked for. As many
+/// as fit in a packet. `id` and `port` are ours, 0 with a Low ID.
+pub fn shared_files(dir: Option<&[u8]>, files: &[Offer<'_>], id: u32, port: u16) -> Packet {
+    let mut list = Writer::new();
+    let mut n = 0u32;
+    let mut size = 0;
+    for f in files {
+        let mut w = Writer::new();
+        w.bytes(&f.hash.0).u32(id).u16(port);
+        let mut tags = vec![Tag::id(ft::FILENAME, TagValue::Str(f.name.to_owned()))];
+        tags.extend(size_tags(f.size, true));
+        let ty = file_type(f.name);
+        if !ty.is_empty() {
+            tags.push(Tag::id(ft::FILETYPE, TagValue::Str(ty.to_owned())));
+        }
+        tag::write_list_u32(&mut w, &tags, Form::File).expect("bounded tags");
+        let w = w.into_inner();
+        size += w.len();
+        if size > crate::packet::MAX_PACKET_SIZE - 70_000 {
+            break;
+        }
+        list.bytes(&w);
+        n += 1;
+    }
+    let mut w = Writer::new();
+    if let Some(d) = dir {
+        w.str16(d).expect("it came with a 16-bit length");
+    }
+    w.u32(n).bytes(&list.into_inner());
+    let op = match dir {
+        Some(_) => client::ASKSHAREDFILESDIRANS,
+        None => client::ASKSHAREDFILESANSWER,
+    };
+    Packet::new(proto::EDONKEY, op, w.into_inner())
+}
+
+/// The files in either answer of [`shared_files`].
+pub fn decode_shared_files(p: &Packet) -> Result<Vec<FileEntry>> {
+    let mut r = Reader::new(&p.payload);
+    if p.opcode == client::ASKSHAREDFILESDIRANS {
+        r.str16()?;
+    }
+    let n = r.u32()?;
+    if n as usize > r.remaining() / 26 {
+        return Err(Error::Invalid("file count exceeds data"));
+    }
+    (0..n).map(|_| FileEntry::read(&mut r)).collect()
+}
+
+/// The picture (BMP) in an `OP_CHATCAPTCHAREQ`; checked as little as needed to show it.
+pub fn decode_captcha(payload: &[u8]) -> Result<&[u8]> {
+    let mut r = Reader::new(payload);
+    for _ in 0..r.u8()? {
+        Tag::read_ed2k(&mut r)?;
+    }
+    let image = r.rest();
+    // eMule's own bounds.
+    if !(129..4096).contains(&image.len()) || !image.starts_with(b"BM") {
+        return Err(Error::Invalid("not a captcha"));
+    }
+    Ok(image)
+}
+
 pub fn hash_packet(proto: u8, op: u8, hash: &Md4Hash, extra: &[u8]) -> Packet {
     Packet::new(proto, op, [&hash.0[..], extra].concat())
 }
@@ -1288,6 +1387,7 @@ mod tests {
             ipv6: Some("2a01:4f8::1".parse().unwrap()),
             natt: false,
             nat_callback: false,
+            hide_shares: true,
         }
     }
 
@@ -1438,6 +1538,41 @@ mod tests {
             [&h.0[..], &[0, 0, 0, 0, 9, 0, 0, 0, 1]].concat(),
         );
         assert!(SendingPart::decode(&bad).is_err());
+    }
+
+    #[test]
+    fn shared_file_lists() {
+        let offer = |n: u8, name, size| Offer {
+            hash: Md4Hash([n; 16]),
+            name,
+            size,
+            complete: true,
+        };
+        let files = [offer(1, "a.avi", 700), offer(2, "ñ.iso", 5 << 32)];
+        for dir in [None, Some(&b"Films"[..])] {
+            let p = shared_files(dir, &files, 0, 0);
+            let back = decode_shared_files(&p).unwrap();
+            let seen: Vec<_> = back.iter().map(|f| (f.name(), f.size())).collect();
+            assert_eq!(
+                seen,
+                [(Some("a.avi"), Some(700)), (Some("ñ.iso"), Some(5 << 32))]
+            );
+            for cut in 0..p.payload.len() {
+                let cut = Packet::new(p.proto, p.opcode, p.payload[..cut].to_vec());
+                assert!(decode_shared_files(&cut).is_err());
+            }
+        }
+        // A big library is cut to what a packet holds.
+        let many: Vec<_> = (0..60_000).map(|_| offer(3, "a name.mkv", 1)).collect();
+        let p = shared_files(None, &many, 0, 0);
+        assert!(p.payload.len() < crate::packet::MAX_PACKET_SIZE);
+        assert!(decode_shared_files(&p).unwrap().len() > 20_000);
+        let dirs = decode_shared_dirs(&shared_dirs(&["Films".into(), "Música".into()]).payload);
+        assert_eq!(dirs.unwrap()[1], "Música".as_bytes());
+        assert!(decode_shared_dirs(&[255; 4]).is_err());
+        let image = [&[0][..], b"BM", &[0; 200]].concat();
+        assert_eq!(decode_captcha(&image).unwrap().len(), 202);
+        assert!(decode_captcha(b"\0<svg>").is_err());
     }
 
     #[test]

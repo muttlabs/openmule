@@ -14,7 +14,8 @@ da sua rede local nunca são punidos.
 
 ## Mensagens indesejadas
 
-*Filtrar mensagens de spam* descarta mensagens que contêm links da web ou que chegam em enxurrada.
+*Filtrar mensagens de spam* descarta mensagens de desconhecidos que contêm links da web e as que
+chegam em enxurrada. *Só mensagens de amigos* descarta todas as outras.
 
 ## Bloquear endereços
 

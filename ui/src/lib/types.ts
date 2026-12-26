@@ -11,6 +11,8 @@ export interface Status {
   server: ConnectedServer | null; server_connecting: boolean; kad: KadStatus;
   download_rate: number; upload_rate: number; downloaded_total: number; uploaded_total: number;
   shared_files: number; downloads: number; connections: number; issues: Issue[];
+  /** Chat messages nobody read yet. */
+  unread: number;
   update: { version: string; url: string } | null;
   /** Bytes left where downloads go. */
   disk_free: number | null;
@@ -29,7 +31,9 @@ export interface Diagnosis { verdict: string; outcome: Outcome; checks: { name: 
 export type Ipv6State = "off" | "no_address" | "never" | "always" | "unreachable" | "verified_by_server" | "verified_by_peer" | "waiting" | "unverified";
 export type DlStatus = "downloading" | "paused" | "completing" | "complete" | "error";
 export type SourceState = "idle" | "connecting" | "asking" | "queued" | "downloading" | "no_needed_parts" | "failed";
-export interface SourceView { address: string; country: string; state: SourceState; software: string; queue_rank: number; available_parts: number | null }
+export interface SourceView { address: string; country: string; state: SourceState; software: string; queue_rank: number; available_parts: number | null;
+  /** User hash, once known. */
+  user: string | null }
 export interface Download {
   hash: string; name: string; size: number; completed: number; progress: number; status: DlStatus;
   rate: number; eta_secs: number | null; sources: number; active_sources: number; queued_sources: number;
@@ -56,7 +60,9 @@ export interface SavedSearch {
   network: string; every_hours: number;
 }
 export interface SavedSearchView extends SavedSearch { search_id: number | null; running: boolean; new: number; last_run_secs: number | null }
-export interface Search { id: number; text: string; running: boolean; more: boolean; asked: SavedSearch; results: SearchResult[] }
+export interface Search { id: number; text: string; running: boolean; more: boolean; asked: SavedSearch; results: SearchResult[];
+  /** The files one user shares, not a search of the network. */
+  user: boolean }
 export interface SearchSummary { id: number; text: string; results: number }
 export type Priority = "very_low" | "low" | "normal" | "high" | "very_high" | "auto";
 export interface SharedFile {
@@ -67,7 +73,12 @@ export interface Note { by: string; name: string; rating: number; comment: strin
 export interface Upload {
   nick: string; software: string; address: string; country: string; file: string; file_name: string;
   transferred: number; waiting_secs: number; rank: number;
+  user: string;
 }
+export interface FriendView { user: string; nick: string; address: string; connected: boolean; last_seen: number; slot: boolean }
+export interface ChatLine { time: number; from: "me" | "them" | "note"; text: string; /** A captcha to solve (BMP, base64). */ image?: string }
+export interface ChatView { user: string; nick: string; connected: boolean; unread: number; lines: ChatLine[] }
+export interface People { friends: FriendView[]; chats: ChatView[] }
 export interface Uploads { active: Upload[]; waiting: Upload[] }
 export interface Server { address: string; name: string; description: string; users: number; files: number; failures: number; connected: boolean }
 export interface LogEntry { time: number; level: string; message: string }
@@ -76,7 +87,7 @@ export interface Config {
   shared_dirs: string[]; max_upload_kbps: number; max_download_kbps: number; speed_sense: boolean; upload_slots: number;
   max_connections: number; obfuscation: boolean; require_obfuscation: boolean; auto_connect: boolean; kad: boolean; upnp: boolean; stun: boolean; lan_discovery: boolean; ipv6: boolean; ipv6_advertise: "verified" | "always" | "never";
   powershare_auto: boolean; chunk_selection: "rarest" | "spread" | "sequential"; countries: boolean; random_ports: boolean;
-  message_filter: boolean; protection: boolean; leecher_rules: LeecherRule[]; download_validator: boolean; nat_traversal: boolean;
+  message_filter: boolean; friends_only_messages: boolean; show_shares: "nobody" | "friends" | "everybody"; protection: boolean; leecher_rules: LeecherRule[]; download_validator: boolean; nat_traversal: boolean;
   server_met_url: string; nodes_dat_url: string; api_bind: string; api_token: string; web_dir: string; proxy: string; bind_address: string;
   categories: Category[]; setup_done: boolean; profiles: Profile[]; schedule: ScheduleRule[]; keep_awake: boolean; check_updates: boolean; saved_searches: SavedSearch[]; notify: Notify;
 }
@@ -100,4 +111,5 @@ export type EngineEvent =
   | { type: "download_removed"; hash: string }
   | { type: "library"; files: number }
   | { type: "stats"; download_rate: number; upload_rate: number }
-  | { type: "message"; from: string; text: string };
+  | { type: "message"; user: string; from: string }
+  | { type: "people" };

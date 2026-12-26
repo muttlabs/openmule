@@ -68,6 +68,8 @@ const SESSION_MAX_TIME: Duration = Duration::from_secs(3600);
 pub struct UploadView {
     /// Two-letter country code, "" if unknown.
     pub country: String,
+    #[serde(serialize_with = "crate::util::ser_hash")]
+    pub user: Md4Hash,
     pub nick: String,
     pub software: String,
     pub address: String,

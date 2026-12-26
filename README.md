@@ -66,6 +66,8 @@ telemetry.
 - **Remote control and automation.** A REST API with scoped access tokens, and an
   [MCP](https://modelcontextprotocol.io) server so AI assistants can search and download
   for you. [Sonarr and Radarr](docs/guide/sonarr-radarr.md) can use it too.
+- **People, not only files.** Friends, chat and looking at what somebody shares, with other
+  openmule, eMule and aMule users.
 - **Everyday comforts.** Categories, priorities, in-order download for previews, bandwidth
   profiles on a schedule, all-time statistics, backup and restore, light and dark themes,
   14 languages.

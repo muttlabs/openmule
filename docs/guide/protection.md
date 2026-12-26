@@ -14,7 +14,8 @@ last. Computers on your local network are never punished.
 
 ## Unwanted messages
 
-*Filter spam messages* drops messages that contain web links, or that arrive in floods.
+*Filter spam messages* drops messages that contain web links and come from strangers, or that
+arrive in floods. *Messages from friends only* drops all the others.
 
 ## Blocking addresses
 

@@ -22,6 +22,7 @@ pub mod natt;
 pub mod notify;
 pub mod pcp;
 pub mod peer;
+pub mod people;
 pub mod persist;
 pub mod priority;
 pub mod protect;
@@ -147,10 +148,14 @@ pub enum Event {
         download_rate: u64,
         upload_rate: u64,
     },
+    /// Somebody wrote to us; the text is in [`Engine::people`].
     Message {
+        #[serde(serialize_with = "ser_hash")]
+        user: Md4Hash,
         from: String,
-        text: String,
     },
+    /// The friends or the conversations changed.
+    People,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize, Default)]
@@ -234,6 +239,8 @@ pub struct Search {
     pub new: std::collections::HashSet<Md4Hash>,
     /// Asked by another program: not shown among the user's searches.
     pub hidden: bool,
+    /// Not a search but the shared files of this user.
+    pub owner: Option<Md4Hash>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -244,6 +251,8 @@ pub struct SearchView {
     pub more: bool,
     /// What was asked, in the form that saves it.
     pub asked: config::SavedSearch,
+    /// These are a user's shared files, and `text` is their name.
+    pub user: bool,
     pub results: Vec<SearchResult>,
 }
 
@@ -340,6 +349,8 @@ pub struct StatusView {
     pub shared_files: usize,
     pub downloads: usize,
     pub connections: usize,
+    /// Chat messages not read yet.
+    pub unread: usize,
     pub issues: Vec<Issue>,
     pub update: Option<update::UpdateInfo>,
     /// Bytes left where downloads go: the fuller of the temp and finished folders' disks.
@@ -365,6 +376,8 @@ pub struct Ipv6Status {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct SourceView {
+    /// The user hash, once known.
+    pub user: Option<String>,
     pub address: String,
     /// Two-letter country code, "" if unknown.
     pub country: String,
@@ -485,6 +498,10 @@ pub struct State {
     /// Complete sources a requester last said it knows for each shared file.
     pub complete_reports: HashMap<Md4Hash, (u16, Instant)>,
     pub credits: HashMap<Md4Hash, Credit>,
+    pub friends: HashMap<Md4Hash, openmule_storage::friends_met::Friend>,
+    pub chats: HashMap<Md4Hash, people::Chat>,
+    /// What waits for a connection to a user.
+    pub outbox: HashMap<Md4Hash, Vec<peer::Cmd>>,
     /// Our notes for files, and those others gave, by file hash.
     pub my_notes: HashMap<Md4Hash, MyNote>,
     pub notes: HashMap<Md4Hash, Vec<Note>>,
@@ -573,8 +590,11 @@ pub struct SavedSearchView {
 
 impl State {
     /// Credit score ratio; clients that support secure identification only get
-    /// their credits once they proved their identity.
+    /// their credits once they proved their identity. A friend slot beats any wait.
     pub fn ratio(&self, user: &Md4Hash) -> f32 {
+        if self.has_friend_slot(user) {
+            return 1e6;
+        }
         if self.ident.get(user).is_some_and(|ok| !ok) {
             return 1.0;
         }
@@ -932,6 +952,14 @@ impl Engine {
         .into_iter()
         .map(|c| (c.user_hash, c))
         .collect();
+        let friends = persist::load_met(
+            &cfg.data_dir,
+            people::FRIENDS,
+            openmule_storage::friends_met::parse,
+        )
+        .into_iter()
+        .map(|f| (f.user_hash, f))
+        .collect();
         let my_notes: HashMap<String, MyNote> =
             std::fs::read_to_string(cfg.data_dir.join("notes.toml"))
                 .ok()
@@ -1009,6 +1037,9 @@ impl Engine {
                 guard: protect::Guard::default(),
                 complete_reports: HashMap::new(),
                 credits,
+                friends,
+                chats: HashMap::new(),
+                outbox: HashMap::new(),
                 my_notes,
                 notes: HashMap::new(),
                 sessions: HashMap::new(),
@@ -1234,9 +1265,16 @@ impl Engine {
 
     /// What we tell the client or server at `to` about us.
     pub fn hello_info(&self, to: IpAddr) -> HelloInfo {
-        let (mode, nick, kad, natt) = {
+        let (mode, nick, kad, natt, crypt_required, hide_shares) = {
             let c = self.cfg();
-            (c.ipv6_advertise, c.nick.clone(), c.kad, c.nat_traversal)
+            (
+                c.ipv6_advertise,
+                c.nick.clone(),
+                c.kad,
+                c.nat_traversal,
+                c.require_obfuscation,
+                c.show_shares == people::Audience::Nobody,
+            )
         };
         let (server, id, ipv6, firewalled, lan) = {
             let st = self.state();
@@ -1265,7 +1303,8 @@ impl Engine {
             server,
             version: VERSION,
             secure_ident: self.sui.is_some(),
-            crypt_required: self.cfg().require_obfuscation,
+            crypt_required,
+            hide_shares,
             ipv6,
             natt: natt && kad && firewalled && self.natt.get().is_some(),
             // The forwards are dialled over NAT-T, from the one UDP socket Kad runs.
@@ -1485,6 +1524,7 @@ impl Engine {
             shared_files: st.shared.len(),
             downloads: st.downloads.len(),
             connections: st.sessions.len(),
+            unread: st.unread(),
             issues,
             update: st.update.clone(),
             disk_free: free,
@@ -1639,6 +1679,7 @@ impl Engine {
                     started: Instant::now(),
                     new: Default::default(),
                     hidden,
+                    owner: None,
                 },
             );
             (id, server_ok, kad_ok, global_ok)
@@ -1689,6 +1730,7 @@ impl Engine {
                 network: s.network,
                 every_hours: 6,
             },
+            user: s.owner.is_some(),
             results,
         })
     }
@@ -2129,15 +2171,20 @@ impl Engine {
         hash: Md4Hash,
         force: bool,
     ) -> Result<Md4Hash, String> {
-        let r = {
+        let (r, owner) = {
             let st = self.state();
-            st.searches
-                .get(&search)
-                .and_then(|s| s.results.iter().find(|r| r.hash == hash))
-                .cloned()
+            (st.searches.get(&search))
+                .and_then(|s| {
+                    let r = s.results.iter().find(|r| r.hash == hash)?;
+                    Some((r.clone(), s.owner))
+                })
+                .ok_or("no such search result")?
+        };
+        let h = self.add_download_as(r.hash, &r.name, r.size, force)?;
+        if let Some(user) = owner {
+            self.ask_user_for(&user, h);
         }
-        .ok_or("no such search result")?;
-        self.add_download_as(r.hash, &r.name, r.size, force)
+        Ok(h)
     }
 
     pub(crate) fn add_source(
@@ -2235,6 +2282,7 @@ impl Engine {
             .sources
             .values()
             .map(|s| SourceView {
+                user: s.user_hash.map(|h| h.to_string()),
                 country: match (s.ipv6, &st.countries) {
                     (_, None) => String::new(),
                     (Some(ip), Some(c)) => c.lookup(ip.into()).unwrap_or_default(),
@@ -2852,6 +2900,7 @@ impl Engine {
                 .iter()
                 .map(|s| UploadView {
                     country: country(s.addr.ip()),
+                    user: s.user_hash,
                     nick: s.nick.clone(),
                     software: s.software.clone(),
                     address: s.addr.to_string(),
@@ -2869,6 +2918,7 @@ impl Engine {
                     let w = &st.uploads.waiting[i];
                     UploadView {
                         country: country(w.addr.ip()),
+                        user: w.user_hash,
                         nick: w.nick.clone(),
                         software: w.software.clone(),
                         address: w.addr.to_string(),
@@ -2993,6 +3043,7 @@ impl Engine {
         if let Ok(data) = openmule_storage::credits::serialize(&credits) {
             let _ = util::write_atomic(&dir.join("clients.met"), &data);
         }
+        self.save_friends();
         self.save_stats(&dir);
         self.save_servers();
     }
@@ -4718,6 +4769,7 @@ mod tests {
                     started: Instant::now(),
                     new: Default::default(),
                     hidden: false,
+                    owner: None,
                 },
             );
             st.watch_runs.entry(saved.key()).or_default().running = Some(id);

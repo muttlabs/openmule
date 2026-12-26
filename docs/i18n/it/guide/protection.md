@@ -14,7 +14,8 @@ della tua rete locale non vengono mai puniti.
 
 ## Messaggi indesiderati
 
-*Filtra i messaggi di spam* scarta i messaggi che contengono link web o che arrivano a raffica.
+*Filtra i messaggi di spam* scarta i messaggi di sconosciuti che contengono link web e quelli che
+arrivano a raffica. *Solo messaggi dagli amici* scarta tutti gli altri.
 
 ## Bloccare indirizzi
 

@@ -71,9 +71,12 @@
       const s = await get<Search>(`/searches/${id}`);
       if (showing !== id) return; // another tab was picked meanwhile
       search = s;
-      if (!asked) asked = s.asked;
-      if (tabs.some((x) => x.id === id)) askedOf.set(id, s.asked);
-      if (!text) text = s.text;
+      // A user's files are nothing to search again or save.
+      if (!s.user) {
+        if (!asked) asked = s.asked;
+        if (tabs.some((x) => x.id === id)) askedOf.set(id, s.asked);
+        if (!text) text = s.text;
+      }
       const tab = tabs.find((x) => x.id === id);
       if (tab) tab.results = s.results.length;
       if (s.running) timer = setTimeout(function again() {
@@ -152,6 +155,10 @@
       app.pendingSearch = "";
       run();
     }
+  });
+
+  $effect(() => {
+    if (app.openSearch !== null) { const id = app.openSearch; app.openSearch = null; untrack(() => refresh(id)); }
   });
 
   // Tabs follow the server's searches, so every window shows the same ones: on coming
@@ -371,7 +378,7 @@
     {#if search}
       <div class="toolbar">
         <span class="muted">
-          {t(search.results.length === 1 ? "1 result for “{text}”" : "{n} results for “{text}”", { n: search.results.length.toLocaleString(lang), text: search.text })}{#if results.length !== search.results.length}{" · "}{t("{n} shown", { n: results.length.toLocaleString(lang) })}{/if}{search.running ? ` · ${t("still searching…")}` : ""}
+          {search.user ? t("{n} files shared by {name}", { n: search.results.length.toLocaleString(lang), name: search.text }) : t(search.results.length === 1 ? "1 result for “{text}”" : "{n} results for “{text}”", { n: search.results.length.toLocaleString(lang), text: search.text })}{#if results.length !== search.results.length}{" · "}{t("{n} shown", { n: results.length.toLocaleString(lang) })}{/if}{search.running ? ` · ${t(search.user ? "waiting for their answer…" : "still searching…")}` : ""}
         </span>
         <span style="flex:1"></span>
         <label class="filter">
@@ -390,7 +397,8 @@
       </div>
       {#if results.length === 0}
         <div class="table empty">
-          {#if search.running}<h3>{t("Searching…")}</h3><p>{t("Results appear as servers and Kad nodes answer.")}</p>
+          {#if search.user && !search.results.length}<h3>{t(search.running ? "Asking for their files…" : "No files to show")}</h3><p>{t("They may not share their list: most people keep it private.")}</p>
+          {:else if search.running}<h3>{t("Searching…")}</h3><p>{t("Results appear as servers and Kad nodes answer.")}</p>
           {:else if search.results.length}<h3>{t("Nothing matches the filters")}</h3><p>{t("Clear the filter box or the checkboxes above to see all results.")}</p>
           {:else}<h3>{t("No results")}</h3><p>{t("Try fewer or different words, or another file type.")}</p>{/if}
         </div>

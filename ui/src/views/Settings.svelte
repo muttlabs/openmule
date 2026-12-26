@@ -439,7 +439,14 @@
         {:else if section === "protection"}
           <div class="group">
             <div class="srow"><Switch bind:checked={cfg.protection} label={t("Protect me from leechers")} hint={t("Bans clients that change their user hash or ask for a slot again and again, and applies your rules below.")} /></div>
-            <div class="srow"><Switch bind:checked={cfg.message_filter} label={t("Filter spam messages")} hint={t("Drops chat messages with web links and floods.")} /></div>
+            <div class="srow"><Switch bind:checked={cfg.message_filter} label={t("Filter spam messages")} hint={t("Drops chat messages with web links from strangers, and floods.")} /></div>
+            <div class="srow"><Switch bind:checked={cfg.friends_only_messages} label={t("Messages from friends only")} /></div>
+            <label class="srow"><span class="lab">{t("Who can see the list of your shared files")}<small>{t("Others can always find each file by searching; this is about the whole list.")}</small></span>
+              <select class="input" style="flex:none;width:auto" bind:value={cfg.show_shares}>
+                <option value="nobody">{t("Nobody")}</option>
+                <option value="friends">{t("Friends")}</option>
+                <option value="everybody">{t("Everybody")}</option>
+              </select></label>
             <div class="srow"><Switch bind:checked={cfg.download_validator} label={t("Ask before downloading a file again")} hint={t("When you finished or cancelled the same file before.")} /></div>
           </div>
           {#if cfg.protection}

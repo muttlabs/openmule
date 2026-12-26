@@ -16,6 +16,7 @@ Funziona come app desktop, oppure come servizio con interfaccia web su un server
 - [Download](guide/downloads.md)
 - [Libreria e condivisione](guide/library.md)
 - [Riproduzione e anteprima](guide/playing.md)
+- [Amici e messaggi](guide/friends.md)
 
 **Connessione e sicurezza**
 

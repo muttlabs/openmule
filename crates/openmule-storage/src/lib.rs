@@ -7,6 +7,7 @@
 
 pub mod collection;
 pub mod credits;
+pub mod friends_met;
 pub mod ipfilter;
 pub mod known2_met;
 pub mod known_met;

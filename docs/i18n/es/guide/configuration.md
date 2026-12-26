@@ -63,6 +63,8 @@ de `openmule.toml`, para servidores y contenedores.
 |---|---|---|
 | `protection` | `true` | protección contra leechers |
 | `message_filter` | `true` | filtro de spam de los mensajes |
+| `friends_only_messages` | `false` | aceptar solo mensajes de amigos |
+| `show_shares` | `nobody` | quién puede ver la lista de tus archivos compartidos: `nobody` (nadie), `friends` (amigos) o `everybody` (todos) |
 | `download_validator` | `true` | preguntar antes de volver a descargar un archivo |
 
 ## Acceso remoto

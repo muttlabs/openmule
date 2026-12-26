@@ -43,6 +43,11 @@ category, last-seen-complete, corrupted parts, AICH hash set.
 public key. Version `0x11` lacks the last 81 bytes. Entries unseen for
 150 days are expired.
 
+## emfriends.met
+`u8 0x0E` · `u32 n` · n × (user hash, `u32` ip, `u16` port, `u32` last seen,
+`u32` last chatted, `u32` tag count, tags). Tag `0x01` is the name. Tag `0x02`
+is the friend slot in aMule (integer) and the Kad ID in eMule (hash).
+
 ## nodes.dat
 See `crates/openmule-kad/src/nodes_dat.rs` header: v0 (count first), v1/v2
 (`0, version, count`), v3 (`0, 3, edition, count`, edition 1 = bootstrap

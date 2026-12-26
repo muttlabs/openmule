@@ -14,12 +14,13 @@ const USER_HASH: &str = "userhash.dat";
 
 /// The files of a backup. `known2_64.met` is left out: it is large and made again from the
 /// shared files.
-pub const FILES: [&str; 13] = [
+pub const FILES: [&str; 14] = [
     SETTINGS,
     USER_HASH,
     "cryptkey.dat",
     "kad.dat",
     "clients.met",
+    "emfriends.met",
     "known.met",
     "server.met",
     "nodes.dat",
@@ -65,6 +66,7 @@ fn stage(cfg: &Config, files: Vec<(String, Vec<u8>)>) -> Result<(), String> {
                 data.len() == 16
             }
             "clients.met" => openmule_storage::credits::parse(data).is_ok(),
+            "emfriends.met" => openmule_storage::friends_met::parse(data).is_ok(),
             "known.met" => openmule_storage::known_met::parse(data).is_ok(),
             "server.met" => openmule_storage::server_met::parse(data).is_ok(),
             _ => true,

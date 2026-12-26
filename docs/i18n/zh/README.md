@@ -15,6 +15,7 @@ openmule 是 eD2K 和 Kad 文件共享网络的客户端，与 eMule 和 aMule �
 - [下载](guide/downloads.md)
 - [资料库与共享](guide/library.md)
 - [播放与预览](guide/playing.md)
+- [好友和消息](guide/friends.md)
 
 **连接与安全**
 

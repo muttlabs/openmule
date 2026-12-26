@@ -2,6 +2,7 @@
 # Interoperability test against a real aMule, all in Docker:
 #   1. openmule downloads a file shared by aMule
 #   2. aMule downloads a file shared by openmule
+#   3. openmule asks aMule for the list of its shared files
 # Both copies are compared byte for byte. Needs Docker and curl; builds openmule:dev.
 #
 #   scripts/interop-amule.sh
@@ -48,7 +49,7 @@ docker stop -t 30 amule-interop-test >/dev/null
 # No sed -i.bak: aMule treats amule.conf.bak as its own backup and restores from it.
 CONF="$WORK/amule/conf/amule.conf"
 sed -e 's/^FilterLanIPs=1/FilterLanIPs=0/' -e 's/^IpFilterClients=1/IpFilterClients=0/' \
-  -e 's/^IsClientCryptLayerRequired=1/IsClientCryptLayerRequired=0/' "$CONF" >"$CONF.new"
+  -e 's/^IsClientCryptLayerRequired=1/IsClientCryptLayerRequired=0/' -e 's/^SeeShare=.*/SeeShare=0/' "$CONF" >"$CONF.new"
 mv "$CONF.new" "$CONF"
 docker start amule-interop-test >/dev/null
 wait_for 120 "amule_ready 2"
@@ -84,3 +85,13 @@ wait_for ${WAIT:-180} "cmp -s '$WORK/out/from-amule.bin' '$WORK/amule/incoming/f
 log "PASS: openmule downloaded from aMule, byte-identical"
 wait_for ${WAIT:-180} "cmp -s '$WORK/amule/incoming/from-openmule.bin' '$WORK/share/from-openmule.bin'"
 log "PASS: aMule downloaded from openmule, byte-identical"
+
+# aMule keeps its user hash after the version byte of preferences.dat, and marks it (byte 5 =
+# 14, byte 14 = 111) when it loads it.
+AMULE_USER=$(od -An -tx1 -j1 -N16 "$WORK/amule/conf/preferences.dat" | tr -d ' \n' |
+  sed -E 's/^(.{10})..(.{16})../\10e\26f/')
+api 14680 "/people/$AMULE_USER/friend" -X PUT -H 'content-type: application/json' \
+  -d "{\"address\":\"$AMULE_IP:4662\"}" >/dev/null
+LIST=$(api 14680 "/people/$AMULE_USER/browse" -X POST | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+wait_for 60 "api 14680 /searches/$LIST | grep -q from-amule.bin"
+log "PASS: aMule showed its shared files to openmule"

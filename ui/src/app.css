@@ -570,6 +570,8 @@ dialog.confirm .btn.danger { background: var(--bad); border-color: var(--bad); c
 table.list th.filler { width: auto; }
 /* A button that reads like a link, for actions in running text (the status bar). */
 .linkish { border: 0; padding: 0; background: none; font: inherit; color: var(--ed2k); cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+.linkish.plain { color: inherit; text-decoration: none; }
+.linkish.plain:hover { text-decoration: underline; }
 .linkish:disabled { color: var(--muted); cursor: default; text-decoration: none; }
 
 /* Search results: fake warnings, new results of a saved search, saved search chips. */
@@ -587,3 +589,38 @@ table.list th.filler { width: auto; }
 .toolbar.saved .chip .count { margin-inline-start: 6px; padding: 0 6px; border-radius: 9px; font-size: 11px; background: var(--ed2k-soft); color: var(--ed2k); }
 
 .statusbar .low { color: var(--bad); font-weight: 600; }
+
+/* Friends and messages: the list beside the conversation, one at a time on phones. */
+.people { display: grid; grid-template-columns: 280px minmax(0, 1fr); min-height: 0; }
+.people aside { display: flex; flex-direction: column; gap: 2px; padding: 12px; overflow-y: auto; border-inline-end: 1px solid var(--line); }
+.people aside h2 { font: 600 12px var(--font-ui); color: var(--muted); margin: 14px 8px 4px; }
+.people aside p { margin: 4px 8px; font-size: 13px; }
+.people form { display: flex; gap: 8px; }
+.people form .input { flex: 1; min-width: 0; }
+.people .mine { margin-top: auto; }
+.person { display: flex; align-items: center; gap: 10px; padding: 7px 8px; border: 0; border-radius: var(--radius-m); background: none; color: inherit; font: inherit; text-align: start; cursor: pointer; }
+.person:hover { background: var(--surface-2); }
+.person[aria-current] { background: var(--ed2k-soft); }
+.person .who { flex: 1; min-width: 0; display: grid; }
+.person .who > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.person small { color: var(--muted); font-size: 12px; }
+.person .count { padding: 0 7px; border-radius: 9px; font-size: 11px; background: var(--ed2k); color: #fff; }
+.person .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--c); flex: none; }
+.people section { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+.people section.empty { justify-content: center; }
+.people section header { display: flex; align-items: center; gap: 10px; padding: 10px 16px; border-bottom: 1px solid var(--line); }
+.people section h1 { font: 600 16px var(--font-ui); margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.people section form { padding: 12px 16px; border-top: 1px solid var(--line); }
+.people .back { display: none; }
+[dir="rtl"] .people .back svg { transform: scaleX(-1); }
+.lines { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 8px; }
+.line { max-width: 75%; align-self: flex-start; padding: 7px 12px; border-radius: 12px; background: var(--surface-2); overflow-wrap: anywhere; white-space: pre-wrap; }
+.line.me { align-self: flex-end; background: var(--ed2k-soft); }
+.line.note { align-self: center; background: none; color: var(--muted); font-size: 13px; text-align: center; }
+.line time { display: block; font-size: 11px; color: var(--muted); }
+.line img { display: block; margin: 8px auto 0; image-rendering: pixelated; min-width: 160px; background: #fff; }
+@media (max-width: 760px) {
+  .people { grid-template-columns: minmax(0, 1fr); }
+  .people:not(.chatting) section, .people.chatting aside { display: none; }
+  .people .back { display: inline-flex; }
+}

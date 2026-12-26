@@ -60,6 +60,8 @@
 |---|---|---|
 | `protection` | `true` | 防范吸血客户端 |
 | `message_filter` | `true` | 过滤垃圾消息 |
+| `friends_only_messages` | `false` | 仅接收好友的消息 |
+| `show_shares` | `nobody` | 谁可以查看你的共享文件列表：`nobody`（无人）、`friends`（好友）或 `everybody`（所有人） |
 | `download_validator` | `true` | 再次下载文件前先询问 |
 
 ## 远程访问

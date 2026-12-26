@@ -53,7 +53,7 @@ export default defineConfig({
         },
         {
           ...text('Use it', ['Usarlo', 'L’utiliser', 'Benutzen', 'Usarlo', 'Como usar', '日常使用']),
-          items: guide('searching', 'downloads', 'library', 'playing'),
+          items: guide('searching', 'downloads', 'library', 'playing', 'friends'),
         },
         {
           ...text('Connection and safety', [

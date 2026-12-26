@@ -63,6 +63,8 @@ die Schlüssel der `openmule.toml` auf, für Server und Container.
 |---|---|---|
 | `protection` | `true` | Schutz vor Leechern |
 | `message_filter` | `true` | Spamfilter für Nachrichten |
+| `friends_only_messages` | `false` | nur Nachrichten von Freunden annehmen |
+| `show_shares` | `nobody` | wer die Liste deiner freigegebenen Dateien sehen darf: `nobody` (niemand), `friends` (Freunde) oder `everybody` (alle) |
 | `download_validator` | `true` | fragen, bevor eine Datei erneut geladen wird |
 
 ## Fernzugriff

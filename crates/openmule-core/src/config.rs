@@ -87,8 +87,12 @@ pub struct Config {
     pub countries: bool,
     /// Pick new random TCP and UDP ports at every start (ports 0 = random too).
     pub random_ports: bool,
-    /// Drop chat messages with web links and floods.
+    /// Drop chat messages with web links from strangers, and floods.
     pub message_filter: bool,
+    /// Take chat messages from friends only.
+    pub friends_only_messages: bool,
+    /// Who may see the list of our shared files.
+    pub show_shares: crate::people::Audience,
     /// Anti-leecher protection: built-in checks plus `leecher_rules`.
     pub protection: bool,
     pub leecher_rules: Vec<crate::protect::Rule>,
@@ -271,6 +275,8 @@ impl Default for Config {
             countries: true,
             random_ports: false,
             message_filter: true,
+            friends_only_messages: false,
+            show_shares: Default::default(),
             protection: true,
             leecher_rules: Vec::new(),
             download_validator: true,

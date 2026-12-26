@@ -14,7 +14,8 @@ Computer in deinem lokalen Netzwerk werden nie bestraft.
 
 ## Unerwünschte Nachrichten
 
-*Spam-Nachrichten filtern* verwirft Nachrichten, die Weblinks enthalten oder in Massen kommen.
+*Spam-Nachrichten filtern* verwirft Nachrichten von Fremden, die Weblinks enthalten, und solche,
+die in Massen kommen. *Nur Nachrichten von Freunden* verwirft alle anderen.
 
 ## Adressen sperren
 

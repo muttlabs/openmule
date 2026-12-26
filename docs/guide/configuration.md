@@ -63,6 +63,8 @@ keys of `openmule.toml`, for servers and containers.
 |---|---|---|
 | `protection` | `true` | protection from leechers |
 | `message_filter` | `true` | spam filter for messages |
+| `friends_only_messages` | `false` | take messages from friends only |
+| `show_shares` | `nobody` | who can see the list of your shared files: `nobody`, `friends` or `everybody` |
 | `download_validator` | `true` | ask before downloading a file again |
 
 ## Remote access

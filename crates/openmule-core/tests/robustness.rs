@@ -17,11 +17,13 @@ use openmule_kad::nodes_dat::{self, Contact};
 use openmule_kad::packet::{self as kp, KadMsg};
 use openmule_proto::link::{Ed2kLink, FileLink};
 use openmule_proto::msg::{self, Offer, PeerHello, RequestParts, SendingPart, ServerMsg};
-use openmule_proto::opcodes::{ft, proto, st};
+use openmule_proto::opcodes::{client, ft, proto, st};
 use openmule_proto::packet::Packet;
 use openmule_proto::tag::{Tag, TagName, TagValue};
 use openmule_proto::{AichHash, AichHasher, Md4Hash, aich, crypt};
-use openmule_storage::{collection, credits, known_met, known2_met, part_met, server_met};
+use openmule_storage::{
+    collection, credits, friends_met, known_met, known2_met, part_met, server_met,
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 
@@ -185,6 +187,16 @@ fn file_samples() -> Vec<Vec<u8>> {
             public_key: vec![9; 76],
         }])
         .unwrap(),
+        friends_met::serialize(&[friends_met::Friend {
+            user_hash: hash(1),
+            ip: [1, 2, 3, 4].into(),
+            port: 4662,
+            last_seen: 1,
+            last_chatted: 2,
+            name: "bob".into(),
+            slot: true,
+        }])
+        .unwrap(),
         nodes_dat::serialize(&[contact(), contact()]),
         collection::serialize(&collection::Collection {
             name: "set".into(),
@@ -218,6 +230,10 @@ fn message_samples() -> Vec<Vec<u8>> {
     .concat();
     vec![
         msg::offer_files(&offers, 0x0403_0201, 4662, 0).payload,
+        msg::shared_dirs(&["films".into(), "music".into()]).payload,
+        msg::shared_files(None, &offers, 0x0403_0201, 4662).payload,
+        msg::shared_files(Some(b"films"), &offers, 0, 0).payload,
+        [&[0][..], b"BM", &[0; 60]].concat(),
         msg::hashset_answer(&hash(1), &[hash(2), hash(3)]).payload,
         msg::encode_part_status(Some(&[true, false, true])),
         RequestParts {
@@ -302,6 +318,11 @@ fn parsers_survive_garbage() {
         let _ = msg::decode_global_sources(&b);
         let _ = msg::ServerStatus::decode(&b);
         let _ = msg::decode_part_status(&mut openmule_proto::io::Reader::new(&b));
+        let _ = msg::decode_shared_dirs(&b);
+        let _ = msg::decode_captcha(&b);
+        for opcode in [client::ASKSHAREDFILESANSWER, client::ASKSHAREDFILESDIRANS] {
+            let _ = msg::decode_shared_files(&Packet::new(proto::EDONKEY, opcode, b.clone()));
+        }
         let _ = crypt::decrypt_kad(&b, [7; 16], 1234);
         let _ = crypt::decrypt_ed2k_udp(&b, &hash, [1, 2, 3, 4].into());
         let _ = crypt::decrypt_server_udp(&b, 77, rng.below(2) == 0);
@@ -320,6 +341,7 @@ fn parsers_survive_garbage() {
         stable(&f, server_met::parse, |v| server_met::serialize(v).ok());
         stable(&f, known_met::parse, |v| known_met::serialize(v).ok());
         stable(&f, credits::parse, |v| credits::serialize(v).ok());
+        stable(&f, friends_met::parse, |v| friends_met::serialize(v).ok());
         stable(&f, part_met::parse, |v| part_met::serialize(v).ok());
         let _ = nodes_dat::parse(&f);
         let _ = collection::parse(&f);

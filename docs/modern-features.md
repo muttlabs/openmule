@@ -80,7 +80,7 @@ S ≤ 1 week, M ≤ 1 month, L > 1 month (one developer).
 | E6 | Anti-leecher protection: hash changers, aggressive askers, user rules | Fair sharing — **done** | M |
 | E7 | Download validator for files finished or cancelled before | Fewer duplicates — **done** | S |
 | E8 | Part selection modes: rarest, spread, sequential | Swarm health or streaming — **done** | S |
-| E9 | Random ports at each start; chat spam filter | Harder to block; less spam — **done** (no chat captcha yet) | S |
+| E9 | Random ports at each start; chat spam filter | Harder to block; less spam — **done** (captchas of others are shown and answered; ours are not asked for) | S |
 | E10 | NAT traversal between LowIDs (NAT-T over QUIC and uTP, as aMule speaks it) | LowID↔LowID transfers — **done**: the ed2k-server hole punch and wake keepalive, NAT callbacks through our server and the source's own (eserver, ed2k-server 0.9.86), the Kad buddy rendezvous with endpoint hints and refreshes, the direct type 6 request, the port sweep, failure frames and QUIC over IPv6 | L |
 
 ## R7: Sonarr and Radarr

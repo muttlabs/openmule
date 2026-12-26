@@ -22,7 +22,7 @@ use tokio::time::{sleep_until, timeout};
 
 use crate::conn::{self, ConnReader, ConnWriter};
 use crate::download::{SourceState, Status};
-use crate::{Engine, Event, SessionInfo};
+use crate::{Engine, SessionInfo};
 
 #[derive(Debug)]
 pub enum Cmd {
@@ -30,6 +30,12 @@ pub enum Cmd {
     Grant,
     /// Send this packet as is (buddy relays).
     Send(Packet),
+    /// Send a chat message.
+    Message(String),
+    /// Ask for the peer's shared files, for this search.
+    Browse(u32),
+    /// Download this file from the peer too.
+    Download(Md4Hash),
 }
 
 /// This connection is a Kad buddy link.
@@ -248,6 +254,12 @@ struct Session {
     /// recovery data we asked it for.
     peer_aich: Option<AichHash>,
     aich_req: Option<(Md4Hash, u64)>,
+    /// The search the peer's shared files go to, and the answers still to come.
+    browse: Option<(u32, usize)>,
+    /// Questions about our shared files: how many, and those from a friend who has yet to
+    /// prove who they are.
+    shares_asked: u32,
+    shares_held: Vec<Packet>,
 }
 
 /// Waits for the upload limiter, except for LAN peers, which do not use the internet link.
@@ -288,6 +300,9 @@ impl Session {
             peer_key: Vec::new(),
             peer_aich: None,
             aich_req: None,
+            browse: None,
+            shares_asked: 0,
+            shares_held: Vec::new(),
         }
     }
 
@@ -300,17 +315,37 @@ impl Session {
             self.cleanup();
             return Err(err);
         }
-        self.e.state().sessions.insert(
-            self.sid,
-            SessionInfo {
-                addr: self.addr,
-                user_hash: Some(self.peer.user_hash),
-                nick: self.peer.nick.clone(),
-                software: self.peer.software(),
-                tx,
-                outgoing: self.outgoing,
-            },
-        );
+        let mut elsewhere = Vec::new();
+        {
+            let mut st = self.e.state();
+            for cmd in st.outbox.remove(&self.peer.user_hash).unwrap_or_default() {
+                let _ = tx.send(cmd);
+            }
+            // Whoever else we looked for at this address is not here any more.
+            if self.outgoing {
+                let users: Vec<_> = (st.outbox.keys())
+                    .filter(|u| st.address_of(u) == Some(self.addr))
+                    .copied()
+                    .collect();
+                for u in users {
+                    elsewhere.push((u, st.outbox.remove(&u).unwrap_or_default()));
+                }
+            }
+            st.sessions.insert(
+                self.sid,
+                SessionInfo {
+                    addr: self.addr,
+                    user_hash: Some(self.peer.user_hash),
+                    nick: self.peer.nick.clone(),
+                    software: self.peer.software(),
+                    tx,
+                    outgoing: self.outgoing,
+                },
+            );
+        }
+        for (user, cmds) in elsewhere {
+            self.e.undelivered(user, cmds);
+        }
         if self.buddy == Some(Buddy::Ours) {
             let _ = self.e.kad_tx.send(crate::kad::Cmd::BuddyUp);
         }
@@ -330,6 +365,8 @@ impl Session {
             self.peer.nick
         );
         self.cleanup();
+        let left = std::iter::from_fn(|| rx.try_recv().ok());
+        self.e.undelivered(self.peer.user_hash, left);
         res
     }
 
@@ -404,6 +441,11 @@ impl Session {
                 tracing::info!("now the Kad buddy of {}", self.addr);
             }
         }
+        self.start_download(wr).await
+    }
+
+    /// Asks for `dl_file`, if any, now that we know who the peer is.
+    async fn start_download(&mut self, wr: &mut ConnWriter) -> io::Result<()> {
         let (software, user, crypt) = (
             self.peer.software(),
             self.peer.user_hash,
@@ -458,6 +500,28 @@ impl Session {
                         self.touch();
                     }
                     Some(Cmd::Send(p)) => wr.send(&p).await?,
+                    Some(Cmd::Message(text)) => {
+                        wr.send(&msg::message(&text)).await?;
+                        self.touch();
+                    }
+                    // Busy with another file: this one waits like any other source.
+                    Some(Cmd::Download(f)) => if self.dl_file.is_none() {
+                        self.dl_file = Some(f);
+                        self.start_download(wr).await?;
+                        self.touch();
+                    },
+                    Some(Cmd::Browse(id)) => {
+                        self.browse_done();
+                        self.browse = Some((id, 1));
+                        // Clients older than eMule's extensions have one flat list.
+                        let ask = if self.peer.emule_version != 0 {
+                            op::ASKSHAREDDIRS
+                        } else {
+                            op::ASKSHAREDFILES
+                        };
+                        wr.send(&Packet::new(proto::EDONKEY, ask, Vec::new())).await?;
+                        self.touch();
+                    }
                     None => return Ok(()),
                 },
                 _ = up_turn(&self.e, self.addr), if !self.up_pending.is_empty() => {
@@ -497,6 +561,8 @@ impl Session {
         !st.uploads.is_active(self.sid)
             && !st.uploads.waiting.iter().any(|w| w.sid == Some(self.sid))
             && self.up_file.is_none()
+            && self.browse.is_none()
+            && !st.chatting(&self.peer.user_hash)
     }
 
     /// Asks the peer to prove its identity once both hellos are through.
@@ -506,6 +572,7 @@ impl Session {
             c.last_seen = crate::util::unix_now();
         }
         if self.e.sui.is_none() || self.peer.secure_ident() == 0 {
+            self.friend_seen();
             return Ok(());
         }
         let user = self.peer.user_hash;
@@ -780,13 +847,55 @@ impl Session {
                 };
                 wr.send(&msg::answer_sources2(&hash, &list)).await?;
             }
-            (proto::EDONKEY, op::ASKSHAREDFILES) | (proto::EDONKEY, op::ASKSHAREDDIRS) => {
-                wr.send(&Packet::new(
-                    proto::EDONKEY,
-                    op::ASKSHAREDDENIEDANS,
-                    Vec::new(),
-                ))
-                .await?;
+            (proto::EDONKEY, op::ASKSHAREDFILES | op::ASKSHAREDDIRS | op::ASKSHAREDFILESDIR) => {
+                // Lists are long: nobody needs them this many times.
+                self.shares_asked += 1;
+                if self.shares_asked > 1000 {
+                    return Err(io::Error::other("asks for our shared files too often"));
+                }
+                if self.sui_sent != 0 && self.e.must_prove(&self.peer.user_hash) {
+                    if self.shares_held.len() < 4 {
+                        self.shares_held.push(p);
+                    }
+                } else {
+                    self.answer_shares(wr, &p).await?;
+                }
+            }
+            (proto::EDONKEY, op::ASKSHAREDDIRSANS) => {
+                let Some((id, _)) = self.browse else {
+                    return Ok(());
+                };
+                let mut dirs = msg::decode_shared_dirs(&p.payload).map_err(invalid)?;
+                dirs.truncate(1000);
+                for d in &dirs {
+                    wr.send(&msg::ask_shared_dir(d)).await?;
+                }
+                self.browse = Some((id, dirs.len()));
+                if dirs.is_empty() {
+                    self.browse_done();
+                }
+            }
+            (proto::EDONKEY, op::ASKSHAREDFILESANSWER | op::ASKSHAREDFILESDIRANS) => {
+                let Some((id, left)) = &mut self.browse else {
+                    return Ok(());
+                };
+                let files = msg::decode_shared_files(&p).map_err(invalid)?;
+                *left = left.saturating_sub(1);
+                let done = *left == 0;
+                self.e.files_received(*id, files, done);
+                if done {
+                    self.browse = None;
+                }
+            }
+            (proto::EDONKEY, op::ASKSHAREDDENIEDANS) => {
+                if self.browse.is_some() {
+                    let nick = &self.peer.nick;
+                    self.e.log(
+                        "warn",
+                        format!("{nick} does not let you see their shared files"),
+                    );
+                    self.browse_done();
+                }
             }
             (proto::EMULE, emule::BUDDYPING) if self.buddy == Some(Buddy::Serving) => {
                 wr.send(&Packet::new(proto::EMULE, emule::BUDDYPONG, Vec::new()))
@@ -891,6 +1000,10 @@ impl Session {
                     if ok { "ok" } else { "failed" }
                 );
                 self.e.state().ident.insert(self.peer.user_hash, ok);
+                self.friend_seen();
+                for q in std::mem::take(&mut self.shares_held) {
+                    self.answer_shares(wr, &q).await?;
+                }
             }
             (proto::EMULE, emule::FWCHECKUDPREQ) => {
                 // Probe the peer's Kad UDP port(s) from ours; flag it if we already know
@@ -930,16 +1043,17 @@ impl Session {
             (proto::EDONKEY, op::MESSAGE) => {
                 let mut r = Reader::new(&p.payload);
                 let text = openmule_proto::tag::decode_str(r.str16().map_err(invalid)?);
-                let spam = self.e.cfg().message_filter
-                    && self.e.state().guard.is_spam(self.peer.user_hash, &text);
-                if spam {
-                    tracing::debug!("dropped a spam message from {}", self.peer.nick);
-                    return Ok(());
-                }
-                self.e.emit(Event::Message {
-                    from: self.peer.nick.clone(),
-                    text,
-                });
+                let user = self.peer.user_hash;
+                self.e
+                    .message_received(user, &self.peer.nick, self.addr, &text);
+            }
+            (proto::EMULE, emule::CHATCAPTCHAREQ) => {
+                let image = msg::decode_captcha(&p.payload).map_err(invalid)?;
+                self.e.captcha_received(self.peer.user_hash, image);
+            }
+            (proto::EMULE, emule::CHATCAPTCHARES) if !p.payload.is_empty() => {
+                self.e
+                    .captcha_result(self.peer.user_hash, p.payload[0] == 0);
             }
             // ----- we download from the peer
             (proto::EDONKEY, op::REQFILENAMEANSWER) => {}
@@ -1170,6 +1284,30 @@ impl Session {
             ),
         }
         Ok(())
+    }
+
+    // ------------------------------------------------------------ people
+
+    fn friend_seen(&self) {
+        self.e
+            .friend_seen(&self.peer.user_hash, &self.peer.nick, self.addr);
+    }
+
+    async fn answer_shares(&self, wr: &mut ConnWriter, q: &Packet) -> io::Result<()> {
+        let peer = &self.peer;
+        let large = peer.supports_large_files();
+        let answer = self
+            .e
+            .shares_answer(&peer.user_hash, &peer.nick, large, q)
+            .map_err(invalid)?;
+        wr.send(&answer).await
+    }
+
+    /// No more of the peer's shared files will come.
+    fn browse_done(&mut self) {
+        if let Some((id, _)) = self.browse.take() {
+            self.e.files_received(id, Vec::new(), true);
+        }
     }
 
     // ------------------------------------------------------------ download side
@@ -1784,6 +1922,7 @@ impl Session {
     }
 
     fn cleanup(&mut self) {
+        self.browse_done();
         if self.buddy == Some(Buddy::Serving) {
             let mut st = self.e.state();
             if st.buddy_serving == Some(self.sid) {

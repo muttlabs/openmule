@@ -162,6 +162,17 @@ pub fn router(e: Engine, web_dir: PathBuf) -> Router {
             "/uploads",
             get(|State(a): State<App>| async move { ok(a.e.uploads()) }),
         )
+        .route(
+            "/people",
+            get(|State(a): State<App>| async move { ok(a.e.people()) }),
+        )
+        .route(
+            "/people/{user}/friend",
+            axum::routing::put(set_friend).delete(remove_friend),
+        )
+        .route("/people/{user}/messages", post(send_message))
+        .route("/people/{user}/chat", post(read_chat).delete(close_chat))
+        .route("/people/{user}/browse", post(browse))
         .route("/config", get(get_config).put(put_config))
         .route("/backup", get(backup))
         .route(
@@ -290,8 +301,9 @@ fn needed(method: &axum::http::Method, path: &str) -> Scope {
         || path.starts_with("/api/v1/notify")
         || (path.starts_with("/api/v1/library/") && path.ends_with("/file"))
         || (path.starts_with("/api/v1/config") && method != axum::http::Method::GET);
-    // Read-only tokens are for dashboards: they see the lists, not what is in the files.
-    let contents = path.starts_with("/api/v1/media");
+    // Read-only tokens are for dashboards: they see the lists, not what is in the files or
+    // what people write.
+    let contents = path.starts_with("/api/v1/media") || path.starts_with("/api/v1/people");
     if admin {
         Scope::Admin
     } else if contents {
@@ -545,6 +557,65 @@ async fn find_notes(State(a): State<App>, Path(h): Path<String>) -> ApiResult {
     } else {
         Err(not_found())
     }
+}
+
+#[derive(Deserialize)]
+struct FriendBody {
+    nick: Option<String>,
+    /// `ip:port`, for somebody openmule has not met.
+    address: Option<String>,
+    slot: Option<bool>,
+}
+
+async fn set_friend(
+    State(a): State<App>,
+    Path(u): Path<String>,
+    Json(b): Json<FriendBody>,
+) -> ApiResult {
+    a.e.set_friend(hash(&u)?, b.nick.as_deref(), b.address.as_deref(), b.slot)
+        .map_err(bad)?;
+    ok(json!({ "ok": true }))
+}
+
+async fn remove_friend(State(a): State<App>, Path(u): Path<String>) -> ApiResult {
+    if a.e.remove_friend(&hash(&u)?) {
+        ok(json!({ "ok": true }))
+    } else {
+        Err(not_found())
+    }
+}
+
+#[derive(Deserialize)]
+struct MessageBody {
+    text: String,
+}
+
+async fn send_message(
+    State(a): State<App>,
+    Path(u): Path<String>,
+    Json(b): Json<MessageBody>,
+) -> ApiResult {
+    a.e.send_message(hash(&u)?, &b.text).map_err(bad)?;
+    ok(json!({ "ok": true }))
+}
+
+/// The conversation was read.
+async fn read_chat(State(a): State<App>, Path(u): Path<String>) -> ApiResult {
+    a.e.read_chat(&hash(&u)?);
+    ok(json!({ "ok": true }))
+}
+
+async fn close_chat(State(a): State<App>, Path(u): Path<String>) -> ApiResult {
+    if a.e.close_chat(&hash(&u)?) {
+        ok(json!({ "ok": true }))
+    } else {
+        Err(not_found())
+    }
+}
+
+/// `{"id"}`: a search whose results are the files this user shares.
+async fn browse(State(a): State<App>, Path(u): Path<String>) -> ApiResult {
+    ok(json!({ "id": a.e.browse(hash(&u)?).map_err(bad)? }))
 }
 
 async fn servers(State(a): State<App>) -> ApiResult {
@@ -1144,6 +1215,7 @@ mod tests {
         assert_eq!(needed(&Method::GET, "/api/v1/tokens"), Scope::Admin);
         assert_eq!(needed(&Method::GET, "/api/v1/media/00"), Scope::Control);
         assert_eq!(needed(&Method::GET, "/api/v1/media/zip"), Scope::Control);
+        assert_eq!(needed(&Method::GET, "/api/v1/people"), Scope::Control);
         for path in [
             "/api/v1/folders",
             "/api/v1/library/00/file",

@@ -16,6 +16,7 @@ aMule. It runs as a desktop app, or as a daemon with a web UI on a server or a N
 - [Downloads](guide/downloads.md)
 - [Library and sharing](guide/library.md)
 - [Playing and previewing](guide/playing.md)
+- [Friends and messages](guide/friends.md)
 
 **Connection and safety**
 

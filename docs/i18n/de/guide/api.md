@@ -30,6 +30,9 @@ curl -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
 | `PUT /downloads/{hash}/priority` | `{"priority": "low"}`, `normal`, `high` oder `auto` |
 | `PUT /downloads/{hash}/category` | `{"category": "…"}` |
 | `GET /library`, `GET /uploads` | freigegebene Dateien; Uploads und Warteschlange |
+| `GET /people` | Freunde und Unterhaltungen; braucht Steuerungsrechte |
+| `POST /people/{user}/messages` | eine Nachricht senden: `{"text": "…"}` |
+| `POST /people/{user}/browse` | die freigegebenen Dateien; gibt die `id` einer Suche zurück |
 | `GET /stats` | Summen, Tempokurven, Programme und Länder |
 | `GET /diagnosis`, `POST /diagnosis` | ob andere dich erreichen und was zu tun ist; erneut prüfen |
 | `GET /servers`, `POST /servers/connect` | Server |

@@ -16,6 +16,7 @@ als Desktop-App oder als Dienst mit Weboberfläche auf einem Server oder NAS.
 - [Downloads](guide/downloads.md)
 - [Bibliothek und Teilen](guide/library.md)
 - [Abspielen und Vorschau](guide/playing.md)
+- [Freunde und Nachrichten](guide/friends.md)
 
 **Verbindung und Sicherheit**
 

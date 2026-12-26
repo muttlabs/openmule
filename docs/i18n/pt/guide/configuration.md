@@ -63,6 +63,8 @@ Quase tudo pode ser mudado em **Configurações**, que tem um campo de busca. Es
 |---|---|---|
 | `protection` | `true` | proteção contra leechers |
 | `message_filter` | `true` | filtro de spam das mensagens |
+| `friends_only_messages` | `false` | aceitar só mensagens de amigos |
+| `show_shares` | `nobody` | quem pode ver a lista dos seus arquivos compartilhados: `nobody` (ninguém), `friends` (amigos) ou `everybody` (todos) |
 | `download_validator` | `true` | perguntar antes de baixar um arquivo de novo |
 
 ## Acesso remoto

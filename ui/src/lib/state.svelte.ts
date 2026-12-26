@@ -4,8 +4,8 @@ import type { Download, EngineEvent, Status, Uploads } from "./types";
 import { t } from "./i18n";
 import { confirmIt } from "./ask.svelte";
 
-export type View = "transfers" | "search" | "library" | "network" | "stats" | "settings";
-const VIEWS: View[] = ["transfers", "search", "library", "network", "stats", "settings"];
+export type View = "transfers" | "search" | "library" | "people" | "network" | "stats" | "settings";
+const VIEWS: View[] = ["transfers", "search", "library", "people", "network", "stats", "settings"];
 
 interface Toast { id: number; text: string; error: boolean }
 
@@ -45,6 +45,10 @@ export const app = $state({
   /** Bumped when a search opens or closes, or a saved search finds files: the Search
    * view then reads the list again. */
   searches: 0,
+  /** A search to show when the Search view opens. */
+  openSearch: null as number | null,
+  /** Whose conversation the People view shows. */
+  chat: null as { user: string; nick: string } | null,
   /** The latest result count a running search reported. */
   searchProgress: null as { id: number; results: number } | null,
 });
@@ -151,7 +155,10 @@ function onEvent(e: EngineEvent) {
       break;
     }
     case "message":
-      toast(`${e.from}: ${e.text}`);
+      // The open conversation shows it already.
+      if (app.view === "people" && app.chat?.user === e.user && !document.hidden) break;
+      toast(t("New message from {name}", { name: e.from }));
+      notify(t("New message"), e.from);
       break;
     // Every 2 s while they change: no need to ask for them.
     case "transfers":
@@ -175,7 +182,7 @@ function onEvent(e: EngineEvent) {
       if (e.level === "warn" || e.level === "error") toast(t(e.message), e.level === "error");
       break;
   }
-  if (e.type === "server" || e.type === "kad") refreshStatus();
+  if (e.type === "server" || e.type === "kad" || e.type === "message" || e.type === "people") refreshStatus();
   if (e.type !== "log") app.tick++;
 }
 

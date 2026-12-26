@@ -160,6 +160,16 @@ impl Engine {
             }
         }
 
+        if let Some(list) = std::fs::read(dir.join(crate::people::FRIENDS))
+            .ok()
+            .and_then(|d| openmule_storage::friends_met::parse(&d).ok())
+        {
+            let mut st = self.state();
+            for f in list {
+                st.friends.entry(f.user_hash).or_insert(f);
+            }
+        }
+
         if let Some(list) = std::fs::read(dir.join("server.met"))
             .ok()
             .and_then(|d| openmule_storage::server_met::parse(&d).ok())

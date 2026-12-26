@@ -144,17 +144,18 @@ impl Guard {
         self.verdict(user).map(|v| v.action)
     }
 
-    /// A chat message that looks like spam: a web link, or a flood from one client.
-    pub fn is_spam(&mut self, user: Md4Hash, text: &str) -> bool {
+    /// A chat message that looks like spam: a web link from a stranger, or a flood.
+    pub fn is_spam(&mut self, user: Md4Hash, text: &str, known: bool) -> bool {
         let now = Instant::now();
         let sent = self.messages.entry(user).or_default();
         sent.retain(|t| now.duration_since(*t) < Duration::from_secs(60));
         sent.push(now);
         let t = text.to_lowercase();
-        sent.len() > 5
-            || ["http://", "https://", "www.", "t.me/", "discord.gg"]
-                .iter()
-                .any(|l| t.contains(l))
+        sent.len() > if known { 60 } else { 5 }
+            || !known
+                && ["http://", "https://", "www.", "t.me/", "discord.gg"]
+                    .iter()
+                    .any(|l| t.contains(l))
     }
 }
 
@@ -196,7 +197,8 @@ mod tests {
             g.prune();
             assert!(!g.punished.contains_key(&h(2)) && g.punished.contains_key(&u));
         }
-        assert!(g.is_spam(h(5), "visit www.example.com"));
-        assert!(!g.is_spam(h(6), "thanks for the file"));
+        assert!(g.is_spam(h(5), "visit www.example.com", false));
+        assert!(!g.is_spam(h(5), "visit www.example.com", true));
+        assert!(!g.is_spam(h(6), "thanks for the file", false));
     }
 }

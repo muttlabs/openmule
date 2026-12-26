@@ -9,6 +9,7 @@
   import Transfers from "./views/Transfers.svelte";
   import Search from "./views/Search.svelte";
   import Library from "./views/Library.svelte";
+  import People from "./views/People.svelte";
   import Network from "./views/Network.svelte";
   import Stats from "./views/Stats.svelte";
   import Settings from "./views/Settings.svelte";
@@ -29,7 +30,7 @@
     ["all", "All", "transfers"], ["active", "Active", "down"], ["queued", "Queued", "queue"],
     ["sources", "No sources", "nosrc"], ["paused", "Paused", "pause"], ["completed", "Completed", "check"],
   ];
-  const tools: [View, string][] = [["search", "Search"], ["network", "Network"], ["stats", "Statistics"]];
+  const tools: [View, string][] = [["search", "Search"], ["people", "Friends"], ["network", "Network"], ["stats", "Statistics"]];
   const counts = $derived.by(() => {
     const c: Record<string, number> = { all: app.downloads.length };
     for (const d of app.downloads) {
@@ -178,7 +179,7 @@
       <h2>{t("Tools")}</h2>
       {#each tools as [id, label] (id)}
         <a href={`#/${id}`} aria-current={app.view === id ? "page" : undefined} onclick={(e) => { e.preventDefault(); navigate(id); }}>
-          <Icon name={id} />{t(label)}
+          <Icon name={id} />{t(label)}{#if id === "people" && s?.unread}<span class="count">{s.unread}</span>{/if}
         </a>
       {/each}
       <div class="spacer"></div>
@@ -215,6 +216,7 @@
       {#if app.view === "transfers"}<Transfers />
       {:else if app.view === "search"}<Search />
       {:else if app.view === "library"}<Library />
+      {:else if app.view === "people"}<People />
       {:else if app.view === "network"}<Network />
       {:else if app.view === "stats"}<Stats />
       {:else}<Settings />{/if}

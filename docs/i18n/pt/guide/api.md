@@ -29,6 +29,9 @@ curl -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
 | `PUT /downloads/{hash}/priority` | `{"priority": "low"}`, `normal`, `high` ou `auto` |
 | `PUT /downloads/{hash}/category` | `{"category": "…"}` |
 | `GET /library`, `GET /uploads` | arquivos compartilhados; envios e fila |
+| `GET /people` | amigos e conversas; exige permissão de controle |
+| `POST /people/{user}/messages` | enviar uma mensagem: `{"text": "…"}` |
+| `POST /people/{user}/browse` | os arquivos compartilhados; retorna o `id` de uma busca |
 | `GET /stats` | totais, gráficos de velocidade, programas e países |
 | `GET /diagnosis`, `POST /diagnosis` | se os outros conseguem chegar a você e o que fazer; testar de novo |
 | `GET /servers`, `POST /servers/connect` | servidores |

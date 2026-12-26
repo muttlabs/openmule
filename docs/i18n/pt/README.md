@@ -17,6 +17,7 @@ servidor ou NAS.
 - [Downloads](guide/downloads.md)
 - [Biblioteca e compartilhamento](guide/library.md)
 - [Reproduzir e pré-visualizar](guide/playing.md)
+- [Amigos e mensagens](guide/friends.md)
 
 **Conexão e segurança**
 

@@ -14,8 +14,8 @@ Les ordinateurs de votre réseau local ne sont jamais punis.
 
 ## Messages indésirables
 
-*Filtrer les messages indésirables* écarte les messages qui contiennent des liens web ou qui arrivent en
-masse.
+*Filtrer les messages indésirables* écarte les messages d’inconnus qui contiennent des liens web
+et ceux qui arrivent en masse. *Messages des amis uniquement* écarte tous les autres.
 
 ## Bloquer des adresses
 

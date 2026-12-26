@@ -27,6 +27,9 @@ curl -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
 | `PUT /downloads/{hash}/priority` | `{"priority": "low"}`、`normal`、`high` 或 `auto` |
 | `PUT /downloads/{hash}/category` | `{"category": "…"}` |
 | `GET /library`、`GET /uploads` | 共享的文件；上传和队列 |
+| `GET /people` | 好友和对话；需要控制权限 |
+| `POST /people/{user}/messages` | 发送消息：`{"text": "…"}` |
+| `POST /people/{user}/browse` | 对方的共享文件；返回一次搜索的 `id` |
 | `GET /stats` | 总量、速度图表、程序和国家 |
 | `GET /diagnosis`、`POST /diagnosis` | 别人能否连接到你以及该怎么做；重新测试 |
 | `GET /servers`、`POST /servers/connect` | 服务器 |
