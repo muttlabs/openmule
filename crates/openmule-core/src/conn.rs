@@ -84,6 +84,15 @@ impl ConnWriter {
     }
 }
 
+/// Has the system check an idle connection, so one that died unseen (the computer slept, the
+/// router forgot it) ends with an error a few minutes later instead of never.
+pub fn keep_alive(stream: &TcpStream) -> io::Result<()> {
+    let every = socket2::TcpKeepalive::new()
+        .with_time(std::time::Duration::from_secs(60))
+        .with_interval(std::time::Duration::from_secs(15));
+    socket2::SockRef::from(stream).set_tcp_keepalive(&every)
+}
+
 /// Outgoing connection. With `target` (the peer's user hash) the stream is obfuscated.
 pub async fn connect(
     stream: TcpStream,

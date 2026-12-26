@@ -185,7 +185,9 @@ async fn login(
     let obfuscated = if e.cfg().obfuscation && obf_port != 0 {
         let to = SocketAddrV4::new(*addr.ip(), obf_port);
         let r = timeout(Duration::from_secs(10), async {
-            conn::connect_server(e.dial(to.into()).await?).await
+            let s = e.dial(to.into()).await?;
+            conn::keep_alive(&s)?;
+            conn::connect_server(s).await
         })
         .await;
         match r {
@@ -210,6 +212,7 @@ async fn login(
                 .map_err(|_| {
                     std::io::Error::new(std::io::ErrorKind::TimedOut, "connect timeout")
                 })??;
+            conn::keep_alive(&s)?;
             conn::connect(s, None).await?
         }
     };
