@@ -28,6 +28,8 @@ How maintainers publish a new version.
   and the deb/rpm packages.
 - **openmuled, Docker, the web UI**: they only tell you ("openmule X is out", linking to the
   release); update the binary or `docker pull` the new image.
+- Final versions are found through the latest release's `latest.json`, so one published without
+  that file is not announced.
 - Pre-releases are only offered to those already running one, who also get the final version.
 - Both read GitHub without a login, so they only see releases once the repository is public.
 

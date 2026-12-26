@@ -9,7 +9,11 @@ use crate::{Engine, version_string};
 
 /// Where releases are published; the desktop app downloads them from here too.
 pub const REPO: &str = "https://github.com/muttlabs/openmule";
-const API: &str = "https://api.github.com/repos/muttlabs/openmule/releases";
+/// The latest final release, in the app updater's own file: small and with a length, so a cut
+/// answer shows.
+const LATEST: &str = "https://github.com/muttlabs/openmule/releases/latest/download/latest.json";
+/// Every release, for those running a test version. Over 100 KB, sent without a length.
+const ALL: &str = "https://api.github.com/repos/muttlabs/openmule/releases?per_page=10";
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct UpdateInfo {
@@ -19,12 +23,10 @@ pub struct UpdateInfo {
 
 #[derive(Deserialize)]
 struct Release {
+    #[serde(alias = "version")]
     tag_name: String,
-    html_url: String,
     #[serde(default)]
     draft: bool,
-    #[serde(default)]
-    prerelease: bool,
 }
 
 /// `"v1.2.3"` / `"1.2"` → (1, 2, 3, MAX) / (1, 2, 0, MAX); test versions sort before the final
@@ -41,24 +43,33 @@ fn parse_version(tag: &str) -> Option<(u32, u32, u32, u32)> {
     Some((n()??, n()?.unwrap_or(0), n()?.unwrap_or(0), test))
 }
 
-/// The newest release in GitHub's answer, if it is newer than `current`. Test versions are
-/// only offered to those already running one. A cut or empty answer is an error, not "nothing new".
+/// Test versions are only offered to those already running one.
+fn source(current: &str) -> &'static str {
+    if current.contains('-') { ALL } else { LATEST }
+}
+
+/// The newest release in the answer of [`source`], if it is newer than `current`. A cut or empty
+/// answer is an error, not "nothing new".
 fn newer(body: &[u8], current: &str) -> Result<Option<UpdateInfo>, String> {
-    let list: Vec<Release> =
-        serde_json::from_slice(body).map_err(|e| format!("{e} ({} bytes)", body.len()))?;
+    let list: Vec<Release> = if source(current) == ALL {
+        serde_json::from_slice(body)
+    } else {
+        serde_json::from_slice(body).map(|r| vec![r])
+    }
+    .map_err(|e| format!("{e} ({} bytes)", body.len()))?;
     if list.is_empty() {
         return Err("no releases in the answer".into());
     }
-    let tester = current.contains('-');
     Ok(list
         .into_iter()
-        .filter(|r| !r.draft && (tester || !r.prerelease))
+        .filter(|r| !r.draft)
         .filter_map(|r| Some((parse_version(&r.tag_name)?, r)))
         .max_by_key(|(v, _)| *v)
         .filter(|(v, _)| Some(*v) > parse_version(current))
-        .map(|(_, r)| UpdateInfo {
-            version: r.tag_name.trim_start_matches('v').to_owned(),
-            url: r.html_url,
+        .map(|(_, r)| {
+            let version = r.tag_name.trim_start_matches('v').to_owned();
+            let url = format!("{REPO}/releases/tag/v{version}");
+            UpdateInfo { version, url }
         }))
 }
 
@@ -73,10 +84,11 @@ pub(crate) async fn run(e: Engine) {
         }
         wait = Duration::from_secs(24 * 3600);
         if e.cfg().check_updates {
-            let answer = e.fetch(&format!("{API}?per_page=10")).await;
+            let current = version_string();
+            let answer = e.fetch(source(&current)).await;
             match answer
                 .map_err(|e| e.to_string())
-                .and_then(|body| newer(&body, &version_string()))
+                .and_then(|body| newer(&body, &current))
             {
                 Ok(found) => {
                     match &found {
@@ -110,8 +122,7 @@ mod tests {
                 .iter()
                 .map(|t| {
                     let (t, draft) = (t.trim_end_matches('!'), t.ends_with('!'));
-                    serde_json::json!({ "tag_name": t, "html_url": "https://x", "draft": draft,
-                        "prerelease": t.contains('-') })
+                    serde_json::json!({ "tag_name": t, "draft": draft })
                 })
                 .collect();
             newer(&serde_json::to_vec(&list).unwrap(), current)
@@ -121,14 +132,29 @@ mod tests {
         let rcs = ["v0.1.1-rc.9", "v0.1.1-rc.10", "v0.1.1-rc.11!"];
         assert_eq!(found(&rcs, "0.1.1-rc.2").as_deref(), Some("0.1.1-rc.10"));
         assert_eq!(found(&rcs, "0.1.1-rc.10"), None);
-        assert_eq!(found(&rcs, "0.1.0"), None, "test versions are for testers");
         assert_eq!(
             found(&["v0.1.1-rc.3", "v0.1.1"], "0.1.1-rc.3").as_deref(),
             Some("0.1.1")
         );
-        assert_eq!(found(&["v0.1.1"], "0.1.1"), None);
+        // Final versions read the updater's file, which only knows final versions.
+        assert_eq!((source("0.1.1-rc.3"), source("0.1.1")), (ALL, LATEST));
+        let latest = br#"{"version":"0.2.0","notes":"","platforms":{}}"#;
+        let url = format!("{REPO}/releases/tag/v0.2.0");
+        assert_eq!(newer(latest, "0.1.1").unwrap().unwrap().url, url);
+        assert_eq!(newer(latest, "0.2.0"), Ok(None));
         // A cut or empty answer must be asked again, not taken for "nothing new".
-        assert!(newer(br#"[{"tag_name":"v0.2.0","html"#, "0.1.1").is_err());
-        assert!(newer(b"[]", "0.1.1").is_err());
+        assert!(newer(br#"[{"tag_name":"v0.2.0","html"#, "0.1.1-rc.3").is_err());
+        assert!(newer(b"[]", "0.1.1-rc.3").is_err());
+        assert!(newer(&latest[..30], "0.1.1").is_err());
+    }
+
+    /// Needs the Internet: `cargo test -p openmule-core published -- --ignored`.
+    #[tokio::test]
+    #[ignore]
+    async fn published_releases() {
+        for old in ["0.0.1", "0.0.1-rc.1"] {
+            let body = crate::http::get(source(old)).await.unwrap();
+            assert!(newer(&body, old).unwrap().is_some(), "{old}");
+        }
     }
 }
