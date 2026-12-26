@@ -25,7 +25,15 @@ hace falta ningún servicio externo: el servidor y otros usuarios de Kad intenta
 ## Cuando no se puede
 
 Algunos proveedores ponen a muchos clientes detrás de una sola dirección (CGNAT), y entonces no
-sirve tocar el router. Puedes pedir a tu proveedor una dirección IPv4 pública, o usar una VPN que
+sirve tocar el router.
+
+openmule intenta atravesarla por sí solo, y con algunos proveedores consigue una ID alta. Cuando
+llevas un rato con ID baja, pregunta a un servidor STUN público qué puerto te da el proveedor,
+anuncia ese a las redes y mantiene abierta la conexión. El servidor STUN ve tu dirección IP y nada
+más. Para evitarlo, desactiva *Atravesar la dirección compartida de mi proveedor* en
+**Ajustes → Red y puertos**.
+
+Si no basta, puedes pedir a tu proveedor una dirección IPv4 pública, o usar una VPN que
 redirija puertos. Aparte de eso:
 
 - **IPv6** funciona a menudo cuando IPv4 no. Está activado por defecto; mira

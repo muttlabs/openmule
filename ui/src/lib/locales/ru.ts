@@ -327,6 +327,8 @@ export default {
   "Save current limits as profile": "Сохранить текущие лимиты как профиль",
   Connection: "Соединение",
   "UPnP, PCP or NAT-PMP. Gives you a High ID, so more people can send you files.": "UPnP, PCP или NAT-PMP. Даёт High ID, чтобы больше людей могли отправлять вам файлы.",
+  "Get through my provider's shared address": "Проходить через общий адрес провайдера",
+  "With a Low ID behind CGNAT, asks a public STUN server for a port of our own; the server sees your IP address. Not every provider allows it. Off while a proxy is set.": "При Low ID за CGNAT запрашивает у публичного сервера STUN собственный порт; сервер видит ваш IP-адрес. Работает не у всех провайдеров. Выключено при заданном прокси.",
   "Hide my traffic from simple filters": "Скрывать мой трафик от простых фильтров",
   "Protocol obfuscation, as in eMule and aMule.": "Обфускация протокола, как в eMule и aMule.",
   "Use the Kad network": "Использовать сеть Kad",

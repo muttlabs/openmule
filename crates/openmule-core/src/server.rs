@@ -216,7 +216,8 @@ async fn login(
             conn::connect(s, None).await?
         }
     };
-    wr.send(&msg::login_request(&e.hello_info())).await?;
+    wr.send(&msg::login_request(&e.hello_info((*addr.ip()).into())))
+        .await?;
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
@@ -610,5 +611,5 @@ fn offer(e: &Engine, id: u32, flags: u32) -> Packet {
         .filter(|o| large || o.size <= u64::from(u32::MAX))
         .take(1000)
         .collect();
-    msg::offer_files(&files, id, e.tcp_port, flags)
+    msg::offer_files(&files, id, e.public_tcp_port(), flags)
 }

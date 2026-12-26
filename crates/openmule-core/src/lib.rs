@@ -31,6 +31,7 @@ pub mod schedule;
 pub mod server;
 pub mod server_udp;
 pub mod stats;
+pub mod stun;
 pub mod sui;
 pub mod trust;
 pub mod update;
@@ -763,6 +764,10 @@ pub struct Inner {
     scan_waiting: AtomicBool,
     /// The setting for opening ports on the router changed.
     upnp_changed: tokio::sync::Notify,
+    /// The user asked to test the connection again.
+    stun_retry: tokio::sync::Notify,
+    /// Our TCP port as others see it, while [`stun`] holds one; 0 otherwise.
+    stun_port: std::sync::atomic::AtomicU16,
     pub events: broadcast::Sender<Event>,
     pub server_tx: mpsc::UnboundedSender<server::Cmd>,
     pub server_udp_tx: mpsc::UnboundedSender<server_udp::Cmd>,
@@ -858,12 +863,12 @@ impl Engine {
                 p
             }
         };
-        let mut listener = TcpListener::bind((local, pick(cfg.tcp_port))).await;
+        let mut listener = stun::listener(SocketAddrV4::new(local, pick(cfg.tcp_port))).await;
         for _ in 0..10 {
             if listener.is_ok() || !cfg.random_ports {
                 break;
             }
-            listener = TcpListener::bind((local, pick(0))).await;
+            listener = stun::listener(SocketAddrV4::new(local, pick(0))).await;
         }
         let listener = listener?;
         let tcp_port = listener.local_addr()?.port();
@@ -979,6 +984,8 @@ impl Engine {
             scan: tokio::sync::Mutex::new(()),
             scan_waiting: AtomicBool::new(false),
             upnp_changed: tokio::sync::Notify::new(),
+            stun_retry: tokio::sync::Notify::new(),
+            stun_port: std::sync::atomic::AtomicU16::new(0),
             st: Mutex::new(State {
                 servers,
                 server: None,
@@ -1083,6 +1090,7 @@ impl Engine {
         tokio::spawn(notify::run(e.clone()));
         tokio::spawn(e.clone().rescan());
         tokio::spawn(nat::map_ports(e.clone()));
+        tokio::spawn(stun::run(e.clone()));
         if e.cfg().countries {
             tokio::spawn(geo::run(e.clone()));
         }
@@ -1210,25 +1218,40 @@ impl Engine {
         openmule_kad::KadId(!id.0)
     }
 
-    pub fn hello_info(&self) -> HelloInfo {
+    /// The TCP port others reach us on.
+    pub fn public_tcp_port(&self) -> u16 {
+        match self.stun_port.load(Ordering::Relaxed) {
+            0 => self.tcp_port,
+            p => p,
+        }
+    }
+
+    /// What we tell the client or server at `to` about us.
+    pub fn hello_info(&self, to: IpAddr) -> HelloInfo {
         let (mode, nick, kad, natt) = {
             let c = self.cfg();
             (c.ipv6_advertise, c.nick.clone(), c.kad, c.nat_traversal)
         };
-        let (server, id, ipv6, firewalled) = {
+        let (server, id, ipv6, firewalled, lan) = {
             let st = self.state();
+            // Between us and them there is no NAT.
+            let lan = matches!(to, IpAddr::V4(ip) if ip.is_private() || ip.is_loopback() || st.is_lan(ip));
             let server = st
                 .server
                 .as_ref()
                 .and_then(|s| s.address.parse::<SocketAddrV4>().ok())
                 .map_or((Ipv4Addr::UNSPECIFIED, 0), |a| (*a.ip(), a.port()));
             let ipv6 = st.ipv6.advertised(mode);
-            (server, st.our_id(), ipv6, !st.reachable())
+            (server, st.our_id(), ipv6, !st.reachable(), lan)
         };
         HelloInfo {
             user_hash: self.user_hash,
             client_id: id,
-            tcp_port: self.tcp_port,
+            tcp_port: if lan {
+                self.tcp_port
+            } else {
+                self.public_tcp_port()
+            },
             // One UDP socket serves Kad and eD2K client UDP, and it only runs with Kad.
             udp_port: if kad { self.udp_port } else { 0 },
             kad_udp_port: if kad { self.udp_port } else { 0 },
@@ -2132,7 +2155,7 @@ impl Engine {
             return false;
         }
         let our = st.our_id();
-        if client_id == our && port == self.tcp_port {
+        if client_id == our && (port == self.tcp_port || port == self.public_tcp_port()) {
             return false;
         }
         let blocked = match src.ipv6 {

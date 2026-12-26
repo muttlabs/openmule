@@ -52,7 +52,8 @@ telemetry.
   the exact block with AICH and fetched again; peers that keep sending bad data are
   banned.
 - **Gets a High ID for you.** Opens its ports on the router with UPnP, PCP or NAT-PMP, checks
-  from outside that others can reach you, and explains in plain words what to do when they can't. Stuck with a Low ID, it
+  from outside that others can reach you, and explains in plain words what to do when they can't. Gets
+  through the shared address (CGNAT) of some providers. Stuck with a Low ID, it
   still reaches other Low IDs over QUIC or uTP, through a server that coordinates a hole
   punch or through the other side's Kad buddy.
 - **Move over in one step.** Imports credits, servers, already hashed files, shared folders

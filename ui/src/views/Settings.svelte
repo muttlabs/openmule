@@ -402,6 +402,7 @@
         {:else if section === "network"}
           <div class="group">
             <div class="srow"><Switch bind:checked={cfg.upnp} label={t("Open ports on the router automatically")} hint={t("UPnP, PCP or NAT-PMP. Gives you a High ID, so more people can send you files.")} /></div>
+            <div class="srow"><Switch bind:checked={cfg.stun} label={t("Get through my provider's shared address")} hint={t("With a Low ID behind CGNAT, asks a public STUN server for a port of our own; the server sees your IP address. Not every provider allows it. Off while a proxy is set.")} /></div>
             <div class="srow"><Switch bind:checked={cfg.obfuscation} label={t("Hide my traffic from simple filters")} hint={t("Protocol obfuscation, as in eMule and aMule.")} /></div>
             <div class="srow"><Switch bind:checked={cfg.require_obfuscation} label={t("Only talk to clients that hide their traffic")} hint={t("Refuses unobfuscated connections. Fewer sources, but nothing travels in the clear.")} /></div>
             <div class="srow"><Switch bind:checked={cfg.kad} label={t("Use the Kad network")} hint={t("Serverless search and sources.")} restart /></div>

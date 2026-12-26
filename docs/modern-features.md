@@ -58,6 +58,7 @@ S ≤ 1 week, M ≤ 1 month, L > 1 month (one developer).
 | N1 | IPv6 sources and Kad (aMule 3.2 wire format) | Future-proof, fewer LowIDs — **done**: TCP and UDP peers, advertising, server and Kad sources, the IPv6 server callback, IPv6 IP filter lines and IGD2 pinholes; PCP pinholes not yet | L |
 | N2 | NAT traversal: server-coordinated + Kad-buddy hole punching | LowID↔LowID transfers — **done**: the server-coordinated punch and the Kad buddy rendezvous, over QUIC or uTP, with the port sweep (see E10) | L |
 | N3 | QUIC transport between capable peers | Congestion control, multiplexing | L |
+| N4 | High ID behind a provider's shared address (CGNAT), by holding a public TCP port found with STUN | Fewer LowIDs where no router setting helps — **done** | S |
 
 ## Bridges & experiments
 | # | Feature | Value | Effort |

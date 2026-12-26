@@ -44,6 +44,7 @@ de `openmule.toml`, para servidores y contenedores.
 | `tcp_port`, `udp_port` | `4662`, `4672` | puertos |
 | `random_ports` | `false` | puertos nuevos en cada arranque |
 | `upnp` | `true` | abrir los puertos en el router |
+| `stun` | `true` | obtener un puerto público tras la dirección compartida del proveedor (CGNAT), con un servidor STUN |
 | `kad` | `true` | usar Kad |
 | `obfuscation` | `true` | ocultar el tráfico a filtros simples |
 | `require_obfuscation` | `false` | rechazar a los clientes que no lo hacen |

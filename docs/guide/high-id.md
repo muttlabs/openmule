@@ -25,8 +25,15 @@ No outside service is needed: the server and other Kad users try to reach your p
 ## When it is not possible
 
 Some providers put many customers behind one address (CGNAT), and then no router setting helps.
-You can ask your provider for a public IPv4 address, or use a VPN that forwards ports. Apart from
-that:
+
+openmule tries to get through by itself, and with some providers it gets you a High ID. When you
+have had a Low ID for a while, it asks a public STUN server which port the provider gives you, tells
+that one to the networks and keeps the connection open. The STUN server sees your IP address and
+nothing else. To avoid it, turn off *Get through my provider's shared address* under
+**Settings → Network and ports**.
+
+If that is not enough, you can ask your provider for a public IPv4 address, or use a VPN that
+forwards ports. Apart from that:
 
 - **IPv6** often works when IPv4 doesn't. It is on by default; see
   [Networks, VPN and speed](network.md).

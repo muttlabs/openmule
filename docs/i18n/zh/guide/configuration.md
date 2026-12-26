@@ -41,6 +41,7 @@
 | `tcp_port`、`udp_port` | `4662`、`4672` | 端口 |
 | `random_ports` | `false` | 每次启动使用新端口 |
 | `upnp` | `true` | 在路由器上打开端口 |
+| `stun` | `true` | 在运营商的共用地址（CGNAT）后面，通过 STUN 服务器获得公网端口 |
 | `kad` | `true` | 使用 Kad |
 | `obfuscation` | `true` | 让流量避开简单的过滤器 |
 | `require_obfuscation` | `false` | 拒绝不这样做的客户端 |

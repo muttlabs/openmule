@@ -26,7 +26,15 @@ erreichen.
 ## Wenn es nicht geht
 
 Manche Anbieter stecken viele Kunden hinter eine Adresse (CGNAT); dann hilft keine Einstellung am
-Router. Du kannst deinen Anbieter um eine öffentliche IPv4-Adresse bitten oder ein VPN nutzen, das
+Router.
+
+openmule versucht von selbst durchzukommen und verschafft dir bei manchen Anbietern eine High ID. Hast
+du eine Weile eine Low ID, fragt es einen öffentlichen STUN-Server, welchen Port dir der Anbieter gibt,
+nennt diesen den Netzwerken und hält die Verbindung offen. Der STUN-Server sieht deine IP-Adresse und
+sonst nichts. Willst du das nicht, schalte *Durch die geteilte Adresse meines Anbieters kommen* unter
+**Einstellungen → Netzwerk und Ports** aus.
+
+Reicht das nicht, kannst du deinen Anbieter um eine öffentliche IPv4-Adresse bitten oder ein VPN nutzen, das
 Ports weiterleitet. Davon abgesehen:
 
 - **IPv6** klappt oft, wenn IPv4 nicht geht. Es ist von Anfang an eingeschaltet; siehe

@@ -26,7 +26,15 @@ vos ports.
 ## Quand ce n’est pas possible
 
 Certains fournisseurs placent beaucoup de clients derrière une seule adresse (CGNAT), et aucun
-réglage du routeur n’y change rien. Vous pouvez demander à votre fournisseur une adresse IPv4
+réglage du routeur n’y change rien.
+
+openmule essaie de passer tout seul, et avec certains fournisseurs il vous obtient un High ID. Quand vous
+avez un Low ID depuis un moment, il demande à un serveur STUN public quel port vous donne le fournisseur,
+annonce celui-là aux réseaux et garde la connexion ouverte. Le serveur STUN voit votre adresse IP et rien
+d’autre. Pour l’éviter, désactivez *Traverser l'adresse partagée de mon fournisseur* dans
+**Réglages → Réseau et ports**.
+
+Si cela ne suffit pas, vous pouvez demander à votre fournisseur une adresse IPv4
 publique, ou utiliser un VPN qui redirige des ports. En dehors de cela :
 
 - **IPv6** marche souvent quand IPv4 ne marche pas. Il est activé par défaut ; voyez

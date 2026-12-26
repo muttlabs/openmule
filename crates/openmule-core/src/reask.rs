@@ -57,7 +57,7 @@ pub fn wrap(e: &Engine, p: &Packet, peer: Option<&Md4Hash>, to: IpAddr) -> Vec<u
 /// stream (the NAT-T transports in the options byte).
 pub fn direct_callback(e: &Engine, natt: bool) -> Packet {
     let mut w = Writer::new();
-    w.u16(e.tcp_port);
+    w.u16(e.public_tcp_port());
     w.bytes(&e.user_hash.0);
     // Crypt layer supported and requested.
     // Bit 2: required.

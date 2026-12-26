@@ -24,7 +24,14 @@ serve nessun servizio esterno: il server e altri utenti di Kad provano a raggiun
 ## Quando non è possibile
 
 Alcuni operatori mettono molti clienti dietro un solo indirizzo (CGNAT), e allora nessuna
-impostazione del router serve. Puoi chiedere al tuo operatore un indirizzo IPv4 pubblico, o usare una
+impostazione del router serve.
+
+openmule prova a passare da solo, e con alcuni operatori ti ottiene un High ID. Quando hai un Low ID da
+un po’, chiede a un server STUN pubblico quale porta ti dà l’operatore, comunica quella alle reti e tiene
+aperta la connessione. Il server STUN vede il tuo indirizzo IP e nient’altro. Per evitarlo, disattiva
+*Attraversa l'indirizzo condiviso del mio operatore* in **Impostazioni → Rete e porte**.
+
+Se non basta, puoi chiedere al tuo operatore un indirizzo IPv4 pubblico, o usare una
 VPN che inoltri le porte. A parte questo:
 
 - **IPv6** spesso funziona quando IPv4 non va. È attivo di norma; vedi

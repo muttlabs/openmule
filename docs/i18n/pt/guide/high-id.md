@@ -25,7 +25,15 @@ serviço externo é necessário: o servidor e outros usuários do Kad tentam che
 ## Quando não é possível
 
 Alguns provedores colocam muitos clientes atrás de um só endereço (CGNAT), e aí nenhum ajuste no
-roteador resolve. Você pode pedir ao provedor um endereço IPv4 público, ou usar uma VPN que redirecione
+roteador resolve.
+
+O openmule tenta passar sozinho, e com alguns provedores consegue um High ID para você. Quando você está
+há algum tempo com Low ID, ele pergunta a um servidor STUN público qual porta o provedor lhe dá, informa
+essa porta às redes e mantém a conexão aberta. O servidor STUN vê o seu endereço IP e nada mais. Para
+evitar isso, desative *Atravessar o endereço compartilhado do meu provedor* em
+**Configurações → Rede e portas**.
+
+Se não bastar, você pode pedir ao provedor um endereço IPv4 público, ou usar uma VPN que redirecione
 portas. Fora isso:
 
 - **IPv6** muitas vezes funciona quando o IPv4 não funciona. Já vem ativado; veja

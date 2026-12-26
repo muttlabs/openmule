@@ -44,6 +44,7 @@ Quase tudo pode ser mudado em **Configurações**, que tem um campo de busca. Es
 | `tcp_port`, `udp_port` | `4662`, `4672` | portas |
 | `random_ports` | `false` | portas novas a cada início |
 | `upnp` | `true` | abrir as portas no roteador |
+| `stun` | `true` | obter uma porta pública atrás do endereço compartilhado do provedor (CGNAT), com um servidor STUN |
 | `kad` | `true` | usar a Kad |
 | `obfuscation` | `true` | esconder o tráfego de filtros simples |
 | `require_obfuscation` | `false` | recusar clientes que não fazem isso |

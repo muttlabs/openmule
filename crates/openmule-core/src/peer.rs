@@ -148,7 +148,8 @@ pub async fn fw_check(e: Engine, addr: SocketAddrV4, crypt: Option<Md4Hash>, req
         let s = timeout(Duration::from_secs(15), e.dial(addr.into())).await??;
         let (mut rd, mut wr) =
             timeout(Duration::from_secs(20), conn::connect(s, crypt.as_ref())).await??;
-        wr.send(&e.hello_info().packet(false)).await?;
+        wr.send(&e.hello_info((*addr.ip()).into()).packet(false))
+            .await?;
         loop {
             let p = timeout(Duration::from_secs(30), rd.recv()).await??;
             if (p.proto, p.opcode) == (proto::EDONKEY, op::HELLOANSWER) {
@@ -333,7 +334,7 @@ impl Session {
     }
 
     async fn handshake(&mut self, rd: &mut ConnReader, wr: &mut ConnWriter) -> io::Result<()> {
-        let hello = self.e.hello_info();
+        let hello = self.e.hello_info(self.addr.ip());
         if self.outgoing {
             wr.send(&hello.packet(false)).await?;
         }
@@ -573,7 +574,8 @@ impl Session {
         );
         match (p.proto, p.opcode) {
             (proto::EDONKEY, op::HELLO) => {
-                wr.send(&self.e.hello_info().packet(true)).await?;
+                wr.send(&self.e.hello_info(self.addr.ip()).packet(true))
+                    .await?;
             }
             // ----- the peer downloads from us
             (proto::EDONKEY, op::REQUESTFILENAME) => {

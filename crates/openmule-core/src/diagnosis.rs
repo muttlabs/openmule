@@ -262,6 +262,7 @@ impl Engine {
     /// Repeats the tests: the router, Kad's, and the server's, which needs a new login.
     pub fn test_connection(&self) {
         self.upnp_changed.notify_one();
+        self.stun_retry.notify_waiters();
         let _ = self.kad_tx.send(crate::kad::Cmd::TestPorts);
         let low = {
             let mut st = self.state();

@@ -44,6 +44,7 @@ keys of `openmule.toml`, for servers and containers.
 | `tcp_port`, `udp_port` | `4662`, `4672` | ports |
 | `random_ports` | `false` | new ports at every start |
 | `upnp` | `true` | open the ports on the router |
+| `stun` | `true` | get a public port behind a provider's shared address (CGNAT), with a STUN server |
 | `kad` | `true` | use Kad |
 | `obfuscation` | `true` | hide the traffic from simple filters |
 | `require_obfuscation` | `false` | refuse clients that don't |

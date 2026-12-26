@@ -447,7 +447,7 @@ impl Node {
     async fn hello(&mut self, to: SocketAddrV4, contact: Option<&Contact>) {
         let h = kp::my_hello(
             self.me,
-            self.e.tcp_port,
+            self.e.public_tcp_port(),
             self.e.udp_port,
             false,
             self.firewalled(),
@@ -529,7 +529,7 @@ impl Node {
             .take(FW_CHECKS)
             .collect();
         let msg = KadMsg::Firewalled2Req {
-            tcp_port: self.e.tcp_port,
+            tcp_port: self.e.public_tcp_port(),
             user_hash: KadId::from_md4(&self.e.user_hash),
             // Crypt layer supported and requested.
             options: 0b011,
@@ -624,7 +624,7 @@ impl Node {
                 );
                 let res = KadMsg::BootstrapRes {
                     id: self.me,
-                    tcp_port: self.e.tcp_port,
+                    tcp_port: self.e.public_tcp_port(),
                     version: openmule_kad::KADEMLIA_VERSION,
                     contacts,
                 };
@@ -667,7 +667,7 @@ impl Node {
                 }
                 let me = kp::my_hello(
                     self.me,
-                    self.e.tcp_port,
+                    self.e.public_tcp_port(),
                     self.e.udp_port,
                     false,
                     self.firewalled(),
@@ -883,7 +883,7 @@ impl Node {
                     let res = KadMsg::FindBuddyRes {
                         target,
                         user: KadId::from_md4(&self.e.user_hash),
-                        tcp_port: self.e.tcp_port,
+                        tcp_port: self.e.public_tcp_port(),
                         options: 0b011,
                     };
                     self.send(from, known.as_ref(), &res).await;
@@ -1031,7 +1031,7 @@ impl Node {
                 let enc = 0b011 | natt_bits;
                 let mut tags = vec![
                     Tag::id(kt::SOURCETYPE, TagValue::U8(ty)),
-                    Tag::id(kt::SOURCEPORT, TagValue::U16(self.e.tcp_port)),
+                    Tag::id(kt::SOURCEPORT, TagValue::U16(self.e.public_tcp_port())),
                     Tag::id(kt::SOURCEUPORT, TagValue::U16(uport)),
                     size_tag(*size),
                     // Crypt layer supported + requested; behind a firewall, the NAT-T
@@ -1082,7 +1082,7 @@ impl Node {
                 KadMsg::FindBuddyReq {
                     target,
                     user: KadId::from_md4(&self.e.user_hash),
-                    tcp_port: self.e.tcp_port,
+                    tcp_port: self.e.public_tcp_port(),
                     options: 0b011 | natt,
                 }
             }
@@ -1387,7 +1387,7 @@ impl Node {
                     let req = KadMsg::FindBuddyReq {
                         target: KadId(!self.me.0),
                         user: KadId::from_md4(&self.e.user_hash),
-                        tcp_port: self.e.tcp_port,
+                        tcp_port: self.e.public_tcp_port(),
                         options: 0b011 | self.e.natt.get().map_or(0, |_| crate::natt::TRANSPORTS),
                     };
                     self.send(udp, Some(&c), &req).await;
@@ -1427,7 +1427,7 @@ impl Node {
                 let mut w = Writer::new();
                 w.bytes(&buddy);
                 KadId::from_md4(&file).write(&mut w);
-                w.u16(self.e.tcp_port);
+                w.u16(self.e.public_tcp_port());
                 let p = Packet::new(
                     openmule_proto::opcodes::proto::KADEMLIA,
                     openmule_proto::opcodes::kad::CALLBACK_REQ,

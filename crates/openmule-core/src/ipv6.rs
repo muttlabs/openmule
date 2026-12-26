@@ -60,6 +60,8 @@ pub struct V6 {
     pub listener: bool,
     /// Our global address, as the system picks it for outgoing traffic.
     pub local: Option<Ipv6Addr>,
+    /// Nobody gets the address: the TCP port we tell others is not open on it.
+    pub withheld: bool,
     /// The connected server probes the address we send it.
     pub server_probes: bool,
     pub verdict: Verdict,
@@ -74,10 +76,11 @@ pub struct V6 {
 impl V6 {
     /// We may ask the server for an IPv6 callback: it offers them and dialled us back.
     pub fn can_request_callback(&self) -> bool {
-        self.server_callback
-            && self.verdict == Verdict::Reached
-            && self.listener
-            && self.local.is_some()
+        self.server_callback && self.verdict == Verdict::Reached && self.can_tell().is_some()
+    }
+
+    fn can_tell(&self) -> Option<Ipv6Addr> {
+        self.local.filter(|_| self.listener && !self.withheld)
     }
 
     fn reachable(&self, mode: Advertise) -> bool {
@@ -94,14 +97,14 @@ impl V6 {
 
     /// The address to give peers, if any.
     pub fn advertised(&self, mode: Advertise) -> Option<Ipv6Addr> {
-        self.local.filter(|_| self.listener && self.reachable(mode))
+        self.can_tell().filter(|_| self.reachable(mode))
     }
 
     /// The address to give the server: a probing server gets it before it is proved,
     /// so it can test it.
     pub fn for_server(&self, mode: Advertise) -> Option<Ipv6Addr> {
         if self.server_probes && mode != Advertise::Never {
-            self.local.filter(|_| self.listener)
+            self.can_tell()
         } else {
             self.advertised(mode)
         }
