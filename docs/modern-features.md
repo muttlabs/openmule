@@ -26,7 +26,7 @@ S ≤ 1 week, M ≤ 1 month, L > 1 month (one developer).
 ## Transfers & bandwidth
 | # | Feature | Value | Effort |
 |---|---|---|---|
-| T1 | Smart bandwidth: auto-detect line capacity, keep latency low (LEDBAT-like back-off when other apps need bandwidth) | "Just works" without tuning | M |
+| T1 | Smart bandwidth: auto-detect line capacity, keep latency low (LEDBAT-like back-off when other apps need bandwidth) | "Just works" without tuning — latency part **done**, off by default (Upload SpeedSense) | M |
 | T2 | Schedules with profiles (night/day/work) and a "pause when on metered / battery" rule | Laptop friendly — schedules **done** | S |
 | T3 | Sequential/streaming mode with built-in preview server (HTTP range) for any player | Watch while downloading — in the web UI's own player **done** | M |
 | T4 | Endgame + smart source selection (prefer fast, complete, obfuscation-capable, same-country peers) | Faster completion | M |

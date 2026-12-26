@@ -73,7 +73,7 @@ export interface Server { address: string; name: string; description: string; us
 export interface LogEntry { time: number; level: string; message: string }
 export interface Config {
   nick: string; tcp_port: number; udp_port: number; data_dir: string; temp_dir: string; incoming_dir: string;
-  shared_dirs: string[]; max_upload_kbps: number; max_download_kbps: number; upload_slots: number;
+  shared_dirs: string[]; max_upload_kbps: number; max_download_kbps: number; speed_sense: boolean; upload_slots: number;
   max_connections: number; obfuscation: boolean; require_obfuscation: boolean; auto_connect: boolean; kad: boolean; upnp: boolean; stun: boolean; lan_discovery: boolean; ipv6: boolean; ipv6_advertise: "verified" | "always" | "never";
   powershare_auto: boolean; chunk_selection: "rarest" | "spread" | "sequential"; countries: boolean; random_ports: boolean;
   message_filter: boolean; protection: boolean; leecher_rules: LeecherRule[]; download_validator: boolean; nat_traversal: boolean;

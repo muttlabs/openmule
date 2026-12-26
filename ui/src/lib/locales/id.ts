@@ -833,4 +833,6 @@ export default {
   "Close all searches": "Tutup semua pencarian",
   "Ready to play without cuts": "Siap diputar tanpa terputus",
   "Can play without cuts in {time}": "Bisa diputar tanpa terputus dalam {time}",
+  "Slow uploads down when the connection gets slow": "Perlambat unggahan saat koneksi melambat",
+  "Measures your connection's response time while uploading, like eMule's Upload SpeedSense, and never goes over the upload limit. It sends small pings to public servers of Cloudflare and Google.": "Mengukur waktu respons koneksi saat mengunggah, seperti Upload SpeedSense di eMule, dan tidak pernah melebihi batas unggah. Mengirim ping kecil ke server publik Cloudflare dan Google.",
 } satisfies Record<string, string>;

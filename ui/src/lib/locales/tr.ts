@@ -833,4 +833,6 @@ export default {
   "Close all searches": "Tüm aramaları kapat",
   "Ready to play without cuts": "Kesintisiz oynatmaya hazır",
   "Can play without cuts in {time}": "{time} içinde kesintisiz oynatılabilir",
+  "Slow uploads down when the connection gets slow": "Bağlantı yavaşlayınca yüklemeleri yavaşlat",
+  "Measures your connection's response time while uploading, like eMule's Upload SpeedSense, and never goes over the upload limit. It sends small pings to public servers of Cloudflare and Google.": "eMule'un Upload SpeedSense özelliği gibi, yükleme sırasında bağlantının yanıt süresini ölçer ve yükleme sınırını asla aşmaz. Cloudflare ve Google'ın herkese açık sunucularına küçük ping'ler gönderir.",
 } satisfies Record<string, string>;

@@ -34,6 +34,7 @@ d’`openmule.toml`, pour les serveurs et les conteneurs.
 | Clé | Par défaut | Rôle |
 |---|---|---|
 | `max_download_kbps`, `max_upload_kbps` | `0` | limites en Ko/s ; `0` = aucune |
+| `speed_sense` | `false` | envoyer plus lentement quand la connexion devient lente, comme l’Upload SpeedSense d’eMule ; envoie des pings à des serveurs STUN de Cloudflare et Google |
 | `upload_slots` | `4` | à combien de personnes vous envoyez à la fois |
 | `max_connections` | `200` | connexions ouvertes |
 

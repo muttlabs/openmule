@@ -354,6 +354,7 @@
           <div class="group">
             <label class="srow"><span class="lab">{t("Download limit")}<small>{t("KB/s, 0 = none")}</small></span><input class="input num-in" type="number" min="0" bind:value={cfg.max_download_kbps} /></label>
             <label class="srow"><span class="lab">{t("Upload limit")}<small>{t("KB/s, 0 = none")}</small></span><input class="input num-in" type="number" min="0" bind:value={cfg.max_upload_kbps} /></label>
+            <div class="srow"><Switch bind:checked={cfg.speed_sense} label={t("Slow uploads down when the connection gets slow")} hint={t("Measures your connection's response time while uploading, like eMule's Upload SpeedSense, and never goes over the upload limit. It sends small pings to public servers of Cloudflare and Google.")} /></div>
             <label class="srow"><span class="lab">{t("Upload slots")}</span><input class="input num-in" type="number" min="1" bind:value={cfg.upload_slots} /></label>
             <label class="srow"><span class="lab">{t("Max connections")}</span><input class="input num-in" type="number" min="10" bind:value={cfg.max_connections} /></label>
           </div>

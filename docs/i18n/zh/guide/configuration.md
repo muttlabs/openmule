@@ -31,6 +31,7 @@
 | 键 | 默认值 | 说明 |
 |---|---|---|
 | `max_download_kbps`、`max_upload_kbps` | `0` | 限速，单位 KB/s；`0` 为不限 |
+| `speed_sense` | `false` | 连接变慢时降低上传速度，类似 eMule 的 Upload SpeedSense；会 ping Cloudflare 和 Google 的 STUN 服务器 |
 | `upload_slots` | `4` | 同时向多少人上传 |
 | `max_connections` | `200` | 打开的连接数 |
 

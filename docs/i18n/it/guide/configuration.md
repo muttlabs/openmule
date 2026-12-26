@@ -34,6 +34,7 @@ chiavi di `openmule.toml`, per server e container.
 | Chiave | Predefinito | Cosa fa |
 |---|---|---|
 | `max_download_kbps`, `max_upload_kbps` | `0` | limiti in KB/s; `0` è nessuno |
+| `speed_sense` | `false` | rallentare gli upload quando la connessione diventa lenta, come l’Upload SpeedSense di eMule; invia ping a server STUN di Cloudflare e Google |
 | `upload_slots` | `4` | a quante persone invii insieme |
 | `max_connections` | `200` | connessioni aperte |
 

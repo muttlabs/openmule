@@ -833,4 +833,6 @@ export default {
   "Close all searches": "Fermer toutes les recherches",
   "Ready to play without cuts": "Prêt à être lu sans coupures",
   "Can play without cuts in {time}": "Lecture sans coupures possible dans {time}",
+  "Slow uploads down when the connection gets slow": "Ralentir les envois quand la connexion devient lente",
+  "Measures your connection's response time while uploading, like eMule's Upload SpeedSense, and never goes over the upload limit. It sends small pings to public servers of Cloudflare and Google.": "Mesure le temps de réponse de votre connexion pendant les envois, comme l’Upload SpeedSense d’eMule, sans jamais dépasser la limite d’envoi. Envoie de petits pings à des serveurs publics de Cloudflare et Google.",
 } satisfies Record<string, string>;

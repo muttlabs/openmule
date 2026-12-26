@@ -34,6 +34,7 @@ keys of `openmule.toml`, for servers and containers.
 | Key | Default | What |
 |---|---|---|
 | `max_download_kbps`, `max_upload_kbps` | `0` | limits in KB/s; `0` is none |
+| `speed_sense` | `false` | upload slower when the connection gets slow, like eMule's Upload SpeedSense; pings STUN servers of Cloudflare and Google |
 | `upload_slots` | `4` | how many people you upload to at once |
 | `max_connections` | `200` | open connections |
 

@@ -28,6 +28,7 @@ pub mod protect;
 pub mod proxy;
 pub mod reask;
 pub mod schedule;
+mod sense;
 pub mod server;
 pub mod server_udp;
 pub mod stats;
@@ -1095,6 +1096,7 @@ impl Engine {
         tokio::spawn(e.clone().rescan());
         tokio::spawn(nat::map_ports(e.clone()));
         tokio::spawn(stun::run(e.clone()));
+        tokio::spawn(sense::run(e.clone()));
         if e.cfg().countries {
             tokio::spawn(geo::run(e.clone()));
         }

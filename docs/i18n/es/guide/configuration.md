@@ -34,6 +34,7 @@ de `openmule.toml`, para servidores y contenedores.
 | Clave | Por defecto | Qué es |
 |---|---|---|
 | `max_download_kbps`, `max_upload_kbps` | `0` | límites en KB/s; `0` es sin límite |
+| `speed_sense` | `false` | subir más despacio cuando la conexión se vuelve lenta, como el Upload SpeedSense de eMule; envía pings a servidores STUN de Cloudflare y Google |
 | `upload_slots` | `4` | a cuánta gente subes a la vez |
 | `max_connections` | `200` | conexiones abiertas |
 

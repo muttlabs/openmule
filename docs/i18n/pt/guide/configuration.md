@@ -34,6 +34,7 @@ Quase tudo pode ser mudado em **Configurações**, que tem um campo de busca. Es
 | Chave | Padrão | O que é |
 |---|---|---|
 | `max_download_kbps`, `max_upload_kbps` | `0` | limites em KB/s; `0` é nenhum |
+| `speed_sense` | `false` | enviar mais devagar quando a conexão fica lenta, como o Upload SpeedSense do eMule; envia pings a servidores STUN da Cloudflare e do Google |
 | `upload_slots` | `4` | para quantas pessoas você envia ao mesmo tempo |
 | `max_connections` | `200` | conexões abertas |
 

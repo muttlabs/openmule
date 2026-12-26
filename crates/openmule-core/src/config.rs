@@ -25,6 +25,9 @@ pub struct Config {
     /// KiB/s, 0 = unlimited.
     pub max_upload_kbps: u32,
     pub max_download_kbps: u32,
+    /// Upload slower than `max_upload_kbps` while that would slow down the connection
+    /// (eMule's Upload SpeedSense).
+    pub speed_sense: bool,
     pub upload_slots: usize,
     pub max_connections: usize,
     /// Prefer obfuscated connections when the peer supports them.
@@ -236,6 +239,7 @@ impl Default for Config {
             shared_dirs: Vec::new(),
             max_upload_kbps: 0,
             max_download_kbps: 0,
+            speed_sense: false,
             upload_slots: 4,
             max_connections: 200,
             obfuscation: true,

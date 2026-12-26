@@ -833,4 +833,6 @@ export default {
   "Close all searches": "모든 검색 닫기",
   "Ready to play without cuts": "끊김 없이 재생할 수 있음",
   "Can play without cuts in {time}": "{time} 후 끊김 없이 재생 가능",
+  "Slow uploads down when the connection gets slow": "연결이 느려지면 업로드 속도 낮추기",
+  "Measures your connection's response time while uploading, like eMule's Upload SpeedSense, and never goes over the upload limit. It sends small pings to public servers of Cloudflare and Google.": "eMule의 Upload SpeedSense처럼 업로드하는 동안 연결의 응답 시간을 측정하며 업로드 제한을 넘지 않습니다. Cloudflare와 Google의 공개 서버로 작은 핑을 보냅니다.",
 } satisfies Record<string, string>;

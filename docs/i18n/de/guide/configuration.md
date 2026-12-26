@@ -34,6 +34,7 @@ die Schlüssel der `openmule.toml` auf, für Server und Container.
 | Schlüssel | Standard | Bedeutung |
 |---|---|---|
 | `max_download_kbps`, `max_upload_kbps` | `0` | Limits in KB/s; `0` ist keins |
+| `speed_sense` | `false` | langsamer hochladen, wenn die Verbindung langsam wird, wie Upload SpeedSense in eMule; sendet Pings an STUN-Server von Cloudflare und Google |
 | `upload_slots` | `4` | an wie viele du gleichzeitig sendest |
 | `max_connections` | `200` | offene Verbindungen |
 

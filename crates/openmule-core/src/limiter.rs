@@ -8,6 +8,8 @@ pub struct Limiter {
     /// Bytes per second, 0 = unlimited.
     rate: AtomicU64,
     bucket: Mutex<(f64, Instant)>,
+    /// Bytes let through since the start.
+    passed: AtomicU64,
 }
 
 impl Limiter {
@@ -15,6 +17,7 @@ impl Limiter {
         Self {
             rate: AtomicU64::new(rate),
             bucket: Mutex::new((0.0, Instant::now())),
+            passed: AtomicU64::new(0),
         }
     }
 
@@ -22,8 +25,17 @@ impl Limiter {
         self.rate.store(rate, Ordering::Relaxed);
     }
 
+    pub fn passed(&self) -> u64 {
+        self.passed.load(Ordering::Relaxed)
+    }
+
     /// Waits until `n` bytes may pass.
     pub async fn acquire(&self, n: usize) {
+        self.wait(n).await;
+        self.passed.fetch_add(n as u64, Ordering::Relaxed);
+    }
+
+    async fn wait(&self, n: usize) {
         loop {
             let rate = self.rate.load(Ordering::Relaxed) as f64;
             if rate == 0.0 {

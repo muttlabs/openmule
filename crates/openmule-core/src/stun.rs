@@ -242,12 +242,15 @@ async fn open(e: &Engine, server: &str) -> io::Result<(TcpStream, SocketAddrV4)>
     Ok((s, public))
 }
 
-/// One STUN binding request (RFC 8489) on an open connection.
+/// A STUN binding request (RFC 8489).
+pub(crate) fn request(id: &[u8; 12]) -> Vec<u8> {
+    [&[0, 1, 0, 0], &COOKIE[..], id].concat()
+}
+
+/// One binding request on an open connection.
 async fn ask(s: &mut TcpStream) -> io::Result<SocketAddrV4> {
     let id: [u8; 12] = util::random_bytes();
-    let mut req = vec![0, 1, 0, 0];
-    req.extend_from_slice(&COOKIE);
-    req.extend_from_slice(&id);
+    let req = request(&id);
     let exchange = async {
         s.write_all(&req).await?;
         let mut head = [0; 20];

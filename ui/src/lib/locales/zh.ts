@@ -833,4 +833,6 @@ export default {
   "Close all searches": "关闭所有搜索",
   "Ready to play without cuts": "可以流畅播放",
   "Can play without cuts in {time}": "{time}后可流畅播放",
+  "Slow uploads down when the connection gets slow": "连接变慢时降低上传速度",
+  "Measures your connection's response time while uploading, like eMule's Upload SpeedSense, and never goes over the upload limit. It sends small pings to public servers of Cloudflare and Google.": "在上传时测量连接的响应时间，类似 eMule 的 Upload SpeedSense，且绝不超过上传限制。会向 Cloudflare 和 Google 的公共服务器发送小型探测包。",
 } satisfies Record<string, string>;
