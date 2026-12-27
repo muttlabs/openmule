@@ -6,4 +6,9 @@ ignore = [
     # the protocol fixes, so there is no decryption oracle to time. Revisit when moving
     # to rsa 0.10.
     "RUSTSEC-2023-0071",
+    # zbus 5: a D-Bus message with an unknown header field cuts the program off from the bus.
+    # Only the Linux desktop app has it, on the user's own session bus, and no data is at
+    # risk. The fix is in zbus 6.9, which keepawake and Tauri's opener and single-instance
+    # plugins don't accept yet. Remove once they do.
+    "RUSTSEC-2026-0724",
 ]
