@@ -43,6 +43,7 @@ export default defineConfig({
       locales: { root: { label: 'English', lang: 'en' }, ...LANGUAGES },
       social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/muttlabs/openmule' }],
       customCss: ['./src/styles/starlight.css'],
+      head: [{ tag: 'script', attrs: { type: 'module', src: '/visits.js' } }],
       sidebar: [
         {
           ...text('Get started', ['Empezar', 'Commencer', 'Loslegen', 'Per iniziare', 'Para começar', '开始使用']),

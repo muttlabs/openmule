@@ -121,6 +121,8 @@ const TEXTS = {
       "Ayudar a traducir",
     "A *MuttLabs* project":
       "Un proyecto de *MuttLabs*",
+    "This site counts page views, without cookies or anything that identifies you.":
+      "Este sitio cuenta las páginas vistas, sin cookies ni nada que te identifique.",
     "Footer":
       "Pie de página",
     "Releases":
@@ -253,6 +255,8 @@ const TEXTS = {
       "Aider à traduire",
     "A *MuttLabs* project":
       "Un projet de *MuttLabs*",
+    "This site counts page views, without cookies or anything that identifies you.":
+      "Ce site compte les pages vues, sans cookies ni rien qui vous identifie.",
     "Footer":
       "Pied de page",
     "Releases":
@@ -385,6 +389,8 @@ const TEXTS = {
       "Beim Übersetzen helfen",
     "A *MuttLabs* project":
       "Ein Projekt von *MuttLabs*",
+    "This site counts page views, without cookies or anything that identifies you.":
+      "Diese Website zählt Seitenaufrufe, ohne Cookies und ohne etwas, das dich identifiziert.",
     "Footer":
       "Fußzeile",
     "Releases":
@@ -517,6 +523,8 @@ const TEXTS = {
       "Aiuta a tradurre",
     "A *MuttLabs* project":
       "Un progetto di *MuttLabs*",
+    "This site counts page views, without cookies or anything that identifies you.":
+      "Questo sito conta le pagine visualizzate, senza cookie né altro che ti identifichi.",
     "Footer":
       "Piè di pagina",
     "Releases":
@@ -649,6 +657,8 @@ const TEXTS = {
       "Ajudar a traduzir",
     "A *MuttLabs* project":
       "Um projeto da *MuttLabs*",
+    "This site counts page views, without cookies or anything that identifies you.":
+      "Este site conta as visualizações de página, sem cookies nem nada que identifique você.",
     "Footer":
       "Rodapé",
     "Releases":
@@ -781,6 +791,8 @@ const TEXTS = {
       "帮助翻译",
     "A *MuttLabs* project":
       "*MuttLabs* 项目",
+    "This site counts page views, without cookies or anything that identifies you.":
+      "本网站仅统计页面浏览量，不使用 Cookie，也不收集任何可识别您身份的信息。",
     "Footer":
       "页脚",
     "Releases":

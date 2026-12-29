@@ -18,6 +18,12 @@ npm run dev      # http://localhost:4321
 npm run build    # tests, then the static site in dist/
 ```
 
+## Visit counts
+
+`public/visits.js` counts page views: the page, the site that linked to it and any `utm_*` tags.
+It uses no cookies or identifiers, and only daily totals are kept. It runs on openmule.net only,
+so local and preview builds count nothing. The openmule client itself has no telemetry.
+
 ## Deployment
 
 Cloudflare Workers serves `dist/` as static assets (`wrangler.jsonc`). The Worker is connected

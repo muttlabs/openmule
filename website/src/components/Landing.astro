@@ -66,6 +66,7 @@ const parts = Array.from({ length: 48 }, (_, i) => (i === 17 ? 'repair' : i % 7 
     <meta property="og:image" content={new URL(social.src, Astro.site)} />
     <meta name="twitter:card" content="summary_large_image" />
     <script is:inline type="application/ld+json" set:html={JSON.stringify(app)} />
+    <script is:inline type="module" src="/visits.js"></script>
   </head>
   <body>
     <div class="hero-wrap">
@@ -261,7 +262,7 @@ const parts = Array.from({ length: 48 }, (_, i) => (i === 17 ? 'repair' : i % 7 
       </main>
 
       <footer class="wrap foot">
-        <div><img src={icon.src} alt="" width="24" height="24" /><span>{by[0]}<a href="https://muttlabs.io">{by[1]}</a>{by[2]} · GPL-3.0-or-later</span></div>
+        <div><img src={icon.src} alt="" width="24" height="24" /><span>{by[0]}<a href="https://muttlabs.io">{by[1]}</a>{by[2]} · GPL-3.0-or-later<br />{t('This site counts page views, without cookies or anything that identifies you.')}</span></div>
         <nav aria-label={t('Footer')}>
           <a href={`${base}/docs/`}>{t('Docs')}</a><a href={releases}>{t('Releases')}</a><a href={`${repo}/security/policy`}>{t('Security')}</a><a href={`${repo}/blob/main/CODE_OF_CONDUCT.md`}>{t('Code of conduct')}</a>
         </nav>
