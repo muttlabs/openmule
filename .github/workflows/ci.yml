@@ -61,8 +61,6 @@ jobs:
       - run: cargo audit
       - run: npm audit --package-lock-only --audit-level=moderate
         working-directory: ui
-      - run: npm audit --package-lock-only --audit-level=moderate
-        working-directory: website
 
   ui:
     runs-on: ubuntu-latest

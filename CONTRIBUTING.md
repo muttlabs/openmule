@@ -62,9 +62,8 @@ The desktop app is not a default workspace member, so build it explicitly:
 | `crates/openmule-tool` | developer CLI: `hash` files, `dump` data files, parse `link`s |
 | `apps/desktop` | Tauri 2 desktop app |
 | `ui/` | Svelte 5 + TypeScript web UI, shared by the daemon and the desktop app |
-| `docs/` | architecture, decision records, protocol notes |
+| `docs/` | user guide and its translations, architecture, decision records, protocol notes; <https://openmule.net/docs/> is built from it |
 | `design/` | brand assets and design references |
-| `website/` | the project website (Astro + Starlight); its docs pages are built from `docs/` |
 
 [docs/architecture.md](docs/architecture.md) explains how the pieces fit together.
 
@@ -132,9 +131,8 @@ The UI uses the English text as the key. Each language is one file in
 The guide (`docs/README.md` and `docs/guide/`) is translated in `docs/i18n/<code>/`, with the same
 file names. When you change a page in English, update its translations too, or say in the pull
 request which ones you could not. Name buttons and settings exactly as the UI does in that
-language. A new language also goes in
-[`website/src/languages.mjs`](website/src/languages.mjs), the sidebar titles in
-`website/astro.config.mjs` and the landing page's texts in `website/src/landing.mjs`.
+language. The website takes these files from here within hours. A new page or language also needs
+a change on the website, which the maintainers make when they merge yours.
 
 ## License
 
